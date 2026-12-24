@@ -424,6 +424,7 @@ def run_plain(
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
         state.model_error = f"{type(exc).__name__} {getattr(exc, 'code', '')}".strip()
+        state.stop_code = _stop_code(exc)
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
@@ -605,6 +606,17 @@ def _is_model_miss(exc: BaseException) -> bool:
     if not isinstance(exc, OvCallError):
         return False
     return exc.timed_out or exc.code in _miss_codes()
+
+
+def _stop_code(exc: BaseException) -> str:
+    """The ``plain_reasons`` code of a model call that raised."""
+    from dms_core.ov_chat import CODE_DEADLINE, OvBusy, OvCallError, busy_reason
+
+    if isinstance(exc, OvBusy):
+        return busy_reason(exc.retry_after_s)
+    if isinstance(exc, OvCallError) and (exc.timed_out or exc.code == CODE_DEADLINE):
+        return "model_timeout"
+    return reason_code(type(exc).__name__)
 
 
 def _once_more(inner: Chat) -> Chat:
@@ -1277,6 +1289,9 @@ class _Loop:
         self.reading_sql_told = False
         self.last_gate = ""
         self.model_error = ""
+        #: the plain reason of the exception that ended the ask, and of a repeated statement
+        self.stop_code = ""
+        self.repeated = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
 
@@ -1686,6 +1701,8 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
     if key in state.seen_sql:
+        # What the first run was refused for is the reason. That it was sent twice is not.
+        state.repeated = state.failed
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
@@ -4672,9 +4689,14 @@ def _retry_e4_from_rows(
 
 
 def ungranted_text(table: str) -> str:
-    return (
+    """What the person reads. An ungranted table's name is not theirs to read, so the plain
+    sentence says who grants it and leaves the name out, as every other door does."""
+    from dms_executor.plain_reasons import plain_text
+
+    return plain_text(
+        "plain_ask_back",
         f"This question needs the table {table}, which this Space has not granted, so no "
-        "figure was worked out. Ask your administrator to grant it, then ask again."
+        "figure was worked out. Ask your administrator to grant it, then ask again.",
     )
 
 
@@ -4915,7 +4937,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             if state.failed in {"empty_result", "identical_sql"}
             else "I could not complete a query for this question."
         )
-        text = plain_text(state.failed or "no_sql", fallback)
+        said = state.repeated if state.failed == "identical_sql" else ""
+        text = plain_text(reason_code(said or state.failed or "no_sql"), fallback)
         env = build_abstain(
             reason=state.failed or "no_sql",
             question=state.question,
@@ -5064,9 +5087,34 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             session_id=session_id,
             ask_back=False,
             sql=state.sql,
+            code=state.stop_code,
         ),
         state,
     )
+
+
+#: The exception that ended the ask, as the reason a person can act on (``plain_reasons``).
+_STOPPED_BY = {
+    "OvBusy": "ov_busy",
+    "OvBudgetStop": "ov_ask_budget_exceeded",
+    "OvCallError": "model_unreachable",
+    "TenantBudgetDenied": "tenant_budget_denied",
+    "TimeoutError": "model_timeout",
+    "ConnectionError": "model_unreachable",
+    "ValueError": "ask_failed",
+}
+#: ``<ExceptionName>: <engine text>``, what ``_execute`` keeps when the database refuses.
+_DB_ERROR = re.compile(r"[A-Z]\w*(?:Exception|Error):")
+_DB_NAMES = re.compile(r"(?:Binder|Catalog)Exception:")
+
+
+def reason_code(reason: str) -> str:
+    """The ``plain_reasons`` code of a stop that kept an exception's name or text."""
+    if reason in _STOPPED_BY:
+        return _STOPPED_BY[reason]
+    if _DB_ERROR.match(reason):
+        return "explain_binder_error" if _DB_NAMES.match(reason) else "execute_failed"
+    return reason
 
 
 ANSWER_CHECK_TEXT = (
@@ -5084,6 +5132,7 @@ def _abstain_env(
     ask_back: bool,
     sql: str | None = None,
     text: str | None = None,
+    code: str = "",
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
@@ -5093,14 +5142,12 @@ def _abstain_env(
     _ = ask_back
     stated = text  # a sentence that names tables; the reason table has none
     text = "I could not complete a query for this question."
-    code = reason
+    code = code or reason_code(reason)
     if reason == "OvCallError":
         # The model call failed. Say that, not that the question failed.
-        code = "model_unreachable"
         text = MODEL_SILENT
     elif reason == "TenantBudgetDenied":
         # DMS_HARNESS_SEC: the daily call limit refused the model call (HARNESS-BUDGET-01).
-        code = "tenant_budget_denied"
         text = (
             "Today's limit of AI calls is used up, so no figure was worked out and none "
             "was made up. It resets at 00:00 UTC, and your administrator can raise the limit."

@@ -60,6 +60,7 @@ from dms_executor.plain_path import (
     _retry_e4_from_rows,
     _served_rows,
     _served_text,
+    _stop_code,
     _system_message,
     _text_of,
     _tool,
@@ -74,10 +75,12 @@ from dms_executor.plain_path import (
     join_fanout_reason,
     mask_result,
     model_call_s,
+    reason_code,
     skip_compose_enabled,
     ungranted_text,
 )
 from dms_executor.plain_path import enabled as plain_enabled
+from dms_executor.plain_reasons import plain_text
 
 PROMPT_ROWS_WINDOW = 100
 
@@ -475,6 +478,7 @@ def run_inplace_ask(
             _note_plain_stage("find", "failed")
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
+        state.stop_code = _stop_code(exc)
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
@@ -659,6 +663,7 @@ def _handle_run_sql(
         return json.dumps({"error": "empty_sql"}), True, False
     key = " ".join(statement.split()).casefold()
     if key in state.seen_sql:
+        state.repeated = state.failed
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
@@ -1083,7 +1088,11 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         text=(
             ANSWER_CHECK_TEXT
             if reason == "answer_check"
-            else "I could not complete a query for this question."
+            else plain_text(
+                state.stop_code
+                or reason_code((reason == "identical_sql" and state.repeated) or reason),
+                "I could not complete a query for this question.",
+            )
         ),
         sql_used=state.sql,
         rows=[],

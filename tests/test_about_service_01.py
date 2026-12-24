@@ -18,7 +18,7 @@ from dms_executor.plain_path import run_plain
 from dms_executor.reconfirm import apply_reconfirm
 
 
-@pytest.mark.parametrize("plain_reasons", ["", "1"])
+@pytest.mark.parametrize("plain_reasons", ["0", "1"])
 def test_the_service_answers_about_itself_with_fixed_facts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain_reasons: str
 ) -> None:
