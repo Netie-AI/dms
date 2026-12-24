@@ -713,6 +713,32 @@ def _statement_limit(con: Any) -> Any:
         raise InplaceQueryError("statement_timeout", late)
 
 
+#: Rows of one statement held in this process. A join of a 14 million row table with an
+#: uploaded file read all of it here and the service was stopped for memory (FETCH-CAP-01).
+FETCH_CAP = 500_000
+
+
+def _too_many(tables: Sequence[str] = ()) -> InplaceQueryError:
+    if not tables:
+        return InplaceQueryError(
+            "result_too_large",
+            f"the result has more than {FETCH_CAP:,} rows. Add them up, or narrow it",
+        )
+    return InplaceQueryError(
+        "too_many_rows_to_join",
+        f"joining here would read more than {FETCH_CAP:,} rows of {', '.join(tables)}. Give "
+        "each connected source one CTE that filters, joins and adds up only its own tables, "
+        "grouped by the key, then join the CTEs on that key",
+    )
+
+
+def _capped(query: exp.Expression) -> exp.Expression:
+    """``query`` asking for one row more than is held, so the source stops there."""
+    if isinstance(query, exp.Select) and not query.args.get("limit"):
+        return query.limit(FETCH_CAP + 1, copy=False)
+    return query
+
+
 def _exec_fetch_all(
     guard: _ReadOnlyConnectionGuard, sql: str, params: Sequence[Any] = ()
 ) -> tuple[list[str], list[tuple[Any, ...]]]:
@@ -725,7 +751,7 @@ def _exec_fetch_all(
                 cur.execute(sql)
             # Two columns called ``id`` are two columns. A dict row kept only the last one.
             cols = distinct_names([str(d[0]) for d in (cur.description or [])])
-            rows = [tuple(r) for r in cur.fetchall()]
+            rows = [tuple(r) for r in cur.fetchmany(FETCH_CAP + 1)]
         return cols, rows
     finally:
         cur.close()
@@ -2140,7 +2166,7 @@ def _rewrite_for_single_source(
             alias=exp.TableAlias(this=exp.to_identifier(alias)),
         )
 
-    rewritten = sub_tree.copy().transform(_swap)
+    rewritten = _capped(sub_tree.copy().transform(_swap))
     return _render_for(rewritten, dialect), touched
 
 
@@ -2453,6 +2479,20 @@ def _try_build_preagg_plan(
     return group_keys, agg_specs, _apply_rewrite
 
 
+def several_sources(sql: str, catalog: Mapping[str, Any]) -> bool:
+    """Whether a statement reads tables of more than one source."""
+    try:
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - what cannot be read is not known to
+        return False
+    found = {
+        str(ent["source_id"])
+        for table in tree.find_all(exp.Table)
+        if (ent := _resolve_table_entry(catalog, table)[1]) is not None
+    }
+    return len(found) > 1
+
+
 def _reads_outside(
     query: exp.Expression, tables: Sequence[exp.Table], catalog: Mapping[str, Any]
 ) -> bool:
@@ -2643,7 +2683,7 @@ def _push_flat_remote_table(
             push_q = push_q.group_by(
                 *[exp.Column(this=exp.Identifier(this=gk, quoted=True)) for gk in group_keys]
             )
-            pushed_sql = _render_for(push_q, dialect)
+            pushed_sql = _render_for(_capped(push_q), dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
             apply_rewrite()
         else:
@@ -2664,9 +2704,11 @@ def _push_flat_remote_table(
             push_q = exp.select(*proj_cols).from_(from_tbl)
             for lf in local_filters:
                 push_q = push_q.where(lf)
-            pushed_sql = _render_for(push_q, dialect)
+            pushed_sql = _render_for(_capped(push_q), dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
 
+    if len(fetched_rows) > FETCH_CAP:
+        raise _too_many([str(info["name"])])
     temp_name = f"_inplace_rel_{temp_idx}"
     _materialize_rows_in_duckdb(mem_con, temp_name, fetched_cols, fetched_rows, col_types)
 
@@ -2751,6 +2793,8 @@ def execute_space_sql(
                 qualified_tree, cfg, src_tables, dialect
             )
             cols, raw_rows = _exec_fetch_all(guard, pushed_sql)
+        if len(raw_rows) > FETCH_CAP:
+            raise _too_many()
         rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
         owner_meta = (
             store.source_owner_for_table(space_id, touched_names[0]) if touched_names else None
@@ -2790,7 +2834,9 @@ def execute_space_sql(
             with _statement_limit(con):
                 cur = con.execute(normalized_sql)
                 cols = distinct_names([str(d[0]) for d in (cur.description or [])])
-                raw_rows = cur.fetchall()
+                raw_rows = cur.fetchmany(FETCH_CAP + 1)
+                if len(raw_rows) > FETCH_CAP:
+                    raise _too_many()
         finally:
             con.close()
         rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
@@ -2932,6 +2978,8 @@ def execute_space_sql(
                             cte.this, cfg, src_tables, dialect
                         )
                         c_cols, c_rows = _exec_fetch_all(guard, pushed_sql)
+                    if len(c_rows) > FETCH_CAP:
+                        raise _too_many(touched_names)
                     temp_counter += 1
                     tname = f"_pushed_cte_{temp_counter}"
                     _materialize_rows_in_duckdb(mem, tname, c_cols, c_rows)
@@ -3002,6 +3050,8 @@ def execute_space_sql(
                             sub.this, cfg, src_tables, dialect
                         )
                         s_cols, s_rows = _exec_fetch_all(guard, pushed_sql)
+                    if len(s_rows) > FETCH_CAP:
+                        raise _too_many(touched_names)
                     temp_counter += 1
                     tname = f"_pushed_sub_{temp_counter}"
                     _materialize_rows_in_duckdb(mem, tname, s_cols, s_rows)
@@ -3071,9 +3121,11 @@ def execute_space_sql(
         with _statement_limit(mem):
             cur = mem.execute(final_sql)
             cols = distinct_names([str(d[0]) for d in (cur.description or [])])
-            raw_rows = cur.fetchall()
+            raw_rows = cur.fetchmany(FETCH_CAP + 1)
     finally:
         mem.close()
+    if len(raw_rows) > FETCH_CAP:
+        raise _too_many()
 
     rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
     # Update row_count for attached DuckDB queries now that final rows are known
