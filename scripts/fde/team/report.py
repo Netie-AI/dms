@@ -26,6 +26,30 @@ def dump(outcomes: str, start: int, count: int) -> None:
               f"{str(r['why'])[:70]} | {r['answer'][:90]}".replace("\n", " "))
 
 
+def chaos() -> None:
+    """Per step: what people got while it was broken, and seconds to the first good answer."""
+    res, acts = rows("results.jsonl"), rows("actions.jsonl")
+    marks: dict[str, dict[str, float]] = {}
+    for a in acts:
+        if a["action"] in ("break", "repair", "end"):
+            marks.setdefault(a["step"], {})[a["action"]] = a["at"]
+    for step, m in marks.items():
+        start, fixed, end = m.get("break"), m.get("repair"), m.get("end")
+        if not (start and fixed and end):
+            continue
+        during = [r for r in res if start <= r["at"] + r["seconds"] <= fixed + 5]
+        after = [r for r in res if r["at"] >= fixed]
+        good = sorted(r["at"] + r["seconds"] - fixed for r in after if r["row_count"] and r["http"] == 200)
+        seen = collections.Counter(f"{r['http']} {r['outcome']}" for r in during + [x for x in after if x["at"] < end])
+        said = collections.Counter(r["answer"][:70] for r in during if not r["row_count"])
+        print(step, "recovered_s", round(good[0]) if good else None, "saw", dict(seen))
+        for text, n in said.most_common(2):
+            print("    said", n, "x:", text)
+    for a in acts:
+        if a["action"] in ("kept", "held", "bad_file"):
+            print({k: str(v)[:160] for k, v in a.items() if k != "at"})
+
+
 def main() -> None:
     res, lane, acts = rows("results.jsonl"), rows("lane.jsonl"), rows("actions.jsonl")
     since = float(sys.argv[1]) if len(sys.argv) > 1 else 0
@@ -52,7 +76,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["dump"]:
+    if sys.argv[1:2] == ["chaos"]:
+        chaos()
+    elif sys.argv[1:2] == ["dump"]:
         dump(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
     else:
         main()

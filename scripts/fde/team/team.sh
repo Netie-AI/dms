@@ -126,23 +126,22 @@ monitor() { while docker ps -q -f name=team-dms-runner | grep -q .; do sample; s
 
 mark() { printf '{"action":"%s","step":"%s","at":%s}\n' "$1" "$2" "$(date +%s)" >> "$DATA/work/actions.jsonl"; echo "$1 $2 $(date +%H:%M:%S)"; }
 
-# step <name> <break command> <outage seconds> <repair command>
+# step <name> <break command> <outage seconds> <repair command>; the team keeps working.
 step() {
-  run run.py hold || true
-  mark break "$1"; sh -c "$2"; sleep "$3"; mark repair "$1"; sh -c "$4"
-  run run.py check "$1" "$(date +%s)" || echo "check failed for $1"
-  sleep 30
+  mark break "$1"; sh -c "$2" >/dev/null; sleep "$3"; sh -c "$4" >/dev/null; mark repair "$1"
+  sleep 150; mark end "$1"; run run.py check "$1" || echo "check failed for $1"
 }
 
 chaos() {
+  run run.py hold || true
   step api_restart "docker restart team-dms-api" 0 "true"
   step postgres_down_60s "docker stop team-dms-pg" 60 "docker start team-dms-pg"
   step engine_down_60s "docker stop team-dms-cortex" 60 "docker start team-dms-cortex"
   step shim_down_120s "docker stop netie-dms-shim-bench" 120 "docker start netie-dms-shim-bench"
-  step shim_slow_60s "echo slow 60 > $DATA/work/ctl/lane" 150 "rm -f $DATA/work/ctl/lane"
+  step shim_slow_60s "echo slow 60 > $DATA/work/ctl/lane" 90 "rm -f $DATA/work/ctl/lane"
   step queue_full_90s "echo full > $DATA/work/ctl/lane" 90 "rm -f $DATA/work/ctl/lane"
   step api_kill9 "docker kill -s KILL team-dms-api" 10 "docker start team-dms-api"
-  mark break files; run run.py files || true; mark repair files
+  run run.py files || true
 }
 
 # A result store on an 8 MB tmpfs, filled up. Never a NAS share.

@@ -442,44 +442,34 @@ def big_list(label: str) -> None:
 
 
 def hold() -> None:
-    """One person's handles before a chaos step."""
+    """One person's handles before the chaos steps."""
     w = Worker("owner")
     w.p.login()
-    intent = next(i for i in BANK.values() if i["space"] == "rimbun" and i["group"] == "top_q")
-    row = w.ask(intent, intent["ask"], "hold")
-    (c.WORK / "held.json").write_text(json.dumps(
-        {"auth": w.p.token, "env": w.last["env"], "outcome": row["outcome"]}, default=str))
-    print("held", row["outcome"])
-
-
-def check(label: str, since: str) -> None:
-    """Recovery seconds, and what the held person lost."""
-    held = json.loads((c.WORK / "held.json").read_text())
-    w = Worker("owner")
-    intent = next(i for i in BANK.values() if i["ask"] == "how many outlets we have")
-    start = float(since)
-    tries = 0
-    while True:
-        tries += 1
-        code = w.p.login()
-        if code == 200:
-            row = w.ask(intent, intent["ask"], "canary")
-            if row["http"] == 200 and row["row_count"]:
-                break
-            code = row["http"]
-        if time.time() - start > 420:
+    intent = next(i for i in BANK.values() if i["space"] == "rimbun" and i["group"] == "state_n")
+    for _ in range(3):
+        row = w.ask(intent, intent["ask"], "hold")
+        if row["row_count"]:
             break
-        time.sleep(5)
-    recovered = round(time.time() - start, 1)
+    (c.WORK / "held.json").write_text(json.dumps({"auth": w.p.token, "env": w.last["env"]}, default=str))
+    note("held", rows=row["row_count"], token=bool(row["token"]), result=bool(row["result_id"]))
+
+
+def check(label: str) -> None:
+    """What the held person lost: the session, and the handles their answer gave."""
+    held = json.loads((c.WORK / "held.json").read_text())
     old = c.Person("owner")
     old.http.headers["Authorization"] = f"Bearer {held['auth']}"
-    kept = {"session": old.call("GET", "/v1/spaces")[0]}
+    now = c.Person("owner")
+    now.login()
+    kept = {"old_session": old.call("GET", "/v1/spaces")[0]}
     env = held["env"]
     if env.get("drillthrough_token"):
-        kept["drillthrough"] = w.p.call("POST", "/v1/chat/drillthrough", json={"token": env["drillthrough_token"]})[0]
+        kept["drillthrough"] = now.call("POST", "/v1/chat/drillthrough", json={"token": env["drillthrough_token"]})[0]
     if env.get("result_id"):
-        kept["result"] = w.p.call("GET", f"/v1/results/{env['result_id']}")[0]
-    note("chaos_check", step=label, recovered_s=recovered, ok=code == 200 or row["row_count"] > 0, tries=tries, kept=kept)
+        kept["result"] = now.call("GET", f"/v1/results/{env['result_id']}")[0]
+    kept["export"] = now.call("POST", "/v1/chat/export.xlsx", json={"envelope": env})[0]
+    spaces = now.call("GET", "/v1/spaces")[1]
+    note("kept", step=label, spaces=len(spaces.get("spaces", [])) if isinstance(spaces, dict) else spaces, **kept)
 
 
 if __name__ == "__main__":
