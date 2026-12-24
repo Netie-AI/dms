@@ -17,7 +17,13 @@ from typing import Any
 from dms_core.ids import mint_id
 from dms_core.people_map import space_map_store
 
-from dms_executor import answer_check, join_measured, parse_coverage, personal_output
+from dms_executor import (
+    answer_check,
+    answer_declared,
+    join_measured,
+    parse_coverage,
+    personal_output,
+)
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -42,6 +48,8 @@ from dms_executor.plain_path import (
     Chat,
     _after_first,
     _answer_tool,
+    _asked,
+    _asked_envelope,
     _assistant_message,
     _cell,
     _column_grant,
@@ -145,6 +153,10 @@ _SYSTEM_INSTRUCTIONS = "\n\n".join(
             "<restricted_sources>, do not guess or substitute another table: call "
             "report_access_denied with that source_id so DMS explains who owns the "
             "source and why access was refused."
+        ),
+        (
+            "When the data you may query does not hold what is asked, call ask_person and "
+            "say what is missing. Do not answer a nearby question instead."
         ),
         (
             "After run_sql returns rows, call return_answer. Every measured number in "
@@ -382,6 +394,7 @@ def _inplace_tools() -> list[dict[str, Any]]:
         # it here a lookup went through run_sql, ended the loop and was served as
         # the answer.
         _peek_tool(),
+        _not_in_data_tool(),
         _tool(
             "report_access_denied",
             (
@@ -505,7 +518,7 @@ def run_inplace_ask(
 
 def _run_loop(state: _InplaceState, chat: Chat) -> float:
     cost = 0.0
-    tools = _inplace_tools()
+    tools = answer_declared.run_sql_tool(_inplace_tools())
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(
             state.messages,
@@ -554,6 +567,8 @@ def _run_loop(state: _InplaceState, chat: Chat) -> float:
             break
     else:
         state.failed = state.failed or "tool_cap"
+    if state.denied_source is None and not state.ungranted:
+        answer_declared.close(state)
     return cost
 
 
@@ -577,9 +592,19 @@ def _dispatch_tool(state: _InplaceState, call: Mapping[str, Any]) -> tuple[str, 
     if name == "report_access_denied":
         return _handle_report_denied(state, str(args.get("source_id") or ""))
     if name == "run_sql":
+        declined = answer_declared.on_run_sql(state, args)
+        if declined:
+            return declined
         return _handle_run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _handle_peek_sql(state, str(args.get("sql") or ""))
+    if name == "ask_person":
+        if args.get("why") != "not_in_data":
+            # A picked reading cannot be run on this path, so no card is offered.
+            told = {"error": "only not_in_data here: answer the plainest reading and name it"}
+            return json.dumps(told), True, False
+        state.asked = _asked(state, args)
+        return json.dumps({"asked": True}), False, True
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -846,6 +871,37 @@ def _peek_tool() -> dict[str, Any]:
     return next(t for t in _tool_defs() if t["function"]["name"] == "peek_sql")
 
 
+def _not_in_data_tool() -> dict[str, Any]:
+    """``ask_person`` for the one reason this path can carry through."""
+    return _tool(
+        "ask_person",
+        (
+            "Tell the person that the granted data does not hold what they asked for, so any "
+            "query would answer a different question. It ends the turn: no query runs after "
+            "it. Do not use it for a source in <restricted_sources>, or to ask for table or "
+            "column names."
+        ),
+        {
+            "why": {"type": "string", "enum": ["not_in_data"]},
+            "message": {
+                "type": "string",
+                "description": (
+                    "One or two plain sentences, in the person's language, that name what is "
+                    "missing, with no figures."
+                ),
+            },
+            "closest_question": {
+                "type": "string",
+                "description": (
+                    "The closest question the granted data can answer, in the person's "
+                    "language, with no figures. Empty when nothing is close."
+                ),
+            },
+        },
+        ["why", "message", "closest_question"],
+    )
+
+
 def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool]:
     """``run_sql`` with every check, leaving the answer state as it was."""
     if state.peeks >= MAX_PEEKS:
@@ -918,6 +974,8 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
     )
     _note_model(state, reply)
+    if answer_declared.on_answer(state, reply):
+        return _cost(reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
         return _cost(reply) + spent
@@ -935,6 +993,8 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
     )
     _note_model(state, repair)
+    if answer_declared.on_answer(state, repair):
+        return _cost(reply) + _cost(repair) + spent
     ok, again = settle(state, repair, chat)
     if ok:
         state.failed = ""
@@ -992,6 +1052,10 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
     private = personal_output.refusal(state, session_id=session_id)
     if private is not None:
         return _stamp_meta(private, state)
+
+    if state.asked and not state.rows:
+        env = _asked_envelope(state, space_id=state.space_id, session_id=session_id)
+        return _stamp_meta(env, state)
 
     if state.ask_back or (state.ungranted and not state.rows):
         tbl = state.ungranted[0] if state.ungranted else "that table"
