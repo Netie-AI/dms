@@ -9,7 +9,7 @@ Importing this module adds both to ``companies.BUILDERS`` and ``questions.QUESTI
 from __future__ import annotations
 
 import random
-from datetime import date, timedelta
+from datetime import timedelta
 
 import companies as lab
 from questions import ASK, QUESTIONS, REFUSE
