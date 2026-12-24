@@ -148,7 +148,7 @@ function RunCard({
             <button
               type="button"
               onClick={() => onInspect(run.id)}
-              className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+              className="border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
             >
               Inspect cases
             </button>
@@ -156,7 +156,7 @@ function RunCard({
               <button
                 type="button"
                 onClick={() => onInspect(run.id, "wrong")}
-                className="border border-[var(--color-danger)]/50 px-2.5 py-1 text-xs text-[var(--color-danger)]"
+                className="border border-[var(--color-danger)]/50 px-2.5 py-1 text-sm text-[var(--color-danger)]"
               >
                 Show the {wrong} wrong
               </button>
@@ -311,7 +311,7 @@ export function TrustPage() {
           role="tab"
           aria-selected={tab === "evidence"}
           onClick={() => setTab("evidence")}
-          className="border border-[var(--color-line)] px-2.5 py-1 text-xs"
+          className="border border-[var(--color-line)] px-2.5 py-1 text-sm"
         >
           Evidence
         </button>
@@ -321,7 +321,7 @@ export function TrustPage() {
           data-testid="trust-bench-tab"
           aria-selected={tab === "benchmarks"}
           onClick={() => setTab("benchmarks")}
-          className="border border-[var(--color-line)] px-2.5 py-1 text-xs"
+          className="border border-[var(--color-line)] px-2.5 py-1 text-sm"
         >
           Benchmarks
         </button>

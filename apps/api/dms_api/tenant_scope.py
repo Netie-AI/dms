@@ -12,7 +12,7 @@ from typing import Any
 
 from dms_core.control_plane.ask_audit import AskAuditRecord
 from dms_core.control_plane.session import AppRole
-from dms_core.control_plane.spaces import SpaceRecord, SpaceStorePort
+from dms_core.control_plane.spaces import SpaceMembersPort, SpaceRecord, SpaceStorePort
 
 from dms_api.auth_sso import Principal, bound_tenant_id, current_principal
 from dms_api.store.memory import DemoSpaceStore
@@ -64,8 +64,29 @@ class TenantSpaces:
     def get(self, space_id: str) -> SpaceRecord | None:
         return self._active().get(space_id)
 
-    def create(self, name: str) -> SpaceRecord:
+    def create(self, name: str, owner_email: str | None = None) -> SpaceRecord:
+        """A signed-in person is the first member of the Space they create."""
+        person = current_principal()
+        if owner_email is None and person is not None and person.kind == "user":
+            owner_email = person.email
+        if owner_email:
+            return self._active().create(name, owner_email)
         return self._active().create(name)
+
+    def _members(self) -> SpaceMembersPort:
+        store = self._active()
+        if not isinstance(store, SpaceMembersPort):
+            raise TypeError("space store holds no members")
+        return store
+
+    def is_member(self, space_id: str, email: str) -> bool:
+        return self._members().is_member(space_id, email)
+
+    def list_members(self, space_id: str) -> list[str]:
+        return self._members().list_members(space_id)
+
+    def set_member(self, space_id: str, email: str, member: bool) -> bool:
+        return self._members().set_member(space_id, email, member)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._active(), name)
@@ -113,9 +134,19 @@ class TenantAudit:
         owned = []
         for row in rows:
             owner = self._owner.get(row.ask_id, self._deployment_tenant)
-            if owner == tenant:
+            if owner == tenant and self._shown(row):
                 owned.append(row)
         return owned
+
+    @staticmethod
+    def _shown(row: AskAuditRecord) -> bool:
+        """SPACE-ACCESS-01: a person reads the asks of their Spaces, and their own."""
+        from dms_core.request_owner import may_use_space
+
+        person = current_principal()
+        if person is not None and person.kind == "user" and row.actor == person.user_id:
+            return True
+        return may_use_space(row.space_id)
 
     def clear_for_tests(self) -> None:
         self._owner.clear()

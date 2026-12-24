@@ -11,6 +11,7 @@ import {
 } from "@/components/PageShell";
 import { useApp } from "@/context/AppContext";
 import { fetchRuns } from "@/lib/api";
+import { fileNote } from "@/lib/receiptLines";
 import { useAsync } from "@/lib/useAsync";
 import type { RunRecord, RunsBody } from "@/lib/types";
 
@@ -83,7 +84,7 @@ function RunRow({ run }: { run: RunRecord }) {
           <button
             type="button"
             onClick={() => setOpen((o) => !o)}
-            className="shrink-0 border border-[var(--color-warn)]/50 px-2.5 py-1 text-xs text-[var(--color-warn)]"
+            className="shrink-0 border border-[var(--color-warn)]/50 px-2.5 py-1 text-sm text-[var(--color-warn)]"
           >
             {run.reasons.length} need attention
           </button>
@@ -94,10 +95,7 @@ function RunRow({ run }: { run: RunRecord }) {
           {run.reasons.map((r, i) => (
             <li key={`${r.file}-${i}`} className="px-3.5 py-2">
               <p className="font-mono text-xs">{r.file}</p>
-              <p className="mt-0.5 text-xs text-[var(--color-ink-muted)]">{r.reason}</p>
-              {r.fix && (
-                <p className="mt-0.5 text-xs text-[var(--color-accent)]">Fix: {r.fix}</p>
-              )}
+              <p className="mt-0.5 text-sm text-[var(--color-ink-muted)]">{fileNote(r)}</p>
             </li>
           ))}
         </ul>
@@ -135,7 +133,7 @@ export function RunsPage() {
       />
 
       {data?.configured === false && (
-        <DependencyNotice title="No durable run history" hint={data.hint} />
+        <DependencyNotice title="Run history is not saved" hint="This list is empty after a restart. Your administrator can turn on a saved database." />
       )}
 
       <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4">

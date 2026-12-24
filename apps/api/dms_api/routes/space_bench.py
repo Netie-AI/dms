@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from contextvars import copy_context
 from typing import Any
 
 from cortex_client import compliance_gate
@@ -329,9 +330,10 @@ def start_run(
     def ask_fn(question: str) -> dict[str, Any]:
         return product_ask(ask_service, question, space_id)
 
+    # The questions run after this request ends, as the person who started them.
     thread = threading.Thread(
-        target=run_benchmark_job,
-        args=(store, run["id"], items, ask_fn),
+        target=copy_context().run,
+        args=(run_benchmark_job, store, run["id"], items, ask_fn),
         name="space-bench",
         daemon=True,
     )

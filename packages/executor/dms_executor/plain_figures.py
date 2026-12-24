@@ -1887,7 +1887,7 @@ def _display(value: Decimal) -> str:
     sentence never differ in decimals (617,085.20 beside 74,050.85).
     """
     if value == value.to_integral_value():
-        return _literal(value)
+        return _literal(value.to_integral_value())
     return _two_decimals(value)
 
 

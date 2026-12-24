@@ -56,7 +56,7 @@ test.describe("DMS product chrome", () => {
     const switcher = page.getByLabel("Space", { exact: true });
     await expect(switcher).toBeVisible();
     const options = await switcher.locator("option").allTextContents();
-    expect(options.some((t) => t.includes("Company (default ACL)"))).toBeTruthy();
+    expect(options.some((t) => t.includes("Company-wide"))).toBeTruthy();
     expect(options.some((t) => t.includes("Finance") || t.includes("Warehouse"))).toBeTruthy();
 
     await page.getByRole("button", { name: "+ New" }).click();

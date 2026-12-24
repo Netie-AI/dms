@@ -89,7 +89,7 @@ test.describe("STREAM-STAGES-01 demo Space", () => {
     });
 
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await expect(page.locator("option", { hasText: "Finance" })).toBeAttached();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByTestId("ask-stages")).toBeVisible();

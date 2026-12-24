@@ -80,7 +80,7 @@ describe("reason copy", () => {
     });
     const open = outside(html);
     expect(open).toContain("governed");
-    expect(open).toContain("⟨sql⟩");
+    expect(open).toContain("View SQL");
     expect(open).toContain("Include / exclude / unsure");
     expect(open).toContain("It comes from a governed metric.");
     expect(open).toContain("The query did not filter rows.");

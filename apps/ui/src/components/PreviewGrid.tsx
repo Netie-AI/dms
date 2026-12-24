@@ -11,8 +11,7 @@ type Props = {
  *
  * Phone: the grid scrolls inside its own box (it never widens the page) and the stepper is a
  * 44px target. Its first column is deliberately not sticky: non-contributing cells are drawn at
- * half opacity, which would let columns show through an opaque sticky cell. Button text is set by
- * font inheritance (index.css resets font on buttons), not by a size utility on the button.
+ * half opacity, which would let columns show through an opaque sticky cell.
  */
 export function PreviewGrid({ sheet }: Props) {
   const rows = useMemo(() => {

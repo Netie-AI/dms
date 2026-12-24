@@ -160,7 +160,7 @@ test.describe("R1-UI-CLARIFY-01", () => {
   test("vague question shows chips and the pick runs that reading", async ({ page }) => {
     const seen = await install(page, [() => CLARIFY, () => SERVED]);
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await page.getByPlaceholder(/Ask about your data/i).fill("How are sales");
     await page.getByRole("button", { name: "Ask", exact: true }).click();
     await expect(page.getByTestId("clarify-card")).toBeVisible();
@@ -201,7 +201,7 @@ test.describe("R1-UI-CLARIFY-01", () => {
       () => SERVED,
     ]);
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await page.getByPlaceholder(/Ask about your data/i).fill("How are sales");
     await page.getByRole("button", { name: "Ask", exact: true }).click();
     await expect(page.getByTestId("access-card")).toBeVisible();
@@ -389,7 +389,7 @@ test.describe("UX-GRANT-DATA-01", () => {
       });
     });
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await page.getByPlaceholder(/Ask about your data/i).fill("Sales by month last year");
     await page.getByRole("button", { name: "Ask", exact: true }).click();
     await expect(page.getByTestId("access-card")).toHaveCount(1);

@@ -114,7 +114,7 @@ export function ActionReceiptPanel({
             data-testid="action-revert"
             disabled={reverting}
             onClick={onRevert}
-            className="border border-[var(--color-line)] px-3 py-1 text-xs"
+            className="border border-[var(--color-line)] px-3 py-1 text-sm"
           >
             Propose revert
           </button>

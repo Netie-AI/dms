@@ -909,6 +909,16 @@ export async function postSqlSource(
   return (await res.json()) as SqlSourceReceipt;
 }
 
+/** Saves the read-only table grant of a landed source. True when the server kept it. */
+export async function postSourceGrants(sourceId: string, tables: string[]): Promise<boolean> {
+  const res = await fetch(`/api/v1/ready/sources/${sourceId}/grants`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tables }),
+  });
+  return res.ok;
+}
+
 export async function createSpace(
   name: string,
 ): Promise<{ space: SpaceSummary; persisted: boolean; hint?: string }> {

@@ -97,6 +97,46 @@ Checked by `scripts/compose_tls_smoke.sh` (CI job `compose-tls-smoke`; needs Doc
 Not done here: HSTS, client certificates, rate limiting, per-user authentication (DR-0004: the deployment is the actor), and a live prove on a clean Linux install (bank bar item 5).
 
 
+### Who sees which Space
+
+With sign-in on (`DMS_SSO=1`), a person reads, asks, exports, lists and changes only the Spaces they are a member of. "Not a member" and "no such Space" get the same answer. Members are kept in Postgres (`dms.space_members`), by sign-in email. The people map on a Space is a directory and makes nobody a member.
+
+- The users file needs at least one `admin`: someone has to let the first person into a Space.
+- Whoever makes a Space is its only member.
+- An admin sees the member list of every Space and changes it. To read a Space's rows an admin has to be a member too.
+- A steward changes the members of the Spaces they are in.
+- A person may connect a SQLite or DuckDB file only from the folder `DMS_SQLITE_SOURCE_ROOT` names.
+- There is no page for this in Studio yet. With a session token from `POST /v1/auth/login`:
+
+```bash
+curl -s https://<host>:8080/v1/space-members -H "Authorization: Bearer $TOKEN"
+curl -s https://<host>:8080/v1/space-members -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"space_id":"<space id>","email":"<email>","member":true}'      # false takes them out, at once
+```
+
+- **On an upgrade, nobody is a member of a Space made before this.** An admin adds people once, as above.
+- The OpenVault service bearer is the deployment, not a person. It keeps access to every Space, so treat it as an administrator's key.
+- Some screens are closed to signed-in people for now, because their ids are not tied to a Space: Create, signed documents, pipelines, the Insights page, the company catalog, the admin overview, and approving one ontology item by its id (use the review page). `RULES` in `apps/api/dms_api/space_access.py` is the full list, with the reason for each.
+
+### One data file (Compose)
+
+Cortex runs outside the compose file and answers from the file its own `DMS_WAREHOUSE_DB` names. DMS has to be on that same file. In `deploy/compose/.env`, with the host folder that holds it:
+
+```
+DMS_LAKE_DIR=/var/lib/netie/warehouse
+DMS_WAREHOUSE_DB=/var/lib/netie/warehouse/dms.duckdb
+CORTEX_WAREHOUSE_DB=/var/lib/netie/warehouse/<the file Cortex uses>.duckdb
+DMS_ASK_ENGINE_LAKE=1
+```
+
+The folder is mounted at the same path inside the container, so one check on the host covers both sides. Run it before `docker compose up`:
+
+```bash
+python3 scripts/ops/preflight_engine_lake.py --env-file deploy/compose/.env --cortex-env /etc/netie/cortex.env
+```
+
+At each start the api service checks its own side again and refuses a file that is missing or not named by a full path. With `CORTEX_WAREHOUSE_DB` unset it starts and prints a warning that nothing was checked. It cannot see which file Cortex really opened; Cortex does not report that yet (dms#904 part c).
+
 ## Presets
 
 Not shipped. This repository has no `deploy/presets/` directory. Do not install

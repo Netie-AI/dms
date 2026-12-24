@@ -27,6 +27,7 @@ from dms_core.control_plane.connect_grants import (
     granted_tables,
     is_connected_space,
 )
+from dms_core.request_owner import may_use_space
 
 from dms_executor.acl import SourceGrant
 
@@ -196,6 +197,10 @@ class DemoSessionStore:
         # id with no seed, no connect registration and nothing ingested grants
         # nothing.
         sid = canonical_space_id(space_id)
+        # SPACE-ACCESS-01: a signed-in person's own membership comes first. This
+        # is the last check before a manifest, whichever route asked.
+        if not may_use_space(sid):
+            return False
         if sid in DEMO_SPACE_GRANTS or is_connected_space(sid):
             return True
         if not str(sid or "").strip():

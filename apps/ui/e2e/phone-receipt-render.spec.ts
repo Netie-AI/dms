@@ -276,7 +276,7 @@ for (const mode of MODES) {
         "a_rather_long_name_for_a_tab_file_that_goes_on.tsv",
       );
       const r = await look(page, "receipt-row-reason");
-      expect(r.text).toBe("Not ingested: unsupported_kind \u2014 Save it as .csv and add it again.");
+      expect(r.text).toBe("Not ingested: This file type cannot be loaded. Save it as CSV or Excel, then add it.");
       expect(r.fontSize, "readable size").toBeGreaterThanOrEqual(12);
       expect(r.hidden).toBe(false);
       expect(r.opacity).toBe(1);
@@ -318,7 +318,7 @@ test.describe("receipt lines at lg are what they were", () => {
       .locator("tbody tr")
       .first()
       .locator("td")
-      .filter({ hasText: "unsupported_kind" })
+      .filter({ hasText: "This file type cannot be loaded" })
       .filter({ hasNot: page.getByTestId("receipt-row-reason") });
     await cell.scrollIntoViewIfNeeded();
     await expect(cell).toBeVisible();
