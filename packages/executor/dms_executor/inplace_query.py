@@ -66,6 +66,8 @@ CONNECT_TIMEOUT_S = 10
 #: added at the source appears without a restart.
 SCHEMA_TTL_S = 600.0
 _SEMIJOIN_KEY_LIMIT = 500
+#: Engines where a declared primary key cannot hold a repeat or a NULL.
+_ENFORCED_KEY_KINDS = frozenset({"postgresql", "mysql", "mariadb", "sqlserver"})
 _DRILL_RING_CAP = 256
 
 _READONLY_FIRST_TOKEN = re.compile(
@@ -1633,6 +1635,12 @@ def _measure_key_unique(
         return False
     if info.get("kind") == "people_map":
         return True
+    # The server enforces a declared primary key. Counting it again read every row of the
+    # table on each ask: 5 to 25 seconds a key on two million invoices.
+    declared = {str(c["name"]).casefold() for c in info.get("columns", []) if c.get("pk")}
+    enforced = str(info.get("kind")).lower() in _ENFORCED_KEY_KINDS
+    if info.get("in_place") and enforced and declared == {c.casefold() for c in key_cols}:
+        return True
     dialect = str(info.get("dialect") or SERVING_DIALECT)
     qcols = [_quote_ident(dialect, c) for c in key_cols]
     not_null = " AND ".join(f"{qc} IS NOT NULL" for qc in qcols)
@@ -1963,6 +1971,28 @@ def _check_cross_source_joins(
                     existing_pairs.add((child.casefold(), pk_low, parent_name.casefold()))
                 except (KeyError, ValueError):
                     continue
+
+    if join_measured.enabled():
+        shown = {
+            str(i["name"]).casefold(): {str(c["name"]).casefold() for c in i.get("columns", [])}
+            for i in catalog["tables"].values()
+        }
+        for found in join_measured.measured_links(
+            sql,
+            onto,
+            catalog,
+            columns_of=shown,
+            unique=join_measured.source_unique(catalog),
+            run=lambda q: [list(dict(r).values()) for r in execute_space_sql(q, catalog).rows],
+        ):
+            link_idx += 1
+            try:
+                onto.add_link(
+                    f"measured_{link_idx}", found.child, [found.column], found.parent, [found.key]
+                )
+            except (KeyError, ValueError):
+                continue
+            catalog.setdefault("measured_links", {})[found.line()] = found  # type: ignore[attr-defined]
 
     violations: list[Violation] = []
     for lname, link in onto.links.items():

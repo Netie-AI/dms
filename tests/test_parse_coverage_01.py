@@ -265,7 +265,8 @@ def test_a_total_that_leaves_one_cell_out_is_refused(
     env = asked.env
     assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
     assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
-    assert "filled cells there could not be read as a number, for example 'TBC'" in env["text"]
+    assert "filled cells there could not be read as a number" in env["text"]
+    assert "TBC" not in str(env)  # the reason is logged, so it quotes no cell
     assert PARTIAL not in asked.executed
 
 

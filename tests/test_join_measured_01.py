@@ -103,7 +103,56 @@ RIGHT = {
     ),
 }
 
+RIGHT_COMPARED = {
+    # 5 * 20 is not over 100, 7 * 20 is, 9 * 20 is not over 200
+    "a_comparison_beside_the_key": (
+        f"SELECT COUNT(*) AS n FROM {C} c JOIN {R} o ON c.customer_id = o.customer_id "
+        "WHERE o.amount * 20 > c.credit",
+        [(1,)],
+    ),
+    "children_added_up_first_then_compared": (
+        f"SELECT COUNT(*) AS n FROM {C} c JOIN (SELECT customer_id, SUM(amount) AS paid "
+        f"FROM {R} GROUP BY customer_id) p ON p.customer_id = c.customer_id "
+        "WHERE p.paid * 10 > c.credit",
+        [(1,)],
+    ),
+    "the_same_in_a_named_step": (
+        f"WITH p AS (SELECT customer_id, SUM(amount) AS paid FROM {R} GROUP BY customer_id) "
+        f"SELECT COUNT(*) AS n FROM {C} c JOIN p ON p.customer_id = c.customer_id "
+        "WHERE p.paid * 10 > c.credit",
+        [(1,)],
+    ),
+}
+RIGHT_STACKED = {
+    "two_lists_one_under_the_other": (
+        f"SELECT 'orders' AS what, COUNT(*) AS n FROM {R} "
+        f"UNION ALL SELECT 'visits', COUNT(*) FROM {V} ORDER BY what",
+        [("orders", 3), ("visits", 3)],
+    ),
+    "stacked_then_added_up_per_customer": (
+        "SELECT customer_id, SUM(o) AS o, SUM(v) AS v FROM ("
+        f"SELECT customer_id, amount AS o, 0 AS v FROM {R} UNION ALL "
+        f"SELECT customer_id, 0, minutes FROM {V}) q GROUP BY customer_id ORDER BY customer_id",
+        [(1, 12, 70), (2, 9, 50)],
+    ),
+}
+RIGHT.update(RIGHT_COMPARED)
+RIGHT.update(RIGHT_STACKED)
+
 WRONG = {
+    # UNION drops one of two equal amounts before they are added
+    "equal_amounts_dropped_by_union": "SELECT SUM(x) AS s FROM (SELECT level AS x "
+    f"FROM {B} UNION SELECT amount FROM {R}) q",
+    "a_repeated_total_inside_a_stack": f"SELECT 'c' AS w, SUM(c.credit) AS s FROM {C} c "
+    f"JOIN {R} o ON c.customer_id = o.customer_id "
+    f"UNION ALL SELECT 'v', SUM(minutes) FROM {V}",
+    # a comparison in place of the key pairs every customer with every smaller order
+    "a_comparison_and_no_key": f"SELECT COUNT(*) AS n FROM {C} c JOIN {R} o "
+    "ON o.amount < c.credit",
+    "a_comparison_and_a_repeated_total": f"SELECT SUM(c.credit) AS s FROM {C} c "
+    f"JOIN {R} o ON c.customer_id = o.customer_id WHERE o.amount * 100 > c.credit",
+    "a_comparison_that_may_replace_the_key": f"SELECT COUNT(*) AS n FROM {C} c JOIN {R} o "
+    "ON c.customer_id = o.customer_id OR o.amount < c.credit",
     # 100 + 100 + 200 where the credit of those customers is 300
     "parent_total_over_children": f"SELECT SUM(c.credit) AS s FROM {C} c "
     f"JOIN {R} o ON c.customer_id = o.customer_id",
