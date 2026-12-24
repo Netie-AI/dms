@@ -429,6 +429,7 @@ def test_warm_session_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     dump = tmp_path / "argv.txt"
     fake = _fake_cli(tmp_path, SESSION_CLI)
     monkeypatch.setenv("CLI_FAKE_DUMP", str(dump))
+    monkeypatch.setenv("CLI_SHIM_RESUME", "1")
     config = _cfg(fake)
     httpd = _start(config)
     try:
