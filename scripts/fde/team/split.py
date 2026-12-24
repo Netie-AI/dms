@@ -55,6 +55,13 @@ def main() -> None:
           "outside lane median", med(rest), "asks with overlapping calls", over)
     for key, v in sorted(roles.items(), key=lambda kv: -len(kv[1])):
         print(" role", key, "n", len(v), "median s", med(v))
+    before, between, after = [], [], []
+    for r in seen:
+        calls = sorted(mine[r["ask_id"]], key=lambda x: x["at"])
+        before.append(max(0.0, calls[0]["at"] - r["at"]))
+        between.append(sum(max(0.0, b["at"] - a["at"] - a["s"]) for a, b in zip(calls, calls[1:], strict=False)))
+        after.append(max(0.0, r["at"] + r["seconds"] - calls[-1]["at"] - calls[-1]["s"]))
+    print("dms median s: before first call", med(before), "between calls", med(between), "after last call", med(after))
     ok = [x for x in lane if x["status"] == 200]
     print("all lane calls", len(lane), "ok", len(ok), "median ok s", med([x["s"] for x in ok]))
     steps: dict[str, list[float]] = collections.defaultdict(list)
