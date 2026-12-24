@@ -14,9 +14,13 @@ Run everything from the DMS checkout. `S="sudo python3 scripts/install/server.py
 
 ## How many people
 
-`$S install --people 12` (default 12). It sets how many model calls a day DMS allows (60 per person, about 20 questions each) and leaves the money cap in `/etc/netie/route_policy.json` (`caps.callers.dms.daily_usd`, 20 dollars) as it is.
+`$S install --people 12` (default 12). It sets how many model calls a day DMS allows (150 per person, about 50 questions each) and leaves the money cap in `/etc/netie/route_policy.json` (`caps.callers.dms.daily_usd`, 20 dollars) as it is.
 
-The team shares one OpenVault key at the `service` tier: 120 model calls and 400,000 tokens a minute, about 40 questions a minute. Above that a question waits in line, turns go person by person, and after 90 seconds (`DMS_BUSY_WAIT_S` in `/etc/netie/dms.env`) it says the service is busy. A higher limit is not a setting today.
+The install also lets one model call take 30 s on the first try and a whole question 120 s (`DMS_PLAIN_FIRST_CALL_S`, `DMS_SERVING_DEADLINE_S`): the app's own 3 s and 24.55 s fail every question on a model that takes a few seconds a call. A dead OpenVault is therefore noticed after 30 s, not 3.
+
+OpenVault also checks Cortex's key at most 60 times a minute, a fixed limit. Above about 60 questions a minute some are refused (`gate_refused`).
+
+The team shares one OpenVault key at the `service` tier: 120 model calls and 400,000 tokens a minute, about 40 questions a minute at three model calls each. Above that a question waits in line, turns go person by person, and after 90 seconds (`DMS_BUSY_WAIT_S` in `/etc/netie/dms.env`) it says the service is busy. A higher limit is not a setting today.
 
 ## Unlock (after every restart)
 

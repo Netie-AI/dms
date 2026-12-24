@@ -187,10 +187,11 @@ def test_limits_follow_the_number_of_people_and_keep_other_settings(tmp_path):
     env.write_text("DMS_SSO=1\nDMS_BUDGET_CALLS_PER_DAY=200\n")
     server.set_limits(env, 12)
     assert env.read_text().splitlines() == [
-        "DMS_SSO=1", "DMS_BUDGET_CALLS_PER_DAY=720", "DMS_BUSY_WAIT_S=90",
+        "DMS_SSO=1", "DMS_BUDGET_CALLS_PER_DAY=1800", "DMS_BUSY_WAIT_S=90",
+        "DMS_PLAIN_FIRST_CALL_S=30", "DMS_SERVING_DEADLINE_S=120",
     ]  # fmt: skip
     server.set_limits(env, None)
-    assert "DMS_BUDGET_CALLS_PER_DAY=720" in env.read_text()
+    assert "DMS_BUDGET_CALLS_PER_DAY=1800" in env.read_text()
     env.write_text("DMS_SSO=1\n")
     server.set_limits(env, None)
-    assert "DMS_BUDGET_CALLS_PER_DAY=720" in env.read_text()
+    assert "DMS_BUDGET_CALLS_PER_DAY=1800" in env.read_text()

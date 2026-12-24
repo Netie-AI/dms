@@ -272,11 +272,14 @@ def settings(server: Server, host: str, company: str) -> None:
         as_netie(f".venv/bin/python -c '{make}' {serving}", DMS)
 
 
-#: Model calls a person may make in a day: about 20 questions.
-CALLS_PER_PERSON = 60
+#: Model calls a person may make in a day: about 50 questions.
+CALLS_PER_PERSON = 150
 DEFAULT_PEOPLE = 12
 #: How long an ask waits in line when OpenVault is busy.
 BUSY_WAIT_S = 90
+#: A real model can take longer than the app's 3 s first try, and three calls under a
+#: team's load longer than its 24.55 s whole ask.
+WAITS = {"DMS_PLAIN_FIRST_CALL_S": "30", "DMS_SERVING_DEADLINE_S": "120"}
 
 
 def set_limits(env: Path, people: int | None) -> None:
@@ -288,6 +291,7 @@ def set_limits(env: Path, people: int | None) -> None:
     if people is not None or "DMS_BUSY_WAIT_S" not in have:
         want["DMS_BUDGET_CALLS_PER_DAY"] = str((people or DEFAULT_PEOPLE) * CALLS_PER_PERSON)
         want["DMS_BUSY_WAIT_S"] = have.get("DMS_BUSY_WAIT_S", str(BUSY_WAIT_S))
+    want |= {key: value for key, value in WAITS.items() if key not in have}
     lines = [line for line in lines if line.split("=", 1)[0] not in want]
     lines += [f"{key}={value}" for key, value in want.items()]
     netie.write_private(env, "".join(f"{line}\n" for line in lines))
