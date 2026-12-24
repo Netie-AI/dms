@@ -17,7 +17,7 @@ from typing import Any
 from dms_core.ids import mint_id
 from dms_core.people_map import space_map_store
 
-from dms_executor import answer_check, join_measured
+from dms_executor import answer_check, join_measured, parse_coverage
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -25,6 +25,7 @@ from dms_executor.envelope import build_answer_envelope
 from dms_executor.inplace_query import (
     InplaceExecutionResult,
     InplaceQueryError,
+    _resolve_table_entry,
     build_space_catalog,
     execute_space_sql,
 )
@@ -67,6 +68,8 @@ from dms_executor.plain_path import (
     _tool_result,
     _try_deterministic_compose,
     _unmask_granted,
+    _unread_cells,
+    _unread_envelope,
     _xml,
     join_fanout_reason,
     mask_result,
@@ -738,6 +741,17 @@ def _handle_run_sql(
             state.sql_failures > 1,
         )
 
+    unread = _unread_cells(
+        state,
+        peek=peek,
+        find=lambda told: parse_coverage.check(
+            res.sql_used, _space_source(state.catalog), told=told
+        ),
+        sql=statement,
+    )
+    if unread:
+        return unread
+
     # If the query reads from the Space's own People-Aware Data Map tables, allow
     # directory colleague names/channels to unmask on the served envelope.
     touched_ids = {s["source_id"] for s in res.sources_touched}
@@ -774,6 +788,30 @@ def _handle_run_sql(
             state.exec_result = None
             return refused
     return json.dumps(payload, default=str), False, True
+
+
+#: Engines that read text as a number without an error: ``'RM 5000'`` is 0, ``'1,200'`` is 1.
+_SILENT_KINDS = frozenset({"sqlite", "mysql", "mariadb"})
+
+
+def _space_source(catalog: Mapping[str, Any]) -> parse_coverage.Source:
+    """Where PARSE-COVERAGE-02 (dms#947) runs its probe: the same door as the statement."""
+
+    def table(ref: Any) -> tuple[str, dict[str, str]] | None:
+        _key, entry = _resolve_table_entry(catalog, ref)
+        if entry is None:
+            return None
+        kinds = {str(c["name"]).lower(): str(c["type"]) for c in entry.get("columns", [])}
+        return str(entry["name"]), kinds
+
+    return parse_coverage.Source(
+        run=lambda q: [list(dict(row).values()) for row in execute_space_sql(q, catalog).rows],
+        table=table,
+        silent=any(
+            t.get("in_place") and str(t.get("kind")).lower() in _SILENT_KINDS
+            for t in catalog["tables"].values()
+        ),
+    )
 
 
 def _peek_tool() -> dict[str, Any]:
@@ -939,6 +977,13 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             session_id=session_id,
             ask_mode="live",
             route="abstain",
+        )
+        return _stamp_meta(env, state)
+
+    if not state.rows and state.unread is not None:
+        # A pick runs on the lake, so a connected database is offered the words only.
+        env = _unread_envelope(
+            state, state.unread, space_id=state.space_id, session_id=session_id, offer=False
         )
         return _stamp_meta(env, state)
 

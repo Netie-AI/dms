@@ -63,9 +63,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from dms_executor import answer_check, onto_struct
+from dms_executor import answer_check, onto_struct, parse_coverage
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
+from dms_executor.parse_coverage import Finding, lake_finding
 from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
 from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
 from dms_executor.plain_askback import join_help, suggest_question
@@ -240,19 +242,24 @@ def take_plain(
 
 #: The reading a person picked on this ask, and the statement checked for it.
 _PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
+#: The card this reading came from named the cells its figure leaves out (dms#947).
+_LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
 
 
 @contextmanager
-def picked_reading(reading: str, sql: str) -> Iterator[None]:
+def picked_reading(reading: str, sql: str, leaves_out: bool = False) -> Iterator[None]:
     """Ask the question again as the picked reading, running its statement first.
 
     The question keeps its own words, so no check reads the reading's text as a
     new question. The statement goes through every run_sql check like any other.
+    ``leaves_out``: the person was told which cells it leaves out and chose that.
     """
     token = _PICKED.set((reading, sql))
+    told = _LEAVES_OUT.set(leaves_out)
     try:
         yield
     finally:
+        _LEAVES_OUT.reset(told)
         _PICKED.reset(token)
 
 
@@ -363,6 +370,7 @@ def run_plain(
     )
     state.judge_chat = caller
     state.picked = chosen[0] if chosen else ""
+    state.may_leave_out = bool(chosen) and _LEAVES_OUT.get()
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -391,6 +399,9 @@ def run_plain(
             state.failed = ""
             state.sql_failures = 0
             state.lookalike_told = state.shared_told = state.repeat_ok = False
+            if not chosen:
+                # The model has not seen what the remembered statement was refused for.
+                state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
         if state.rows:
             can_skip = (
@@ -823,6 +834,9 @@ def _build_map(
                 values = [_mask_cell(masker, table, cname, raw) for raw in raws]
                 shown = ", ".join(_cell(value) for value in values) or "-"
                 lines.append(f"  {cname} {col['type']}{mark} {label}: {shown}")
+                written = _written_note(db, table, cname, str(col["type"]), raws)
+                if written:
+                    lines.append(f"    {written}")
                 link_cols.append(
                     (cname, str(col["type"]), bool(col.get("pk")), [_cell(v) for v in values])
                 )
@@ -986,6 +1000,22 @@ def _linked_prefix(
         len(meta["left_tables"]),
     )
     return "\n\n".join(parts), meta
+
+
+def _written_note(db: Any, table: str, column: str, kind: str, seen: Sequence[str]) -> str:
+    """How a text column that holds numbers writes them, for its schema line (dms#947)."""
+    if not parse_coverage.enabled() or not any(
+        t in kind.upper() for t in ("CHAR", "TEXT", "STRING")
+    ):
+        return ""
+    return parse_coverage.written_note(
+        lambda q: db.con.execute(q).fetchall(),
+        db._ref(table),
+        relation=table,
+        column=column,
+        seen=seen,
+        dialect=db.dialect,
+    )
 
 
 def _column_values(db: Any, table: str, column: str, kind: str) -> tuple[list[str], str]:
@@ -1232,6 +1262,13 @@ class _Loop:
         self.join_basis: list[str] = []
         #: the last "these two tables have no link" refusal, while nothing has answered
         self.unlinked: str = ""
+        #: PARSE-COVERAGE-02 (dms#947): why the last figure over cast text was refused, the
+        #: statement, the first such finding, and the cells a served figure leaves out
+        self.unread: Finding | None = None
+        self.unread_sql = ""
+        self.unread_told: Finding | None = None
+        self.left_out: Finding | None = None
+        self.may_leave_out = False
         self._pending_basis: list[str] = []
         self.sql_nudge_asked = False
         self.about = False
@@ -1695,6 +1732,20 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             # One more turn: the refusal is about the statement's shape.
             return json.dumps({"error": why, "how_to_fix": fix}), True, state.sql_failures > 2
         return json.dumps({"error": why}), True, state.sql_failures > 1
+    refused = _unread_cells(
+        state,
+        peek=peek,
+        find=lambda told: lake_finding(
+            statement,
+            Path(state.mapped["path"]),
+            grantable=state.grants,
+            dialect=state.mapped["dialect"],
+            told=told,
+        ),
+        sql=statement,
+    )
+    if refused:
+        return refused
     if not peek:
         from dms_executor.value_lookalikes import left_out
 
@@ -1802,6 +1853,40 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         if refused:
             return refused
     return json.dumps(payload, default=str), False, True
+
+
+def _unread_cells(
+    state: _Loop, *, peek: bool, find: Callable[[Finding | None], Finding | None], sql: str
+) -> tuple[str, bool, bool] | None:
+    """PARSE-COVERAGE-02 (dms#947): refuse a figure that leaves a filled cell out.
+
+    The writer is told once which cells, and writes again. A second refusal ends the ask,
+    and the person gets the count, the examples and the choices (``_unread_envelope``).
+    """
+    if not parse_coverage.enabled():
+        return None
+    state.left_out = None
+    try:
+        found = find(state.unread_told)
+    except parse_coverage.Unchecked as exc:
+        state.sql_failures += 1
+        state.failed = parse_coverage.unchecked_reason(exc.output)
+        return json.dumps({"error": state.failed}), True, state.sql_failures > 1
+    if found is None:
+        if not peek:
+            state.unread = None
+        return None
+    if state.may_leave_out and found.can_leave_out:
+        state.left_out = found
+        return None
+    state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
+    told = json.dumps({"error": found.hint()})
+    if peek:
+        return told, True, False
+    again = state.unread_told is not None
+    state.unread, state.unread_sql = found, sql
+    state.unread_told = state.unread_told or found
+    return told, True, again
 
 
 def _no_data_total(sql: str, dialect: str | None, rows: Sequence[Mapping[str, Any]]) -> bool:
@@ -2070,6 +2155,11 @@ def clear_kept_sql(
     if not why:
         why = join_fanout_reason(
             statement, warehouse, str(mapped.get("dialect") or ""), tables=mapped.get("tables")
+        )
+    if not why and parse_coverage.enabled():
+        # New rows may hold a cell the kept cast cannot read (dms#947).
+        why = parse_coverage.no_parseable_value_reason(
+            statement, warehouse, grantable=grantable, dialect=str(mapped.get("dialect") or "")
         )
     return statement, why
 
@@ -4609,6 +4699,94 @@ def _unlinked_text(reason: str, mapped: Mapping[str, Any]) -> str:
     return " ".join([said, *notes])
 
 
+#: More distinct cells than this are not listed in one statement.
+_CELLS_SHOWN = 50
+
+
+def _unread_envelope(
+    state: _Loop,
+    found: Finding,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+    offer: bool = True,
+) -> dict[str, Any]:
+    """PARSE-COVERAGE-02 (dms#947): no figure, how many cells of how many, and the choices.
+
+    The first choice runs the refused statement as it stands, with the cells it leaves out
+    said beside the figure. It is offered only when each of them came out as nothing: a
+    cell read as another number is not one a person can choose to leave out.
+    """
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+    from dms_executor.clarify import save_question_readings
+    from dms_executor.envelope import attach_clarify_block
+
+    env = build_abstain(
+        reason=parse_coverage.REASON_NO_PARSEABLE_VALUE,
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text=found.text(),
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=[found.reason()],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="abstain",
+    )
+    readings: list[dict[str, Any]] = []
+    if offer and found.can_leave_out:
+        cells = "cell" if found.unread == 1 else "cells"
+        readings.append(
+            {
+                "text": f"Give the figure without the {found.unread} {cells} in {found.name} "
+                "that could not be read",
+                "sql": state.unread_sql,
+                "leaves_out": True,
+            }
+        )
+    if (
+        offer
+        and found.kind != "mixed"
+        and found.examples()
+        and len(found.cells) <= _CELLS_SHOWN
+        and state.mapped.get("dialect") == SERVING_DIALECT
+    ):
+        ref = ".".join(_quote_ident(part) for part in str(found.relation).split("."))
+        cast = f"TRIM(CAST({_quote_ident(str(found.column))} AS VARCHAR))"
+        listed = ", ".join("'" + c.replace("'", "''") + "'" for c in found.cells)
+        readings.append(
+            {
+                "text": f"Show me the rows where {found.name} could not be read",
+                "sql": f"SELECT * FROM {ref} WHERE {cast} IN ({listed})",
+            }
+        )
+    if not readings:
+        return env
+    clarify_id = mint_id("clr")
+    for n, item in enumerate(readings, 1):
+        item.update(
+            id=f"r{n}",
+            sql_preview="",
+            ask_question=f"{state.question} ({item['text']})",
+            plain=True,
+        )
+    attach_clarify_block(env, question=state.question, readings=readings, clarify_id=clarify_id)
+    save_question_readings(
+        clarify_id,
+        question=state.question,
+        readings=readings,
+        space_id=space_id,
+        session_id=session_id,
+        tables=None,
+    )
+    return env
+
+
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
@@ -4716,6 +4894,11 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             text=_unlinked_text(state.unlinked, state.mapped),
         )
         return _stamp(env, state)
+    if (not state.rows) and state.unread is not None:
+        return _stamp(
+            _unread_envelope(state, state.unread, space_id=space_id, session_id=session_id),
+            state,
+        )
     thin = (not state.rows) and state.failed in {
         "empty_result",
         "no_sql",
@@ -4795,6 +4978,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         lead = f"{lead} {as_of}".strip()
         beside = " ".join(item.line() for item in [*state.lookalikes, *state.shared_names])
+        if state.left_out is not None:
+            beside = f"{beside} {state.left_out.left_out_line()}".strip()
         text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
         rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
@@ -4804,6 +4989,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         trace_assumptions = [r.assumption() for r in state.reads]
         trace_assumptions += [f"value_lookalike: {item.line()}" for item in state.lookalikes]
         trace_assumptions += [f"shared_name: {item.line()}" for item in state.shared_names]
+        if state.left_out is not None:
+            trace_assumptions.append(f"left_out: {state.left_out.left_out_line()}")
         for basis in state.join_basis:
             trace_assumptions.append(f"join_basis: {basis}")
         env = build_answer_envelope(
