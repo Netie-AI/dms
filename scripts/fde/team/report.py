@@ -16,6 +16,16 @@ def rows(name: str) -> list[dict]:
     return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
 
+def dump(outcomes: str, start: int, count: int) -> None:
+    """One line per ask with these outcomes, for grading by hand."""
+    want = outcomes.split(",")
+    hit = [r for r in rows("results.jsonl") if r["outcome"] in want]
+    print(len(hit), "rows")
+    for r in hit[start : start + count]:
+        print(f"{r['ask_id']} {r['who']} {r['intent']} {r['outcome']} | {r['question'][:60]} | "
+              f"{str(r['why'])[:70]} | {r['answer'][:90]}".replace("\n", " "))
+
+
 def main() -> None:
     res, lane, acts = rows("results.jsonl"), rows("lane.jsonl"), rows("actions.jsonl")
     since = float(sys.argv[1]) if len(sys.argv) > 1 else 0
@@ -42,4 +52,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["dump"]:
+        dump(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    else:
+        main()
