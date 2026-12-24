@@ -247,8 +247,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
             restore_landed_sql_sources(settings.database_url, str(settings.dms_tenant_id))
     app.state.ask_audit_store = _build_ask_audit_store(settings, binding)
-    # BUSY-LINE-02. Added first, so it is inside sign-in: only real asks count.
-    app.add_middleware(AskGate)
     if sso_enabled():
         from dms_api.tenant_scope import scope_stores
 
@@ -307,6 +305,8 @@ def create_app() -> FastAPI:
     app.state.ask_audit_store = InMemoryAskAuditStore()
     app.state.cortex = None
     app.state.ask_service = build_ask_service(None)
+    # BUSY-LINE-02. Added first, so it is inside sign-in: only real asks count.
+    app.add_middleware(AskGate)
     if sso_enabled():
         from dms_api.tenant_scope import scope_stores
         from dms_api.wiring import load_vault_secret

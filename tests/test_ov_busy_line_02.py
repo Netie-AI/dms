@@ -218,3 +218,12 @@ def test_an_expired_kept_session_is_refused():
     kept.rows = {k: (*v[:3], time.time() - 1) for k, v in kept.rows.items()}
     _start(kept, password_hash=hashed)
     assert auth_sso.principal_for_token(token) is None
+
+
+def test_the_app_with_sign_in_starts_and_answers_health():
+    from fastapi.testclient import TestClient
+
+    from dms_api.app import create_app
+
+    with TestClient(create_app()) as client:
+        assert client.get("/health").status_code == 200
