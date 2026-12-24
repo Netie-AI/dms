@@ -19,6 +19,8 @@ if str(FDE) not in sys.path:
 import handover_compare as hc  # noqa: E402
 from kits import handover as kit  # noqa: E402
 
+csv.field_size_limit(sys.maxsize)  # findings keep long text whole
+
 APPROVAL = {"approved_by": "Steward on file", "approved_at": "2026-12-20"}
 
 

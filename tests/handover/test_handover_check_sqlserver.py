@@ -102,7 +102,8 @@ def databases() -> Any:
     for name in ("hv_old", "hv_new"):
         master.execute(
             f"IF DB_ID('{name}') IS NOT NULL BEGIN "
-            f"ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {name} END"
+            f"ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+            f"DROP DATABASE {name} END"
         )
     master.close()
 

@@ -378,27 +378,38 @@ def run(
     if approval or not complete:
         return report.finish(doc)
 
-    landed = {
-        "old": old.land(_wanted(old, mapping, "old"), max_rows),
-        "new": new.land(_wanted(new, mapping, "new"), max_rows),
-    }
-    con = hc.open_sides(
-        old.file,
-        new.file,
-        memory_limit=memory,
-        threads=threads,
-        temp_dir=Path(str(section["temp_dir"])) if section.get("temp_dir") else work / "spill",
-    )
     try:
-        cats = {
-            "old": old.catalog(con, "o", landed["old"]),
-            "new": new.catalog(con, "n", landed["new"]),
+        landed = {
+            "old": old.land(_wanted(old, mapping, "old"), max_rows),
+            "new": new.land(_wanted(new, mapping, "new"), max_rows),
         }
-        result = hc.compare(
-            con, mapping, cats["old"], cats["new"], run_dir, show_values=show_values
+        spill = Path(str(section["temp_dir"])) if section.get("temp_dir") else work / "spill"
+        con = hc.open_sides(
+            old.file, new.file, memory_limit=memory, threads=threads, temp_dir=spill
         )
-    finally:
-        con.close()
+        try:
+            cats = {
+                "old": old.catalog(con, "o", landed["old"]),
+                "new": new.catalog(con, "n", landed["new"]),
+            }
+            result = hc.compare(
+                con, mapping, cats["old"], cats["new"], run_dir, show_values=show_values
+            )
+        finally:
+            con.close()
+    except Exception as exc:  # noqa: BLE001 - a run that broke proves nothing
+        msg = str(exc) if type(exc).__name__ == "SourceConnectionError" else ""
+        report.add_check(
+            doc,
+            _check(
+                "K13.03",
+                "BLOCKED",
+                {"error": msg or type(exc).__name__},
+                "The copies could not be landed, opened or compared. The driver text is "
+                "not stored. Fix the cause and rerun.",
+            ),
+        )
+        return report.finish(doc)
     _add_results(doc, mapping, cats, result, max_rows)
     doc["metrics"]["seconds"] = round(time.perf_counter() - started, 3)
     if any(s.live for s in (old, new)):

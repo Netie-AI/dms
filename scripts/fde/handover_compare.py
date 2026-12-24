@@ -30,7 +30,7 @@ import re
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -220,9 +220,9 @@ def _rule(raw: Any, where: str, problems: list[str]) -> Rule | None:
         if not isinstance(arg, dict) or not arg:
             problems.append(f"{where}: value_map needs {{old value: new value}}")
             return None
-        bad = [k for k, v in arg.items() if v is None or isinstance(v, (dict, list))]
-        if bad or any(isinstance(k, (dict, list)) for k in arg):
-            problems.append(f"{where}: value_map values must be plain values")
+        # YAML reads yes, no, on, off, 01 and 1.50 as other things. Quoted text only.
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in arg.items()):
+            problems.append(f"{where}: quote every value_map key and value ('Y': 'Active')")
             return None
         return Rule("value_map", tuple((str(k), str(v)) for k, v in arg.items()))
     if name == "date_format":
@@ -270,6 +270,11 @@ def _conds(raw: Any, where: str, problems: list[str]) -> list[Cond]:
             value = None
         elif value is None or isinstance(value, (dict, list)):
             problems.append(f"{spot}: {op} needs one plain value")
+            continue
+        values = value if isinstance(value, tuple) else (value,)
+        plain = all(v is not None and not isinstance(v, (bool, dict, list)) for v in values)
+        if op not in ("is_null", "not_null") and not plain:
+            problems.append(f"{spot}: plain values only; quote yes, no, true and false")
             continue
         out.append(Cond(str(item["column"]), op, value))
     return out
@@ -325,6 +330,16 @@ def _table(index: int, raw: Any, problems: list[str]) -> TableMap | None:
             problems.append(f"{spot}: date_format and scale cannot both apply")
         if names & {"date_format", "scale"} and names & {"case", "leading_zeros", "value_map"}:
             problems.append(f"{spot}: date_format and scale combine with trim only")
+        vm = next((r for r in rules if r.name == "value_map"), None)
+        if vm is not None:
+            folded = [
+                (k.strip(TRIM_CHARS) if "trim" in names else k).casefold()
+                if "case" in names
+                else (k.strip(TRIM_CHARS) if "trim" in names else k)
+                for k, _v in vm.arg
+            ]
+            if len(set(folded)) != len(folded):
+                problems.append(f"{spot}: value_map has two keys that trim or case make one")
         unit = spec.get("unit")
         columns[str(old_col)] = ColumnMap(
             str(old_col), str(spec["new"]), tuple(rules), str(unit) if unit else None
@@ -345,7 +360,7 @@ def _table(index: int, raw: Any, problems: list[str]) -> TableMap | None:
         if (
             not isinstance(disc, dict)
             or set(disc) != {"column", "value"}
-            or isinstance(disc.get("value"), (dict, list))
+            or isinstance(disc.get("value"), (dict, list, bool))
             or disc.get("value") is None
         ):
             problems.append(f"{where}: discriminator is {{column: new column, value: constant}}")
@@ -450,12 +465,19 @@ def approval_problems(mapping: Mapping, now: datetime | None = None) -> list[str
     when = _when(mapping.approved_at)
     if when is None:
         out.append("approved_at is missing or not an ISO date (2026-12-20 or 2026-12-20T10:00Z)")
-    elif when > (now or datetime.now(UTC)):
-        out.append("approved_at is in the future")
+    else:
+        value, zoned = when
+        if value > (now or datetime.now(UTC)) + (timedelta(0) if zoned else _AHEAD):
+            out.append("approved_at is in the future")
     return out
 
 
-def _when(text: str) -> datetime | None:
+#: A date or time with no zone may be local time anywhere: UTC+14 is the furthest ahead.
+_AHEAD = timedelta(hours=14)
+
+
+def _when(text: str) -> tuple[datetime, bool] | None:
+    """The approval moment, and whether it named its zone."""
     if not text:
         return None
     try:
@@ -466,7 +488,9 @@ def _when(text: str) -> datetime | None:
         except ValueError:
             return None
         value = datetime(day.year, day.month, day.day)
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if value.tzinfo:
+        return value, True
+    return value.replace(tzinfo=UTC), False
 
 
 # --------------------------------------------------------------------------- catalogue
@@ -841,6 +865,17 @@ class TableResult:
         }
 
 
+_FORMULA = ("=", "+", "-", "@", "\t", "\r")
+_PLAIN_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
+
+
+def cell(text: str) -> str:
+    """A spreadsheet opens ``=...`` as a formula. Such a cell gets a leading apostrophe."""
+    if text and text.startswith(_FORMULA) and not _PLAIN_NUMBER.match(text):
+        return "'" + text
+    return text
+
+
 class _Writer:
     def __init__(self, path: Path, res: TableResult) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -868,11 +903,11 @@ class _Writer:
             (
                 kind,
                 json.dumps(key, ensure_ascii=False) if key is not None else "",
-                column,
-                new_column,
+                cell(column),
+                cell(new_column),
                 count,
-                old_value,
-                new_value,
+                cell(old_value),
+                cell(new_value),
                 note,
             )
         )
@@ -901,6 +936,8 @@ def _dec(value: Any) -> Decimal | None:
 def _same_total(a: Decimal | None, b: Decimal | None, approx: bool) -> bool:
     if a is None or b is None:
         return a is None and b is None
+    if not (a.is_finite() and b.is_finite()):
+        return str(a) == str(b)  # NaN and Infinity total equal only to themselves
     if not approx:
         return a == b
     return abs(a - b) <= APPROX_REL * max(Decimal(1), abs(a), abs(b))
@@ -1018,6 +1055,15 @@ class Comparer:
         }
         res.rows["old_left_out_by_filter"] = res.rows["old_read"] - res.rows["old_in_scope"]
         res.rows["new_left_out_by_filter"] = res.rows["new_read"] - res.rows["new_in_scope"]
+        # An old-side filter that keeps nothing is most often a misspelt value, and an
+        # empty scope proves nothing. (A new-side filter that keeps nothing is loud
+        # already: every old row in scope is reported missing.)
+        if t.filter_old and res.rows["old_read"] and not res.rows["old_in_scope"]:
+            res.blocked.append(
+                f"the declared old-side filter keeps no row of {res.rows['old_read']}: "
+                "check the value as the column stores it"
+            )
+            return
 
         nk = len(keys)
         kcols = ", ".join(f"k{i}" for i in range(nk))
@@ -1320,12 +1366,12 @@ class Comparer:
                     (
                         "broken_link",
                         json.dumps(item["key"], ensure_ascii=False),
-                        item["column"],
+                        cell(item["column"]),
                         "",
                         1,
                         "",
                         "",
-                        f"{item['child']} -> {item['parent']}",
+                        cell(f"{item['child']} -> {item['parent']}"),
                     )
                 )
             for reason in blocked:
