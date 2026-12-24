@@ -109,7 +109,9 @@ curl -s https://<host>:8080/v1/space-members -H "Authorization: Bearer $TOKEN" -
 
 - **On an upgrade, nobody is a member of a Space made before this.** An admin adds people once, as above.
 - The OpenVault service bearer is the deployment, not a person. It keeps access to every Space, so treat it as an administrator's key.
-- Some screens are closed to signed-in people for now, because their ids are not tied to a Space: Create, signed documents, pipelines, the Insights page, the company catalog, the admin overview, and approving one ontology item by its id (use the review page). `RULES` in `apps/api/dms_api/space_access.py` is the full list, with the reason for each.
+- A Create draft, document, deck, app or signed file belongs to the Space it was made in. Members of that Space read it. The person who made it, or a steward, changes it. One made before this has no Space on record and stays closed.
+- Signed out, nobody opens a signing or share link: with sign-in on, the reader needs an account and membership of the Space.
+- Some things are closed to signed-in people for now, because their ids are not tied to a Space: pipelines, the company catalog, the admin overview (Studio hides these), and approving an ontology item or version by its id (use the review page). `RULES` in `apps/api/dms_api/space_access.py` is the full list, with the reason for each.
 
 ### One data file (Compose)
 

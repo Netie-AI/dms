@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-24 - SPACE-ACCESS-02: Create, signing and steward work for signed-in people (dms#268)
+
+- **Fixed, with `DMS_SSO=1`.** Create accepts the signed-in session; it asked for a DMS key that sign-in then refused. Drafts, documents, decks, apps and signed files record their Space and maker, and members of the Space reach them. Feedback rows and the runs feed no longer show another Space's questions.
+- **Migration `0020_sign_space`.** Two text columns on `dms.sign_documents`.
+- **Changed.** With `DMS_CREATE_STORE` set, document and deck runs are kept there and outlive a restart.
+
 ## 2026-12-24 - SPACE-ACCESS-01: a signed-in person reaches only their own Spaces (dms#268, dms#287)
 
 - **Changed, with `DMS_SSO=1`.** Every route checks membership (`dms.space_members`, by sign-in email). A route with no stated rule is closed to people. Nobody is a member of an existing Space after an upgrade: an admin adds people with `POST /v1/space-members`. Login off is unchanged.

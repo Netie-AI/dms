@@ -192,16 +192,18 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
                 {connectItem.label}
               </button>
             )}
-            <button
-              type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
-              onClick={() => {
-                setNewOpen(false);
-                navigate("/admin");
-              }}
-            >
-              Settings
-            </button>
+            {!session && (
+              <button
+                type="button"
+                className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
+                onClick={() => {
+                  setNewOpen(false);
+                  navigate("/admin");
+                }}
+              >
+                Settings
+              </button>
+            )}
           </div>
         )}
       </div>

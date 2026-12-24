@@ -125,6 +125,8 @@ export function LeftNav() {
     items: g.items.filter((i) => {
       const feature = featureForPath(i.to);
       if (feature && features?.[feature] !== true) return false;
+      // The admin page lists the whole company, so it is closed to signed-in people.
+      if (session && ADMIN_ONLY.includes(i.id)) return false;
       return (
         (!ADMIN_ONLY.includes(i.id) || role === "admin") &&
         (allowed == null || allowed.has(i.id))

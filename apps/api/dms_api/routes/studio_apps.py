@@ -15,10 +15,12 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from dms_api.auth_sso import bound_tenant_id
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.mcp_server.auth import bearer_from_headers, lookup_bearer
 from dms_api.routes.studio_create import ContextIn
+from dms_api.space_access import person_email
 from dms_api.wiring import (
     create_app_chain,
     create_app_chain_answer,
@@ -85,6 +87,11 @@ class AnswerChainIn(ChainIn):
 
 def _actor(request: Request, settings: Any) -> str:
     del settings
+    # SPACE-ACCESS-02: with sign-in on, the bearer is the person's session. The email
+    # is recorded as the maker: a user id is new after each restart.
+    person = person_email()
+    if person is not None:
+        return person
     token = bearer_from_headers(request.headers)
     if not token:
         raise HTTPException(status_code=401, detail="dms_api_key_required")
@@ -306,8 +313,8 @@ def confirm(
             actor=actor,
             approval_ref=body.approval_ref,
             payload=body.payload,
-            tenant_id=str(settings.dms_tenant_id),
-            space_id=None,
+            tenant_id=bound_tenant_id(str(settings.dms_tenant_id)),
+            space_id=getattr(request.state, "space_id", None),
         )
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from None
@@ -335,7 +342,7 @@ def chain(
             actor=actor,
             api_key=_key(request),
             audience=body.audience,
-            tenant_id=str(settings.dms_tenant_id),
+            tenant_id=bound_tenant_id(str(settings.dms_tenant_id)),
             requested_grants=body.grants,
         )
     except Exception as exc:  # noqa: BLE001
@@ -364,7 +371,7 @@ def chain_from_answer(
             actor=actor,
             api_key=_key(request),
             audience=body.audience,
-            tenant_id=str(settings.dms_tenant_id),
+            tenant_id=bound_tenant_id(str(settings.dms_tenant_id)),
             space_id=body.space_id,
             grants=body.grants,
             requested_grants=body.grants,

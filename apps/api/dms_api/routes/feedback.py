@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.space_access import person_role
 from dms_api.wiring import (
     feedback_approve,
     feedback_audits,
@@ -184,6 +185,8 @@ def list_feedback_reviews(cortex: CortexDep, settings: SettingsDep) -> dict[str,
     )
     enforce(decision, mutation=False)
     _steward(settings)
+    if person_role() not in {None, "steward", "admin"}:
+        raise HTTPException(status_code=403, detail="steward_grant_required")
     return {"reviews": feedback_reviews()}
 
 

@@ -32,6 +32,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from dms_core.request_owner import may_use_space
+
 FLAG = "DMS_FEEDBACK_LOOP"
 PROVENANCE_YES = "feedback_yes"
 PROVENANCE_APPROVED = "feedback_approved"
@@ -355,23 +357,30 @@ def failure_runs() -> list[dict[str, Any]]:
     if not enabled():
         return []
     with _LOCK:
-        return list(reversed(_FAILURES))
+        return [r for r in reversed(_FAILURES) if may_use_space(r.get("space_name"))]
 
 
 def audit_rows() -> list[dict[str, Any]]:
     if not enabled():
         return []
     with _LOCK:
-        return list(reversed(_AUDITS))
+        return [r for r in reversed(_AUDITS) if may_use_space(r.get("space_id"))]
 
 
 def review_rows() -> list[dict[str, Any]]:
     if not enabled():
         return []
     with _LOCK:
-        rows = [dict(row) for row in _REVIEWS.values()]
+        rows = [dict(r) for r in _REVIEWS.values() if may_use_space(r.get("space_id"))]
     rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
     return rows
+
+
+def review_space(review_id: str) -> str | None:
+    """The Space a queued review belongs to. None when there is no such review."""
+    with _LOCK:
+        row = _REVIEWS.get(review_id.strip())
+    return None if row is None else str(row.get("space_id") or "") or None
 
 
 def attach_runs(body: dict[str, Any]) -> dict[str, Any]:
