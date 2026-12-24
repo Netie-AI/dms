@@ -11,16 +11,17 @@ Hours are rough estimates of agent working time to close the gap, not counting r
 | Component | State | Evidence | Fix | Hours |
 |---|---|---|---|---|
 | DMS one-machine install (`netie.py`) | READY WITH LIMIT | From zero on a laptop VM, a cloud machine and in CI (`from-zero`); doctor all green | Loopback only; no start at boot | 0 (use the team install) |
-| DMS team install (`server.py`: systemd, nginx, TLS) | READY WITH LIMIT | From zero to sign-in over HTTPS; came back after a reboot; refuses to start with sign-in off; vault locked is said in health and the answer | Run on a real server with the customer's certificate and a real model; a person unseals after every reboot | 3 |
-| DMS Compose appliance | READY WITH LIMIT (unproven answering) | CI: starts, TLS, loopback by default, refuses without a users file, anonymous calls get 401 | Sign in and ask once with Cortex and OpenVault beside it | 3 |
+| DMS team install (`server.py`: systemd, nginx, TLS) | READY WITH LIMIT | From a wiped Ubuntu 24.04 container: DMS, Cortex, OpenVault and Crew on one name (Crew on 8443), sign-in on; every command in [OPERATE.md](OPERATE.md) run (stand-in model) | A real server, certificate and model. A person unseals after every reboot | 3 |
+| DMS Compose appliance | READY WITH LIMIT (unproven answering) | CI: starts, TLS, loopback by default, refuses without a users file, anonymous calls get 401. Beside Cortex and OpenVault: NOT RUN (the test machine could not pull the base images) | Sign in and ask once with Cortex and OpenVault beside it | 3 |
 | Studio (web page) | READY WITH LIMIT | Served as static files by nginx; headless browser: sign in, new Space, upload, ask, sources, ask-back pick, sign out | In Ask mode, "Go to Studio" lands on Library, which cannot upload; the person must switch to Operate. The progress stream answers 401 with sign-in on. Two vitest tests fail on the release branch too | 4 |
 | Cortex (engine) | READY WITH LIMIT | Ran under both installers; survived kill -9. With it down, sign-in answers 403 `gate_unavailable` | Plain message for "engine is down" | 2 |
 | OpenVault | READY WITH LIMIT | Ran from source; keys survived backup and restore | Test the published image | 2 |
-| Upgrade and rollback | READY WITH LIMIT | One machine: a55d41b0 to this head with data. Spaces made earlier are hidden by the new Space membership rule until the operator runs `netie.py open-spaces` once; then both Spaces, the verified query and the data were back and the ask answered. Rollback was run only before that rule arrived | Cut release tags. Rerun rollback. Team install upgrade not tested | 3 |
-| Backup and restore | READY WITH LIMIT | After the independent check's three fixes, rerun on the team install: the daily unit and `--check --keep 1` passed, a real restore removed a later Space and the ask answered, no dump left behind. One-machine restore with Crew passed | That a failed check removes nothing is proven by tests, not on a server. DMS stops while it is copied. Not yet rechecked by someone else. Copying off the server is the customer's job | 1 |
+| Upgrade and rollback | READY WITH LIMIT | Team and one-machine: a55d41b0 application with data to this head; Spaces are hidden until `open-spaces`, which the install now says or asks. Team rollback with `install --restore` brought data back in 93 s; without it the old code cannot start (new migration). The a55d41b0 team start point was rebuilt with this installer, as that release had none | Cut release tags | 2 |
+| Backup and restore | READY WITH LIMIT | Team install with Crew: restored with the Crew account; a failed check removed no good backup and marked the unit failed | DMS stops while files are copied. A data folder that is its own mount cannot be restored over (fails safely). Copying off the server is the customer's job | 1 |
 | Security | READY WITH LIMIT | Sign-in on; ports other than nginx on loopback; generated passwords; result files expire after 30 days; `pillow` and `pypdf` bumped | Cortex and OpenVault still have `filelock` CVEs; `pillow` has one with no fix. No signed releases | 4 |
 | Licences and ownership | NOT | Cortex and OpenVault are Apache-2.0; `psycopg` is LGPL; no AGPL or PyMuPDF found. The DMS repository is public with no licence file | Owner decides: private or not, and the terms a customer signs | 1 |
-| Crew | READY WITH LIMIT (one machine) | `netie.py install --crew` on an upgraded install: sign-in on, anonymous 401, doctor lists it; in the backup, and runs after a restore | Not in the team install; signed-in use not tested; Cortex #594 (sign-in on beyond this machine) not merged | 4 |
+| 12 people asking at once | NOT | 20 parallel asks on one provider key: 7 answered, 13 told "busy, retry in 7 s" (OpenVault limit) | Owner sets the key limits, or DMS waits and retries | 4 |
+| Crew | READY WITH LIMIT | In the team install: first owner and sign-in through HTTPS, another site's request refused, anonymous 401, in backup and restore | Signed-in use is tested separately; its own people list | 2 |
 
 ## Clean install, time per step (laptop VM, 4 cores, 3 GB)
 
@@ -74,3 +75,15 @@ No decision is waiting. #575 was replaced by #578, which is merged: AI keys go t
 ## Certificate, for a real server
 
 Ask the customer's IT for a certificate for the name people will type (their internal CA, or a public CA such as Let's Encrypt if the name is public): the full chain and the private key, both PEM. Pass them as `--cert` and `--key`. Renew by running the same command with the new files.
+
+## Team of 12, measured (team install, stand-in model)
+
+| Event, with asks in flight | What they saw | Back after |
+|---|---|---|
+| Reboot, 20 asks | 9 dropped connections, 11 "could not reach" or "busy"; everyone signs in again | 25 s from boot, unsealed at once |
+| Certificate renewal | Nothing: every ask that was accepted was answered | No outage |
+| Vault locked | 12 of 12: "The vault is locked, so I did not give a figure" | 12 s after unseal |
+| Disk full | 12 of 12: "This server cannot write to its disk" | 11 s after space was freed, no restart |
+| Disk full during a backup | "502" until space is freed | 23 s after |
+
+The disk-full runs used a small separate disk for the data and database folders.
