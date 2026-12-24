@@ -338,6 +338,15 @@ def test_start_dms_refuses_to_start_with_sign_in_off(tmp_path: Path, lake: Path)
 
 
 @_LINUX_ONLY
+def test_start_dms_has_no_proxy_switch_around_sign_in(tmp_path: Path, lake: Path) -> None:
+    dms = {**_good(lake), "DMS_SSO": "0", "DMS_SIGNIN_AT_PROXY": "1"}
+    got = _start_dms(tmp_path, dms, {"DMS_WAREHOUSE_DB": str(lake)})
+    assert got.returncode != 0, got
+    assert "refusing to start open" in got.stderr, got.stderr
+    assert "SERVED" not in got.stdout, got.stdout
+
+
+@_LINUX_ONLY
 def test_i1_start_dms_stops_before_migrating_or_serving_on_two_files(
     tmp_path: Path, lake: Path
 ) -> None:

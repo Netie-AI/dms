@@ -391,9 +391,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "unseal":
             Server().unseal()
         elif args.command == "backup":
-            made = server_backup.backup(Path(args.dir), args.keep)
+            made = server_backup.backup(Path(args.dir))
+            # Old backups go only after the new one has restored.
             if args.check:
-                server_backup.check(made)
+                try:
+                    server_backup.check(made)
+                except BaseException:
+                    netie.say(f"  kept as {server_backup.set_aside(made).name}; none removed")
+                    raise
+                for path in server_backup.prune(made.parent, args.keep):
+                    netie.say(f"  removed old backup {path.name}")
         elif args.command == "restore-check":
             server_backup.check(Path(args.file).resolve())
         elif not args.yes:

@@ -249,7 +249,7 @@ After a restart the services come back by themselves and the vault stays locked 
 | Prove a file restores | `sudo python3 scripts/install/server.py restore-check FILE` |
 | Restore | `sudo python3 scripts/install/server.py restore FILE --yes`, then `unseal` with that backup's passphrase |
 
-A backup holds passwords, keys and customer data: copy it off the machine, encrypted. On a new server run `install` first, then `restore`. Restore keeps what was there in `/var/lib/netie/before-restore-<time>`; delete it when you are satisfied.
+A backup holds passwords, keys and customer data: copy it off the machine, encrypted. On a new server run `install` first, then `restore`. Old backups are removed only after the new one passes its restore check. A restore changes nothing unless the backup is complete and its database loads; it keeps the previous files in `/var/lib/netie/before-restore-<time>` and the previous database as `dms_before_<time>`; delete both when you are satisfied.
 
 Run from start to finish on a clean Ubuntu 24.04 system container with systemd (2026-12-24, self-signed certificate, stand-in model). Not run on a physical or cloud server.
 
@@ -475,7 +475,7 @@ sudo install -d -m 750 /etc/ssl/netie                           # put the custom
 sudo nginx -t
 ```
 
-Sign-in is DMS's own: set `DMS_SSO=1` and `DMS_SSO_BOOTSTRAP_FILE` in `dms.env` (see "Studio sign-in" above; OIDC for Google, Microsoft Entra and Okta is in `apps/api/dms_api/auth_sso.py`). `start-dms.sh` refuses to start without it. For a login at the proxy instead, add `auth_basic` to the site and set `DMS_SIGNIN_AT_PROXY=1`; never both, the browser sends one `Authorization` header. The site config listens on `:443` and `:80` (a redirect) and nothing else.
+Sign-in is DMS's own: set `DMS_SSO=1` and `DMS_SSO_BOOTSTRAP_FILE` in `dms.env` (see "Studio sign-in" above; OIDC for Google, Microsoft Entra and Okta is in `apps/api/dms_api/auth_sso.py`). `start-dms.sh` refuses to start without it. There is no switch to turn it off: an install that relied on a proxy login and SSO off must set up users before upgrading. The site config listens on `:443` and `:80` (a redirect) and nothing else.
 
 ### 7. First start and tenant
 
