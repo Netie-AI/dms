@@ -4911,6 +4911,12 @@ def _abstain_env(
         # The model call failed. Say that, not that the question failed.
         code = "model_unreachable"
         text = MODEL_SILENT
+    elif reason == "CallCountUnwritable":
+        code = "call_count_unwritable"
+        text = (
+            "This server cannot write to its disk, so no figure was worked out and none "
+            "was made up. Ask your administrator to free disk space."
+        )
     elif reason == "TenantBudgetDenied":
         # DMS_HARNESS_SEC: the daily call limit refused the model call (HARNESS-BUDGET-01).
         code = "tenant_budget_denied"

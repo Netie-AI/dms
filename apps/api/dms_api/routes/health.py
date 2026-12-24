@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+import psycopg
 from cortex_client.runtime_check import runtime_health_fields
 from dms_core.control_plane.ready_flow import health_status
 from fastapi import APIRouter
@@ -215,6 +216,16 @@ def _openvault_start_hint(url: str, ov_root: str | None) -> str:
     )
 
 
+def _database_reachable(url: str) -> bool:
+    """The store is chosen at start, so ask the server again on every read."""
+    try:
+        with psycopg.connect(url, connect_timeout=2) as con:
+            con.execute("SELECT 1")
+    except psycopg.Error:
+        return False
+    return True
+
+
 @router.get("/health")
 def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     cortex_liveness = _probe(settings.cortex_url, "/health")
@@ -249,6 +260,13 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     status = health_status(binding.persistent)
     if not prompts.get("ok") and status == "ok":
         status = "degraded"
+    database_down = bool(
+        binding.persistent
+        and settings.database_url
+        and not _database_reachable(settings.database_url)
+    )
+    if database_down:
+        status = "degraded"
     body = {
         "status": status,
         "plain_prompts": prompts,
@@ -274,6 +292,11 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
             **binding.as_dict(),
             "url_set": bool(settings.database_url),
             "hint": binding.hint,
+            **(
+                {"reachable": False, "hint": "Postgres does not answer. Start it, then retry."}
+                if database_down
+                else {}
+            ),
         },
         "dependencies": {
             "cortex": cortex,

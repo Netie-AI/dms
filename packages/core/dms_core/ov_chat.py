@@ -253,12 +253,23 @@ class TenantBudgetDenied(OvCallError):
         super().__init__(CODE_TENANT_BUDGET)
 
 
+class CallCountUnwritable(OvCallError):
+    """The daily count cannot be written (disk full or read-only). Nothing was sent."""
+
+    def __init__(self) -> None:
+        super().__init__("call_count_unwritable")
+
+
 def _require_budget() -> None:
     """Every model call spends one unit of the tenant budget. Flag off allows."""
     from dms_core.harness_sec import budget_allows
 
     tenant = os.environ.get("DMS_TENANT_ID", "").strip() or "default"
     if not budget_allows(tenant):
+        from dms_core import call_budget
+
+        if not call_budget.writable():
+            raise CallCountUnwritable()
         raise TenantBudgetDenied()
 
 
@@ -1149,6 +1160,7 @@ __all__ = [
     "OvBusy",
     "OvCallError",
     "TenantBudgetDenied",
+    "CallCountUnwritable",
     "ask_headers",
     "bind_deadline",
     "busy_reason",

@@ -525,7 +525,8 @@ class Install:
         deps = body.get("dependencies", {}) if isinstance(body, dict) else {}
         checks = {
             "Studio reaches DMS": status == 200,
-            "database is Postgres": body.get("backend") == "postgres",
+            "database is Postgres": body.get("backend") == "postgres"
+            and body.get("database", {}).get("reachable") is not False,
             "Cortex reachable": bool(deps.get("cortex", {}).get("ok")),
             "OpenVault reachable": bool(deps.get("openvault", {}).get("ok")),
         }
@@ -652,6 +653,14 @@ class Install:
                 )
             else:
                 bad(f"{name} is not running.", f"{this} start (logs: {self.logs})")
+        free = shutil.disk_usage(self.data).free / 1e9
+        if free >= 1:
+            ok(f"{free:.0f} GB of disk free")
+        else:
+            bad(
+                f"The disk is nearly full ({free * 1000:.0f} MB free). Questions will be refused.",
+                f"free space on the disk holding {self.data}",
+            )
         if not self.alive("openvault"):
             return False
         state = self.vault_state()
