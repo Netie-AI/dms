@@ -211,6 +211,9 @@ export function askRequestBody(payload: AskPayload): Record<string, unknown> {
 
 /** A refusal a person can act on is said as its sentence, not as a status and JSON. */
 export function askFailure(what: string, status: number, body: string): string {
+  if (body.includes('"database_unavailable"')) {
+    return "The database is not answering, so nothing was run. Please try again in a minute.";
+  }
   if (/"(too_busy|space_members_unavailable|sign_in_check_unavailable)"/.test(body)) {
     return describeApiError(body).replace(/^\w+: /, "");
   }

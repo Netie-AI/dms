@@ -242,3 +242,21 @@ def test_a_database_outage_is_said_plainly_and_signs_nobody_out():
     got = TestClient(app).get("/v1/spaces", headers={"authorization": "Bearer from-before"})
     assert got.status_code == 503
     assert "database is not answering" in got.json()["detail"]["message"]
+
+
+def test_a_sign_out_the_database_cannot_save_is_a_503_not_a_500(monkeypatch):
+    from fastapi import HTTPException
+
+    from dms_api.routes import auth_sso as route
+
+    class Stuck(Kept):
+        def drop(self, digest):
+            raise OSError("connection refused")
+
+    monkeypatch.setattr(route, "compliance_gate", lambda **k: None)
+    monkeypatch.setattr(route, "enforce", lambda d: None)
+    _start(Stuck(), password_hash=auth_sso.hash_password(PASSWORD))
+    request = type("R", (), {"headers": {"authorization": "Bearer x"}})()
+    with pytest.raises(HTTPException) as told:
+        route.auth_logout(request, None)
+    assert told.value.status_code == 503
