@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import random
 import re
 import sys
@@ -22,6 +23,8 @@ import common as c
 import world
 
 LOCK = threading.Lock()
+#: Asks in flight at once. The people are all signed in; the lane is what is narrow.
+INFLIGHT = threading.BoundedSemaphore(int(os.environ.get("TEAM_INFLIGHT", "12")))
 RESULTS = c.WORK / "results.jsonl"
 BANK = {i["id"]: i for i in world.truth()}
 DATA = world.build()
@@ -89,7 +92,7 @@ def grade(intent: dict[str, Any], env: dict[str, Any], asked: int, code: int) ->
         return ("review", "answered without asking") if gave else ("refused_rightly", "")
     if not gave:
         reason = str(env.get("reason") or env.get("abstain_reason") or (env.get("assumptions") or [""])[0])
-        if re.search(r"could not reach|AI service|not available", json.dumps(env), re.I):
+        if re.search(r"could not reach|AI service|not available|serving_deadline|daily limit", json.dumps(env), re.I):
             return "no_answer", reason[:200]
         return ("asked_well" if asked_kind(env) else "refused_wrongly"), reason[:200]
     nums = numbers(env)
@@ -169,6 +172,7 @@ class Worker:
         session = self.session.setdefault(key, f"{self.who}-{key}-{uuid.uuid4().hex[:6]}")
         ask_id = uuid.uuid4().hex[:10]
         flight = c.WORK / "inflight" / ask_id
+        INFLIGHT.acquire()
         flight.write_text(question)
         started = time.time()
         code, env = self.p.call("POST", "/v1/chat/ask",
@@ -193,6 +197,7 @@ class Worker:
             env = env if isinstance(env, dict) else {"answer": str(env)}
         seconds = round(time.time() - started, 1)
         flight.unlink(missing_ok=True)
+        INFLIGHT.release()
         outcome, why = grade(intent, env, asked, code)
         row = {
             "ask_id": ask_id, "who": self.who, "intent": intent["id"], "space": key, "move": move,

@@ -113,7 +113,7 @@ provision() {
     --tenant-id 5a1b0c22-7d3e-4c66-8b2a-6f8c1d227e3b --name "Rimbun Group"
 }
 
-run() { docker exec -w /src team-dms-runner python -u scripts/fde/team/"$1" $(shift; echo "$@"); }
+run() { docker exec -e TEAM_INFLIGHT="${TEAM_INFLIGHT:-12}" -w /src team-dms-runner python -u scripts/fde/team/"$1" $(shift; echo "$@"); }
 
 sample() {
   echo "$(date +%s) api $(docker stats --no-stream --format '{{.MemUsage}} cpu {{.CPUPerc}}' team-dms-api 2>/dev/null)" \
