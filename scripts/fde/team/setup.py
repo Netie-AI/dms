@@ -174,5 +174,16 @@ def approve(maker: c.Person, sid: str, key: str, state: dict[str, Any]) -> None:
     _ok("derive", *maker.call("POST", f"/v1/spaces/{sid}/ontology/derive", json={}))
 
 
+def govern() -> None:
+    """The model decisions again, over Spaces already connected."""
+    state = json.loads((c.WORK / "state.json").read_text())
+    who = {name: c.Person(name) for name in ("steward", "hr")}
+    for p in who.values():
+        p.login()
+    for key, sid in state["spaces"].items():
+        approve(who["hr" if key == "payroll" else "steward"], sid, key, state)
+    print("governed")
+
+
 if __name__ == "__main__":
-    {"users": users, "company": company}[sys.argv[1]]()
+    {"users": users, "company": company, "govern": govern}[sys.argv[1]]()
