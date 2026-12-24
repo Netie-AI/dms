@@ -31,7 +31,9 @@ def test_the_password_is_hashed_as_the_service_user(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server, "run", run)
     monkeypatch.setattr(server, "as_netie", as_netie)
-    box = type("Box", (), {"cfg": {}, "config_path": etc / "server.json"})()
+    monkeypatch.setattr(server.netie, "write_private", server.netie.write_private)
+    box = server.Server.__new__(server.Server)
+    box.cfg, box.config_path = {}, etc / "server.json"
     try:
         server.settings(box, "netie.test", "Co")
     except (OSError, netie.Stop, AttributeError, KeyError):

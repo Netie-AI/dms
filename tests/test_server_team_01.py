@@ -1,0 +1,94 @@
+"""Team install: people, alerts, the upgrade question and backups from before Crew."""
+
+from __future__ import annotations
+
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "install"))
+import netie  # noqa: E402
+import server_backup  # noqa: E402
+import server_people  # noqa: E402
+
+GOOD = {
+    "units": {"netie-dms": True},
+    "vault": "open",
+    "health": "ok",
+    "hint": "",
+    "free_gb": 20.0,
+    "backup_hours": 3.0,
+    "backup_result": "success",
+    "cert_days_ok": True,
+}
+
+
+def test_nothing_wrong_means_no_alert():
+    assert server_people.alerts(GOOD) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"units": {"netie-crew": False}}, "netie-crew is not running"),
+        ({"vault": "locked"}, "vault is locked"),
+        ({"health": "degraded", "hint": "database"}, "health is degraded"),
+        ({"free_gb": 0.4}, "0.4 GB free"),
+        ({"backup_hours": None}, "no backup yet"),
+        ({"backup_hours": 30.0}, "30 hours old"),
+        ({"backup_result": "exit-code"}, "daily backup failed"),
+        ({"cert_days_ok": False}, "certificate expires"),
+    ],
+)
+def test_each_fault_is_one_line(change, says):
+    found = server_people.alerts(GOOD | change)
+    assert len(found) == 1 and says in found[0]
+
+
+def test_removing_a_person_keeps_everyone_else():
+    text = "tenant t Co\nuser A@x.co steward t h1\nuser b@x.co analyst t h2\n"
+    left = server_people.without(text, "a@x.co")
+    assert left == "tenant t Co\nuser b@x.co analyst t h2\n"
+    assert server_people.user_lines(left) == {"b@x.co": "analyst"}
+
+
+@pytest.mark.parametrize(("yes", "answer", "opened"), [(True, "", 1), (False, "y", 1),
+                                                      (False, "", 0), (False, "n", 0)])
+def test_an_upgrade_opens_spaces_only_after_a_clear_yes(monkeypatch, capsys, yes, answer, opened):
+    ran: list[bool] = []
+    box = type("Box", (), {"open_spaces": lambda self: ran.append(True)})()
+    monkeypatch.setattr("builtins.input", lambda prompt: answer)
+    server_people.offer_open_spaces(box, yes, ask=True)
+    assert len(ran) == opened
+    assert "EMPTY Space list" in capsys.readouterr().out
+
+
+def test_unattended_upgrade_says_what_to_run(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("asked with no one there"))
+    server_people.offer_open_spaces(object(), False, ask=False)
+    assert "server.py open-spaces" in capsys.readouterr().out
+
+
+def test_a_backup_made_before_crew_still_unpacks(tmp_path):
+    made = tmp_path / "old"
+    for name in ("etc", "openvault-home", "state/warehouse", "state/sources", "state/results"):
+        (made / name).mkdir(parents=True)
+    (made / "dms.dump").write_bytes(b"x")
+    archive = tmp_path / "old.tar.gz"
+    with tarfile.open(archive, "w:gz") as out:
+        for item in made.iterdir():
+            out.add(item, arcname=item.name)
+    (tmp_path / "into").mkdir()
+    server_backup.unpack(archive, tmp_path / "into")
+
+
+def test_the_proxy_in_front_of_crew_is_the_one_crew_trusts():
+    conf = (ROOT / "deploy/nginx/netie-studio.conf").read_text(encoding="utf-8")
+    start = (ROOT / "deploy/systemd/bin/start-crew.sh").read_text(encoding="utf-8")
+    assert "listen 8443 ssl" in conf and "proxy_pass http://127.0.0.1:8020;" in conf
+    assert "CREW_SIGNIN=1 CREW_TRUSTED_PROXY=127.0.0.1" in start
+    assert "crew" in server_backup.STATE_DIRS
+    assert netie.DEFAULT_PORTS["crew"] == 8020
