@@ -688,7 +688,10 @@ elif '"name": "return_answer"' in prompt or '"name":"return_answer"' in prompt:
     }}]}
 else:
     out = {"tool_calls": [{"id": "s1", "name": "run_sql", "arguments": {
-        "sql": "SELECT COUNT(*) AS n FROM orders WHERE OrderYear = 1997"
+        "sql": "SELECT COUNT(*) AS n FROM orders WHERE OrderYear = 1997",
+        "measures": "orders placed in 1997",
+        "answers_question": True,
+        "sentence": "There were {f1} orders placed in 1997."
     }}]}
 print(json.dumps({"session_id": "s-bench", "result": json.dumps(out)}))
 """,
