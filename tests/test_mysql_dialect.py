@@ -14,9 +14,11 @@ from typing import Any
 import pytest
 import sqlglot
 from dms_core.people_map import InplaceSourceConfig, reset_space_maps, space_map_store
+from dms_executor import inplace_query
 from dms_executor import mysql_dialect as md
 from dms_executor.inplace_ask import _format_prefix
 from dms_executor.inplace_query import (
+    FETCH_CAP,
     InplaceQueryError,
     build_space_catalog,
     execute_space_sql,
@@ -439,8 +441,13 @@ def test_flag_on_whole_result_returns_with_no_row_cap(monkeypatch: pytest.Monkey
     assert len(res.rows) == 1500
     assert res.rows[-1] == {"event_id": 1500, "val": 1500.0}
     assert res.truncated is False
-    assert "LIMIT" not in res.pushed_queries[0].pushed_sql.upper()
+    # FETCH-CAP-01: the one limit sent is the memory cap, past which it is refused, not cut.
+    assert res.pushed_queries[0].pushed_sql.upper().split("LIMIT")[1:] == [f" {FETCH_CAP + 1}"]
     assert res.pushed_queries[0].row_count == 1500
+    monkeypatch.setattr(inplace_query, "FETCH_CAP", 1499)
+    with pytest.raises(InplaceQueryError) as err:
+        execute_space_sql(f"SELECT event_id, val FROM {ALIAS}.events", catalog)
+    assert err.value.code == "result_too_large"
     # A LIMIT the model wrote is kept exactly, and nothing is added.
     top = execute_space_sql(
         f"SELECT bucket, SUM(val) AS s FROM {ALIAS}.events "

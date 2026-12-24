@@ -212,6 +212,9 @@ class _MysqlCursor:
         self._rows = [tuple(row.get(col) for col in cols) for row in rows]
         return self
 
+    def fetchmany(self, size: int) -> list[tuple[Any, ...]]:
+        return self._rows[:size]
+
     def fetchall(self) -> list[tuple[Any, ...]]:
         return list(self._rows)
 
