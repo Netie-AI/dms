@@ -57,7 +57,14 @@ def main() -> None:
         print(" role", key, "n", len(v), "median s", med(v))
     ok = [x for x in lane if x["status"] == 200]
     print("all lane calls", len(lane), "ok", len(ok), "median ok s", med([x["s"] for x in ok]))
-    seqs = collections.Counter(tuple(x["role"] for x in sorted(mine[r["ask_id"]], key=lambda x: x["at"]))
+    steps: dict[str, list[float]] = collections.defaultdict(list)
+    for r in seen:
+        for x in mine[r["ask_id"]]:
+            if x["status"] == 200:
+                steps[x.get("step", "")[:60]].append(x["s"])
+    for key, v in sorted(steps.items(), key=lambda kv: -len(kv[1]))[:8]:
+        print(" step", len(v), "x", med(v), "s", key)
+    seqs = collections.Counter(tuple(x.get("step", "")[:12] for x in sorted(mine[r["ask_id"]], key=lambda x: x["at"]))
                                for r in seen if r["outcome"].startswith("right"))
     for seq, n in seqs.most_common(4):
         print(" order", n, "x", ">".join(seq))
