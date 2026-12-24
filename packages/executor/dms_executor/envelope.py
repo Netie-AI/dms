@@ -13,7 +13,7 @@ import math
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from dms_core.pii import fail_closed_mask_payload, mask_unknown_keys
@@ -802,6 +802,34 @@ def _is_time_series(sql: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return True
+
+
+def _is_one_total_per_currency(rows: list[dict[str, Any]]) -> bool:
+    """True when the rows are the same figures once per currency, and nothing else.
+
+    RM and SGD cannot be added, so this is the whole answer to "what is the total".
+    Read from the returned rows only: one column names a different currency on every
+    row, and every other cell is a number.
+    """
+    from dms_executor.sql_currency import _iso_from_value
+
+    def number(value: Any) -> bool:
+        if isinstance(value, bool) or value is None:
+            return False
+        try:
+            return Decimal(str(value).replace(",", "")).is_finite()
+        except InvalidOperation:
+            return False
+
+    names = [
+        name
+        for name in rows[0]
+        if all(isinstance(r.get(name), str) and _iso_from_value(r[name]) for r in rows)
+    ]
+    if len(names) != 1 or len({_iso_from_value(r[names[0]]) for r in rows}) != len(rows):
+        return False
+    others = [c for c in rows[0] if c != names[0]]
+    return bool(others) and all(number(r.get(c)) for r in rows for c in others)
 
 
 def _should_demote_scalar_ask_got_ranking(
@@ -2492,7 +2520,11 @@ def build_answer_envelope(
     # ranking. Same class as Cortex ANS-02: adjacent answer, green badge.
     # TRIAL-01: a period-by-period answer the model wrote for this question is
     # what its SQL says it is, so the question's words do not refuse it.
-    series = badge_out == "AI_SQL_RAN" and _is_time_series(str(sql_used or ""))
+    # CURRENCY-TOTALS-01: one total per currency is the total, since they cannot be added.
+    series = badge_out == "AI_SQL_RAN" and (
+        _is_time_series(str(sql_used or ""))
+        or (len(rows_out) > 1 and _is_one_total_per_currency(rows_out))
+    )
     if (
         not abstained
         and not series

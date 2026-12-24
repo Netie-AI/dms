@@ -93,7 +93,7 @@ async function setMode(page: Page, mode: "cream" | "graphite") {
 async function enterSpace(page: Page, w: Walk) {
   await page.goto("/spaces");
   const card = page.locator("li", { hasText: w.spaceName });
-  await card.getByRole("button", { name: "Ask in this Space" }).tap();
+  await card.getByRole("button", { name: "Ask here" }).tap();
   await expect(page.locator("#space-switcher")).toHaveValue(w.spaceId);
 }
 
@@ -485,12 +485,12 @@ test.describe("PHONE-PATH-01 stranger path at 390x844", () => {
     expect(Number(/(\d+) need attention/.exec(text)?.[1])).toBe(1);
     const row = receipt.locator("tbody tr", { hasText: name });
     await expect(row).toHaveCount(1);
-    await expect(row.locator("td").nth(2)).toContainText(file!.reason!);
+    await expect(row.locator("td").nth(2)).toContainText("This file type cannot be loaded");
     await expect(row.locator("td:last-child")).toHaveText("—");
     // The Reason column sits off screen at 390px, so the reason is also under the file name.
     const why = row.getByTestId("receipt-row-reason");
     await expect(why).toContainText("Not ingested");
-    await expect(why).toContainText(file!.reason!);
+    await expect(why).toContainText("This file type cannot be loaded");
     await expect(why).toBeInViewport({ ratio: 1 });
     await expect(receipt.getByTestId("receipt-chat-visibility")).toHaveText(
       "Nothing was ingested, so Chat cannot see this upload.",

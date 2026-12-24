@@ -138,7 +138,7 @@ export function AskStages({
             type="button"
             data-testid="ask-stages-cancel"
             onClick={onCancel}
-            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
           >
             Cancel
           </button>

@@ -14,11 +14,27 @@ function formatSrcList(items: unknown[]): string {
     .join(", ");
 }
 
-export function formatCellValue(v: unknown): string {
+const MAX_DECIMALS = 4;
+
+/**
+ * Decimals every number in one column is shown with, so the points line up: none for whole
+ * numbers, else at least 2 (money reads 184,320.50) and at most 4. Display only: exports and
+ * stored values never pass through here.
+ */
+export function columnDecimals(values: unknown[]): number | undefined {
+  const used = values
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+    .map((v) => (v.toLocaleString("en-US", { maximumFractionDigits: MAX_DECIMALS }).split(".")[1] ?? "").length);
+  if (!used.length) return undefined;
+  const most = Math.max(...used);
+  return most === 0 ? 0 : Math.max(2, most);
+}
+
+export function formatCellValue(v: unknown, decimals?: number): string {
   if (v == null) return "";
   if (typeof v === "number") {
     return Number.isFinite(v)
-      ? v.toLocaleString("en-MY", { maximumFractionDigits: 4 })
+      ? v.toLocaleString("en-MY", { minimumFractionDigits: decimals ?? 0, maximumFractionDigits: decimals || MAX_DECIMALS })
       : String(v);
   }
   if (typeof v === "boolean") return v ? "true" : "false";

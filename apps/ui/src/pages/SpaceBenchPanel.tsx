@@ -101,7 +101,7 @@ export function SpaceBenchView({
             data-testid="trust-bench-run"
             disabled={busy}
             onClick={onRun}
-            className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+            className="border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
           >
             Run benchmarks
           </button>
@@ -110,7 +110,7 @@ export function SpaceBenchView({
               type="button"
               data-testid="trust-bench-cancel"
               onClick={onCancel}
-              className="border border-[var(--color-danger)]/50 px-2.5 py-1 text-xs text-[var(--color-danger)]"
+              className="border border-[var(--color-danger)]/50 px-2.5 py-1 text-sm text-[var(--color-danger)]"
             >
               Cancel
             </button>
@@ -153,7 +153,7 @@ export function SpaceBenchView({
         </label>
         <button
           type="submit"
-          className="w-fit border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+          className="w-fit border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
         >
           Save benchmark
         </button>
@@ -202,14 +202,14 @@ function BenchRow({
         <button
           type="button"
           onClick={() => onReview?.(row.id, "good", "")}
-          className="border border-[var(--color-line)] px-2 py-0.5 text-xs"
+          className="border border-[var(--color-line)] px-2 py-0.5 text-sm"
         >
           Good
         </button>
         <button
           type="button"
           onClick={() => onReview?.(row.id, "bad", note)}
-          className="border border-[var(--color-line)] px-2 py-0.5 text-xs"
+          className="border border-[var(--color-line)] px-2 py-0.5 text-sm"
         >
           Bad
         </button>

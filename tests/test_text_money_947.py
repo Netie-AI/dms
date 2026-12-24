@@ -320,6 +320,39 @@ def test_a_cte_or_a_zero_cannot_hide_the_cells(desk: _Desk) -> None:
         _held(desk.ask(sql), "2 of the 5 filled cells in cost")
 
 
+@pytest.mark.parametrize(
+    ("counted", "rows"),
+    [
+        ("(region = 'North')::INT", 2),
+        ("(region LIKE 'N%' AND item <> 'Z')::INT", 2),
+        ("(CASE WHEN region = 'North' THEN 1 ELSE 0 END)::INT", 2),
+        ("COALESCE(region = 'North', FALSE)::INT", 2),
+        ("starts_with(region, 'N')::DOUBLE", 2),
+        ("(length(region) = 5)::INT", 3),
+    ],
+)
+def test_a_count_made_from_a_text_column_is_not_a_number_read_from_it(
+    desk: _Desk, counted: str, rows: int
+) -> None:
+    # Casting a yes or no to 1 or 0 is the usual way to count. It was refused as text.
+    desk.csv(JOBS)
+    env = desk.ask(f"SELECT SUM({counted}) AS jobs FROM bronze.jobs", question="How many jobs?")
+    _served(env, [{"jobs": rows}], str(rows))
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "TRY_CAST(CASE WHEN region = 'South' THEN '0' ELSE cost END AS DOUBLE)",
+        "TRY_CAST(COALESCE(cost, '0') AS DOUBLE)",
+        "TRY_CAST(IF(item = 'C', '0', cost) AS DOUBLE)",
+    ],
+)
+def test_text_handed_through_a_branch_is_still_read(desk: _Desk, hidden: str) -> None:
+    desk.csv(JOBS)
+    _held(desk.ask(_total(hidden)))
+
+
 def test_nothing_to_read_at_all(desk: _Desk) -> None:
     desk.csv(WITH_TBC)
     where = " WHERE region = 'East'"

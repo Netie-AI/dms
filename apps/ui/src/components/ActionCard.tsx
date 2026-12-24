@@ -134,7 +134,7 @@ export function ActionCardView({
           data-testid="action-apply"
           disabled={off}
           onClick={onApply}
-          className="h-8 bg-[var(--color-accent)] px-3 text-xs text-[var(--color-on-accent)]"
+          className="h-8 bg-[var(--color-accent)] px-3 text-sm text-[var(--color-on-accent)]"
         >
           Apply
         </button>
@@ -143,7 +143,7 @@ export function ActionCardView({
           data-testid="action-decline"
           disabled={off}
           onClick={onDecline}
-          className="h-8 border border-[var(--color-line)] px-3 text-xs"
+          className="h-8 border border-[var(--color-line)] px-3 text-sm"
         >
           Decline
         </button>

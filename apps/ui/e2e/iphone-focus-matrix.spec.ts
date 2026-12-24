@@ -333,8 +333,8 @@ const ANSWER_MUST = [
   "Details",
   "RM 25,654.50",
   /^SKU-ALPHA: /,
-  /^⟨sql⟩$/,
-  /^⟨audit⟩$/,
+  /^View SQL$/,
+  /^Audit log$/,
 ];
 
 const STATES: State[] = [
@@ -403,6 +403,9 @@ async function setup(page: Page, st: State, start: Size, mock = true) {
     await page.getByRole("button", { name: "Ask", exact: true }).click();
     await expect(page.getByTestId("answer-message").last()).toBeVisible({ timeout: 20_000 });
     await page.waitForLoadState("networkidle");
+    // At lg most tools sit behind More: open it, so every one of them is walked.
+    const more = page.getByRole("button", { name: "More tools" });
+    if (await more.count()) await more.click();
   }
   await page.evaluate(installHelpers);
   await arm(page, st);
