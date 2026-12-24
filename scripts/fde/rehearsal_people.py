@@ -270,6 +270,17 @@ def questions() -> list[Q]:
             "value",
             (open_first,),
         ),
+        Q(
+            "s7",
+            "steward",
+            "What is total outstanding by customer in ringgit as at 30 June 2026? "
+            "Show the top 5.",
+            "All currencies at each invoice month's rate, void left out, the account "
+            "keyed in twice added together.",
+            "value",
+            tuple(v for _n, v in t.top_outstanding_myr(5)),
+            tuple(n for n, _v in t.top_outstanding_myr(5)),
+        ),
     ]
 
 

@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -313,6 +314,7 @@ def ask(q: people.Q, session: str, turns_allowed: int = 2) -> dict[str, Any]:
         "asked_back": asked,
         "http": code,
         "seconds": round(time.time() - started, 1),
+        "at": round(started, 2),
         "badge": env.get("badge"),
         "first_abstain_reason": str(
             (first.get("reconfirm") or {}).get("reason_code")
@@ -340,15 +342,31 @@ def _show_result(r: dict[str, Any]) -> None:
     )
 
 
+def _together(jobs: list[tuple[people.Q, str]]) -> Any:
+    """Ask several questions at once; ``REHEARSAL_PARALLEL=1`` asks one by one."""
+    width = int(os.environ.get("REHEARSAL_PARALLEL", "1"))
+    with ThreadPoolExecutor(max_workers=max(1, width)) as pool:
+        yield from pool.map(lambda job: ask(*job), jobs)
+
+
 def step_demo(*only: str) -> None:
     results = {r["id"]: r for r in state().get("demo", [])}
-    for q in people.questions():
-        if only and q.qid not in only:
-            continue
-        r = ask(q, f"teguh-{q.who}")
-        results[q.qid] = r
-        save(demo=list(results.values()))
-        _show_result(r)
+    asked = [q for q in people.questions() if not only or q.qid in only]
+    # A follow-up ("And how about Penang?") needs its own session's history.
+    by_session: dict[str, list[people.Q]] = {}
+    for q in asked:
+        by_session.setdefault(f"teguh-{q.who}", []).append(q)
+    width = int(os.environ.get("REHEARSAL_PARALLEL", "1"))
+    with ThreadPoolExecutor(max_workers=max(1, width)) as pool:
+        done = [
+            pool.submit(lambda s, qs: [ask(q, s) for q in qs], session, qs)
+            for session, qs in by_session.items()
+        ]
+        for future in as_completed(done):
+            for r in future.result():
+                results[r["id"]] = r
+                _show_result(r)
+            save(demo=list(results.values()))
 
 
 #: The everyday questions a trading firm's demo stands on (docs/sales/DEMO_TRADING.md).
@@ -359,15 +377,18 @@ def step_pack(samples: str = "3") -> None:
     """Ask the everyday pack several times over. Every sample is kept."""
     done = state().get("pack", [])
     by_id = {q.qid: q for q in people.questions()}
-    for n in range(1, int(samples) + 1):
-        for qid in PACK:
-            if any(r["id"] == qid and r["sample"] == n for r in done):
-                continue
-            q = by_id[qid]
-            r = {**ask(q, f"teguh-{q.who}-pack{n}"), "sample": n}
-            done.append(r)
-            save(pack=done)
-            _show_result(r)
+    wanted = [
+        (by_id[qid], n)
+        for n in range(1, int(samples) + 1)
+        for qid in PACK
+        if not any(r["id"] == qid and r["sample"] == n for r in done)
+    ]
+    jobs = [(q, f"teguh-{q.who}-pack{n}-{q.qid}") for q, n in wanted]
+    for (_q, n), answered in zip(wanted, _together(jobs), strict=True):
+        r = {**answered, "sample": n}
+        done.append(r)
+        save(pack=done)
+        _show_result(r)
     good = {"right", "right_after_asking", "refused_rightly"}
     for qid in PACK:
         mine = [r for r in done if r["id"] == qid]

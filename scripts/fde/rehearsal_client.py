@@ -359,6 +359,17 @@ class Truth:
         top = sorted(per.items(), key=lambda kv: -kv[1])[:n]
         return [(names[k], round(v, 2)) for k, v in top]
 
+    def top_outstanding_myr(self, n: int) -> list[tuple[str, float]]:
+        """Outstanding in every currency at the invoice month's rate, per company."""
+        per: dict[str, float] = defaultdict(float)
+        names: dict[str, str] = {}
+        for no, v in self.open_amounts().items():
+            deb = self.debtor[self.inv[no][1]]
+            per[deb[9]] += self.myr(no, v)
+            names.setdefault(deb[9], deb[1])
+        top = sorted(per.items(), key=lambda kv: -kv[1])[:n]
+        return [(names[k], round(v, 2)) for k, v in top]
+
     def overdue(self, currency: str = "MYR") -> tuple[int, float]:
         rows = [
             v
