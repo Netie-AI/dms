@@ -8,6 +8,8 @@ import logging
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 _KEY = "ov_" + "clientinstall0123456789"
 
@@ -210,3 +212,49 @@ def test_installer_keeps_result_files_in_its_own_folder(tmp_path) -> None:
     inst.secrets = tmp_path
     netie.write_private(tmp_path / "db_password", "x")
     assert inst.dms_env()["DMS_RESULT_STORE"] == str(tmp_path / "results")
+
+
+def test_installer_pins_cortex_and_openvault_to_commits() -> None:
+    netie = _installer()
+    assert set(netie.REPO_REFS) == set(netie.REPOS)
+    for ref in netie.REPO_REFS.values():
+        assert len(ref) == 40 and set(ref) <= set("0123456789abcdef")
+
+
+def test_studio_source_digest_moves_when_a_file_changes(tmp_path) -> None:
+    netie = _installer()
+    (tmp_path / "a.ts").write_text("1")
+    before = netie.tree_digest(tmp_path)
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "x").write_text("x")
+    assert netie.tree_digest(tmp_path) == before
+    (tmp_path / "a.ts").write_text("2")
+    assert netie.tree_digest(tmp_path) != before
+
+
+def test_backup_then_restore_brings_state_back(tmp_path, monkeypatch) -> None:
+    netie = _installer()
+    inst = netie.Install(tmp_path / "one")
+    cortex = inst.data / "src" / "cortex"
+    for path, text in (
+        (inst.data / netie.MARKER, ""),
+        (inst.data / "secrets" / "db_password", "x"),
+        (inst.data / "pgdata" / "PG_VERSION", "16"),
+        (inst.data / "warehouse" / "dms.duckdb", "w"),
+        (cortex / "packs" / "data" / "dms_ops.db", "state"),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    inst.cfg = {"cortex_dir": str(cortex), "tenant_id": "t"}
+    inst.save()
+    monkeypatch.setattr(inst, "stop", lambda: None)
+    netie.backup(inst, tmp_path / "b.tar.gz")
+    assert (tmp_path / "b.tar.gz").stat().st_mode & 0o777 == 0o600
+    other = netie.Install(tmp_path / "two")
+    netie.restore(other, tmp_path / "b.tar.gz")
+    again = netie.Install(tmp_path / "two")
+    assert again.cfg == {"tenant_id": "t"}
+    assert (again.data / "warehouse" / "dms.duckdb").read_text() == "w"
+    assert (again.data / "cortex-state" / "packs" / "data" / "dms_ops.db").read_text() == "state"
+    with pytest.raises(netie.Stop):
+        netie.restore(again, tmp_path / "b.tar.gz")

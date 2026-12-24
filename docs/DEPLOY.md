@@ -30,6 +30,12 @@ It checks the machine, fetches Cortex and OpenVault, writes secrets to mode-600 
 | What is missing (vault sealed, no provider key, no AI answer, port taken, daily limit used up) | `$N doctor` (sends one very small test message to the model) |
 | Stop | `$N stop` |
 | Remove everything it created | `$N uninstall` |
+| Back up (stops the services) | `$N backup /safe/place/dms-backup.tar.gz` then `$N start` |
+| Restore on another machine or folder | `$N --data ~/netie restore dms-backup.tar.gz` then `$N install` |
+| Upgrade | back up, `git fetch && git checkout <release tag>`, `$N stop`, `$N install`, `$N doctor` |
+| Roll back | `$N stop`, `git checkout <previous tag>`, `$N install`, `$N doctor` |
+
+The backup file holds passwords, provider keys (sealed with your vault passphrase) and customer data: keep it encrypted and off the machine. Restore needs the same PostgreSQL major version. Cortex and OpenVault are fetched at the commits this release names in `scripts/install/netie.py`, never from a moving branch.
 
 API sign-in: `admin@netie.local`, password in `~/netie/secrets/admin_password`. Studio is served by `vite preview` on this machine only; for other people to reach it, use the host install with nginx. Questions need a model provider key in OpenVault. It sets `DMS_HARNESS_SEC=1`, so model calls are limited to 200 a day (`install --calls-per-day N`, then `stop` and `start`; see "Keys and OpenVault").
 
