@@ -180,7 +180,7 @@ const ABSTAIN = {
 
 const ENVELOPES: Record<Kind, Record<string, unknown>> = { demo: DEMO, abstain: ABSTAIN };
 
-const PHONE_ABSTAIN_TOOLS = ["Share answer", "Trust runs", "Audit record"];
+const PHONE_ABSTAIN_TOOLS = ["Share answer", "Trust runs", "Audit"];
 const ALL_ABSTAIN_TOOLS = [
   "View SQL",
   "Download Excel",
@@ -190,7 +190,7 @@ const ALL_ABSTAIN_TOOLS = [
   "Check accuracy",
   "Trust runs",
   "Sources",
-  "Audit record",
+  "Audit",
 ];
 const DEMO_TOOLS = [
   "View SQL",
@@ -203,7 +203,7 @@ const DEMO_TOOLS = [
   "Trust runs",
   "Copilot prompts",
   "Show me why",
-  "Audit record",
+  "Audit",
 ];
 
 /** [tag, name, x, y, width, height] relative to the answer card, in DOM order. */
@@ -228,7 +228,7 @@ const REF_1280: Record<string, Ref> = {
       ["a", "Trust runs", 316, 53, 53, 16],
       ["button", "Copilot prompts", 377, 49, 118, 24],
       ["button", "Show me why", 503, 49, 100, 24],
-      ["a", "Audit record", 611, 53, 37, 16],
+      ["a", "Audit", 611, 53, 37, 16],
       ["button", "RM 25,654.50", 235, 194, 105, 29],
       ["g", "total_revenue: 25,654.5", 216, 382, 336, 1036],
       ["summary", "Details", 17, 1447, 734, 17],
@@ -249,7 +249,7 @@ const REF_1280: Record<string, Ref> = {
       ["a", "Trust runs", 538, 54, 57, 16],
       ["button", "Copilot prompts", 17, 82, 121, 24],
       ["button", "Show me why", 146, 82, 106, 24],
-      ["a", "Audit record", 259, 86, 37, 16],
+      ["a", "Audit", 259, 86, 37, 16],
       ["button", "RM 25,654.50", 248, 243, 111, 29],
       ["g", "total_revenue: 25,654.5", 168, 431, 336, 1036],
       ["summary", "Details", 17, 1496, 638, 17],
@@ -268,7 +268,7 @@ const REF_1280: Record<string, Ref> = {
       ["button", "Check accuracy", 17, 49, 114, 24],
       ["a", "Trust runs", 139, 53, 53, 16],
       ["button", "Sources", 200, 49, 68, 24],
-      ["a", "Audit record", 277, 53, 37, 16],
+      ["a", "Audit", 277, 53, 37, 16],
       ["button", "What is our total spend by suppl", 30, 370, 338, 38],
       ["button", "What is total stock value by cat", 374, 370, 295, 38],
       ["button", "Top 5 selling SKUs by revenue", 30, 414, 236, 38],
@@ -291,7 +291,7 @@ const REF_1280: Record<string, Ref> = {
       ["button", "Check accuracy", 128, 50, 122, 24],
       ["a", "Trust runs", 259, 54, 57, 16],
       ["button", "Sources", 324, 50, 73, 24],
-      ["a", "Audit record", 405, 54, 37, 16],
+      ["a", "Audit", 405, 54, 37, 16],
       ["button", "What is our total spend by suppl", 30, 371, 355, 38],
       ["button", "What is total stock value by cat", 30, 415, 309, 38],
       ["button", "Top 5 selling SKUs by revenue", 345, 415, 252, 38],
@@ -420,7 +420,7 @@ async function openEverything(page: Page, answer: Locator) {
   await strip.getByText("Download Excel", { exact: true }).click();
   await expect(answer.getByText(/Export: export unavailable/)).toBeVisible();
   await strip.getByText("Power BI", { exact: true }).click();
-  await expect(answer.getByText(/envelope stub/)).toBeVisible();
+  await expect(answer.getByText(/starter file/)).toBeVisible();
   await strip.getByText("Show me why", { exact: true }).click();
   await expect(answer.getByText("Drill-through rows")).toBeVisible();
 }
@@ -524,7 +524,7 @@ for (const size of [PHONE, SE]) {
       const strip = answer.getByTestId("answer-actions");
       await strip.getByText("Share answer", { exact: true }).click();
       await expect(strip.getByText(/Answer copied|Copy failed/)).toBeVisible();
-      await expect(strip.getByText("Audit record", { exact: true })).toHaveAttribute("href", /\/(audit|trust)/);
+      await expect(strip.getByText("Audit", { exact: true })).toHaveAttribute("href", /\/(audit|trust)/);
       await strip.getByText("Trust runs", { exact: true }).click();
       await expect(page).toHaveURL(/\/trust/);
     });
@@ -555,7 +555,7 @@ for (const size of [PHONE, SE]) {
           token: "rcfexample",
         },
       });
-      expect(await tools(answer)).toEqual(["View SQL", "Share answer", "Trust runs", "Sources", "Audit record"]);
+      expect(await tools(answer)).toEqual(["View SQL", "Share answer", "Trust runs", "Sources", "Audit"]);
       await expect(answer.getByTestId("chat-reconfirm-yes")).toBeVisible();
       await expect(answer.getByTestId("chat-reconfirm-no")).toBeVisible();
       expect(firstInversion(await controls(answer))).toBeNull();

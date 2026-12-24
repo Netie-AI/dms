@@ -431,8 +431,10 @@ export function AnswerMessage({
   const offer = reconfirmCard(envelope);
   const clarify = readClarify(envelope);
   const access = readAccess(envelope);
-  // The clarify card already asks this sentence, so it is not repeated around the card.
+  // One sentence is shown once: the clarify card's question, else the answer text, else the note.
   const asked = clarify?.question.trim();
+  const note = plainShownReason(namedAbstainReason(envelope));
+  const noteRepeats = note === asked || note === prose.trim();
 
   async function pickReading(reading: ClarifyReading) {
     if (!clarify || cardBusy) return;
@@ -701,7 +703,7 @@ export function AnswerMessage({
         className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
         title={envelope.audit_id}
       >
-        Audit record
+        Audit
       </a>
     )}
     </>
@@ -714,7 +716,7 @@ export function AnswerMessage({
   );
   const abstainNote = (
     <>
-      {plainShownReason(namedAbstainReason(envelope)) === asked ? null : <AbstainNote envelope={envelope} />}
+      {noteRepeats ? null : <AbstainNote envelope={envelope} />}
       {clarify ? (
         <ClarifyCard block={clarify} busy={cardBusy} error={cardError} onPick={pickReading} />
       ) : null}
@@ -1095,11 +1097,11 @@ export function AnswerMessage({
           {checkPanel}
           {answerText}
           {ontoBits}
+          {reconfirmCardEl}
           {abstainChips}
           {rowsAndChart}
           {receiptPanel}
           {toolPanels}
-          {reconfirmCardEl}
           {detailsPanel}
         </>
       ) : (

@@ -109,9 +109,13 @@ test("answer tools stay in the header row above the sentence", async ({ page }) 
   await page.getByPlaceholder(/Ask about your data/).fill("Top 5 selling SKUs by revenue");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
   await expect(page.getByTestId("answer-message")).toBeVisible({ timeout: 20_000 });
-  const tools = (await page.getByRole("button", { name: "Download CSV" }).boundingBox())!;
-  const text = (await page.getByTestId("answer-text").boundingBox())!;
-  expect(tools.y + tools.height).toBeLessThanOrEqual(text.y);
+  // Both boxes in one frame: the thread may still be scrolling to the new answer.
+  const gap = await page.getByTestId("answer-message").evaluate((card) => {
+    const tool = [...card.querySelectorAll("button")].find((b) => b.textContent === "Download CSV")!;
+    const text = card.querySelector('[data-testid="answer-text"]')!;
+    return text.getBoundingClientRect().top - tool.getBoundingClientRect().bottom;
+  });
+  expect(gap).toBeGreaterThanOrEqual(0);
 });
 
 test("the thread still scrolls to the newest answer's foot, not its top", async ({ page }) => {
