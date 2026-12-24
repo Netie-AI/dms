@@ -12,6 +12,12 @@ Run everything from the DMS checkout. `S="sudo python3 scripts/install/server.py
 4. Crew owner: open `https://HOST:8443`, use the code from `sudo cat /var/lib/netie/crew/signin-setup-code.txt`.
 5. Add a model provider key in OpenVault (DEPLOY.md, "Keys and OpenVault"). Without one there are no answers.
 
+## How many people
+
+`$S install --people 12` (default 12). It sets how many model calls a day DMS allows (60 per person, about 20 questions each) and leaves the money cap in `/etc/netie/route_policy.json` (`caps.callers.dms.daily_usd`, 20 dollars) as it is.
+
+The team shares one OpenVault key at the `service` tier: 120 model calls and 400,000 tokens a minute, about 40 questions a minute. Above that a question waits in line, turns go person by person, and after 90 seconds (`DMS_BUSY_WAIT_S` in `/etc/netie/dms.env`) it says the service is busy. A higher limit is not a setting today.
+
 ## Unlock (after every restart)
 
 `$S unseal`. Until then people can sign in, and every question answers "The vault is locked".
@@ -82,5 +88,5 @@ The backup is needed because a newer release may have changed the database, and 
 | Server reboot | Asks in flight fail; then "502", then "vault is locked". Everyone signs in again | About 25 s after boot, once a person has unsealed |
 | Vault locked | "The vault is locked, so I did not give a figure" | As soon as it is unsealed |
 | Disk full | "This server cannot write to its disk, so I did not give a figure" | When there is room |
-| Many questions at once | "The AI service is busy, retry in N s" for those over the key's limit | On retry |
+| Many questions at once | "Still working ... your question waits its turn"; "busy, retry" only after 90 s in line | As turns come |
 | Certificate renewal | Nothing | No outage |

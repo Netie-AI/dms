@@ -146,6 +146,8 @@ def test_a_roll_back_restores_the_database_before_the_old_code_starts(monkeypatc
                  "nginx", "run"):
         monkeypatch.setattr(server, name, lambda *a, _n=name, **k: ran.append(_n))
     monkeypatch.setattr(server, "upgrading", lambda: False)
+    monkeypatch.setattr(server, "set_limits", lambda *a: None)
+    monkeypatch.setattr(server, "own", lambda *a: None)
     monkeypatch.setattr(server, "code", lambda: ran.append("code") or set())
     box = type("Box", (), {"cfg": {"host": "h"}})()
     monkeypatch.setattr(server, "Server", lambda: box)
@@ -153,7 +155,42 @@ def test_a_roll_back_restores_the_database_before_the_old_code_starts(monkeypatc
     monkeypatch.setattr(server, "start_all", lambda s, c: ran.append("start") or False)
     args = argparse.Namespace(
         backup_dir=str(tmp_path), keep=7, host=None, company="c", cert=None, key=None,
-        open_spaces=False, restore=str(tmp_path / "b.tar.gz"),
+        open_spaces=False, restore=str(tmp_path / "b.tar.gz"), people=None,
     )  # fmt: skip
     assert server.install(args) == 3
     assert ran.index("code") < ran.index("restore b.tar.gz") < ran.index("start")
+
+
+def test_the_team_key_gets_the_shared_serving_tier_once(tmp_path, monkeypatch):
+    import server
+
+    box = server.Server.__new__(server.Server)
+    box.secrets, box.cfg, box.config_path = tmp_path, {}, tmp_path / "server.json"
+    (tmp_path / "dms_cortex_api_key").write_text("old-free-key")
+    tiers: list[str] = []
+
+    def mint(self, tier="free"):
+        if not (self.secrets / "dms_cortex_api_key").is_file():
+            tiers.append(tier)
+            (self.secrets / "dms_cortex_api_key").write_text("new")
+
+    monkeypatch.setattr(server.netie.Install, "mint_keys", mint)
+    box.mint_keys()
+    box.mint_keys()
+    assert tiers == ["service"]
+
+
+def test_limits_follow_the_number_of_people_and_keep_other_settings(tmp_path):
+    import server
+
+    env = tmp_path / "dms.env"
+    env.write_text("DMS_SSO=1\nDMS_BUDGET_CALLS_PER_DAY=200\n")
+    server.set_limits(env, 12)
+    assert env.read_text().splitlines() == [
+        "DMS_SSO=1", "DMS_BUDGET_CALLS_PER_DAY=720", "DMS_BUSY_WAIT_S=90",
+    ]  # fmt: skip
+    server.set_limits(env, None)
+    assert "DMS_BUDGET_CALLS_PER_DAY=720" in env.read_text()
+    env.write_text("DMS_SSO=1\n")
+    server.set_limits(env, None)
+    assert "DMS_BUDGET_CALLS_PER_DAY=720" in env.read_text()

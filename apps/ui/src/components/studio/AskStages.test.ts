@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AskStages, isDisabledStreamEvent, stageLabel, type AskStageEvent } from "./AskStages";
+import { AskStages, isDisabledStreamEvent, stageLabel, type AskStageEvent, waitingNote } from "./AskStages";
 
 const stages: AskStageEvent[] = [
   { stage: "retrieve", t_ms: 400, status: "done" },
@@ -139,5 +139,12 @@ describe("AskStages", () => {
     expect(isDisabledStreamEvent({ enabled: false })).toBe(true);
     expect(isDisabledStreamEvent({ stage: "plan", t_ms: 1, status: "done" })).toBe(false);
     expect(isDisabledStreamEvent(null)).toBe(false);
+  });
+});
+
+describe("waiting note", () => {
+  it("says the question waits its turn only after a while", () => {
+    expect(waitingNote(3)).toBeNull();
+    expect(waitingNote(12)).toContain("waits its turn");
   });
 });

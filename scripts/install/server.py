@@ -56,6 +56,16 @@ class Server(netie.Install):
         )
         self.cfg["ports"] = {"openvault": 5080, "cortex": 8010, "dms": 8090, "crew": 8020}
 
+    def mint_keys(self, tier: str = "service") -> None:
+        """A team shares one OpenVault key: the shared serving tier, 120 model calls
+        a minute. The one-person tier allows 20 and refuses a team at once."""
+        if self.cfg.get("ov_tier") != tier:
+            (self.secrets / "dms_cortex_api_key").unlink(missing_ok=True)
+        super().mint_keys(tier)
+        if self.cfg.get("ov_tier") != tier:
+            self.cfg["ov_tier"] = tier
+            netie.write_private(self.config_path, netie.json.dumps(self.cfg, indent=2) + "\n")
+
     def protect(self, path: Path) -> None:
         own(path, 0o600)
 
@@ -262,6 +272,27 @@ def settings(server: Server, host: str, company: str) -> None:
         as_netie(f".venv/bin/python -c '{make}' {serving}", DMS)
 
 
+#: Model calls a person may make in a day: about 20 questions.
+CALLS_PER_PERSON = 60
+DEFAULT_PEOPLE = 12
+#: How long an ask waits in line when OpenVault is busy.
+BUSY_WAIT_S = 90
+
+
+def set_limits(env: Path, people: int | None) -> None:
+    """The daily model-call limit and the busy wait in dms.env. ``people`` not given
+    keeps what is there. The money cap in route_policy.json is not touched."""
+    lines = env.read_text(encoding="utf-8").splitlines()
+    have = dict(line.split("=", 1) for line in lines if "=" in line)
+    want = {}
+    if people is not None or "DMS_BUSY_WAIT_S" not in have:
+        want["DMS_BUDGET_CALLS_PER_DAY"] = str((people or DEFAULT_PEOPLE) * CALLS_PER_PERSON)
+        want["DMS_BUSY_WAIT_S"] = have.get("DMS_BUSY_WAIT_S", str(BUSY_WAIT_S))
+    lines = [line for line in lines if line.split("=", 1)[0] not in want]
+    lines += [f"{key}={value}" for key, value in want.items()]
+    netie.write_private(env, "".join(f"{line}\n" for line in lines))
+
+
 def certificate(host: str, cert: str | None, key: str | None) -> None:
     folder_mode = 0o750
     TLS.mkdir(parents=True, exist_ok=True)
@@ -392,6 +423,8 @@ def install(args: argparse.Namespace) -> int:
     if not host:
         raise netie.Stop("Give the name people will type: --host studio.example.com")
     settings(server, host, args.company)
+    set_limits(ETC / "dms.env", args.people)
+    own(ETC / "dms.env", 0o600)
     certificate(host, args.cert, args.key)
     netie.say("3/4 services")
     run(["bash", str(DMS / "deploy/systemd/render.sh"), str(PREFIX), USER])
@@ -437,6 +470,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     add.add_argument(
         "--restore", metavar="FILE", help="roll back: restore this backup before starting"
+    )
+    add.add_argument(
+        "--people", type=int, help=f"how many will use it, default {DEFAULT_PEOPLE}"
     )
     server_people.add_commands(sub)
     sub.add_parser("unseal", help="type the vault passphrase")

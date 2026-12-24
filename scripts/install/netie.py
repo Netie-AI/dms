@@ -523,10 +523,10 @@ class Install:
         self.vault("POST", "/api/vault/unseal", {"passphrase": first})
         say("  vault unsealed")
 
-    def mint_keys(self) -> None:
+    def mint_keys(self, tier: str = "free") -> None:
         key_file = self.secrets / "dms_cortex_api_key"
         if not key_file.is_file():
-            body = {"label": "dms-cortex", "tier": "free"}
+            body = {"label": "dms-cortex", "tier": tier}
             write_private(key_file, self.vault("POST", "/api/apikeys", body)["token"])
         bearer = self.secrets / "cortex_ov_service_token"
         if not bearer.is_file():
