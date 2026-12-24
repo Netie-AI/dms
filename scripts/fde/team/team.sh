@@ -76,6 +76,10 @@ up() {
   run_in team-dms-cortex --cpus 3 --entrypoint sh $IMAGE -c \
     'cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site exec python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8191 >>/work/cortex.log 2>&1' >/dev/null
   wait_for 8191
+  finish
+}
+
+finish() {
   docker exec -w /src team-dms-runner python scripts/fde/team/setup.py users
   start_api
   wait_for 8190
@@ -128,6 +132,7 @@ disk() {
 case "${1:-}" in
   chaos) chaos ;;
   disk) disk ;;
+  finish) finish ;;
   up) up ;;
   down) down ;;
   run) shift; run "$@" ;;

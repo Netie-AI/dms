@@ -42,6 +42,9 @@ def _load(cur: Any, tables: dict[str, Any]) -> None:
 def users() -> None:
     import psycopg
     import pymysql
+
+    # importing dms_api builds the app, which reads the users file this writes
+    os.environ["DMS_SSO"] = "0"
     from dms_api.auth_sso import hash_password
 
     c.WORK.mkdir(exist_ok=True)
