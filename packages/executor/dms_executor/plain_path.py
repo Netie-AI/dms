@@ -413,11 +413,12 @@ def run_plain(
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
         state.model_error = f"{type(exc).__name__} {getattr(exc, 'code', '')}".strip()
+        state.pin_code = pin_code(exc)
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
     cost += state.judge_cost
-    env = _envelope(state, space_id=space_id, session_id=session_id)
+    env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
     _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -553,6 +554,7 @@ MODEL_FAILURES = frozenset(
         "OvCallError",
         "OvBusy",
         "OvBudgetStop",
+        "OvModelPin",
         "TenantBudgetDenied",
         "model_unreachable",
         "tenant_budget_denied",
@@ -562,6 +564,33 @@ MODEL_FAILURES = frozenset(
 )
 #: Set when this ask's model call was missing and the ask fell through to other paths.
 _MISSED: ContextVar[bool] = ContextVar("dms_plain_model_missed", default=False)
+
+
+def pin_code(exc: BaseException) -> str:
+    from dms_core.ov_chat import OvModelPin
+
+    return exc.code if isinstance(exc, OvModelPin) else ""
+
+
+def say_model_pin(env: dict[str, Any], state: Any) -> dict[str, Any]:
+    """MODEL-PIN-01: a refused or a stand-in model is said on the answer."""
+    from dms_core.ov_chat import MODEL_PIN_TEXT
+
+    code = getattr(state, "pin_code", "")
+    fallback = getattr(state, "model_fallback", "")
+    if not code and not fallback:
+        return env
+    said = env.get("assumptions")
+    if not isinstance(said, list):
+        said = env["assumptions"] = []
+    if fallback:
+        said.append(f"model_fallback: {fallback}")
+    if code and env.get("abstained") is True:
+        said.append(f"model_error: {code}")
+        for key in ("text", "answer"):
+            if key in env:
+                env[key] = MODEL_PIN_TEXT[code]
+    return env
 
 
 def begin_model_miss() -> None:
@@ -1245,6 +1274,9 @@ class _Loop:
         self.reading_sql_told = False
         self.last_gate = ""
         self.model_error = ""
+        #: MODEL-PIN-01: why the pin refused, and a stand-in model that answered.
+        self.pin_code = ""
+        self.model_fallback = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
 
@@ -5070,6 +5102,8 @@ def _note_model(state: _Loop, reply: Mapping[str, Any]) -> None:
         state.served_provider = provider.strip()
     if isinstance(model, str) and model.strip():
         state.served_model = model.strip()
+    if reply.get("model_fallback"):
+        state.model_fallback = str(reply["model_fallback"])
     try:
         from cortex_client.compute import note_model_call
 

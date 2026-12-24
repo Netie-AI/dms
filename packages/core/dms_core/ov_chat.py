@@ -71,6 +71,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from dms_core import model_pin
+
 CHAT_PATH = "/v1/chat/completions"
 API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
@@ -244,6 +246,30 @@ class OvBudgetStop(OvCallError):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(CODE_BUDGET, **kwargs)
+
+
+CODE_MODEL_GONE = "model_gone"
+CODE_MODEL_NOT_PINNED = "model_not_pinned"
+CODE_MODEL_PIN_INVALID = "model_pin_invalid"
+#: What the person is told. No figure is worked out in any of these cases.
+MODEL_PIN_TEXT = {
+    CODE_MODEL_GONE: (
+        "The AI model this install was tested with is no longer available, so no figure "
+        "was worked out. Ask your administrator to test and adopt a new model."
+    ),
+    CODE_MODEL_NOT_PINNED: (
+        "A different AI model answered than the one this install was tested with, so its "
+        "answer was not used. Ask your administrator to check the model setting."
+    ),
+    CODE_MODEL_PIN_INVALID: (
+        "The setting that names this install's AI model cannot be read, so no figure was "
+        "worked out. Ask your administrator to check it."
+    ),
+}
+
+
+class OvModelPin(OvCallError):
+    """MODEL-PIN-01: the reply did not come from the model this install adopted."""
 
 
 class TenantBudgetDenied(OvCallError):
@@ -843,8 +869,11 @@ def _post_direct(
     deadline: float | None,
     default_wait_s: float,
     post: Post | None,
+    model: str = "",
 ) -> Any:
     hops = direct_hops()
+    if model:
+        hops = list(dict.fromkeys(DirectHop(hop.url, model, hop.key_name) for hop in hops))
     keys = load_direct_keys()
     sent_base = dict(body)
     budget = _OUTPUT_BUDGET.get()
@@ -909,6 +938,8 @@ def _post_direct(
                     continue
                 raise OvCallError(CODE_UNREADABLE, status=200)
             ok_hop = True
+            if model and not (reply.get("served_model") or reply.get("model")):
+                reply["model_unverified"] = True
             _LOG.info(
                 "llm_direct hop=%s model=%s status=200 latency_ms=%.0f",
                 index,
@@ -928,6 +959,50 @@ def _post_direct(
 
 # ------------------------------------------------------------------ the call
 def post_chat(
+    body: Mapping[str, Any], **kwargs: Any
+) -> Any:
+    """:func:`_post_chat`, held to the adopted model when a pin is set (MODEL-PIN-01).
+
+    Off (no ``DMS_MODEL_PIN_FILE``) this is one plain pass through. Pinned, the
+    direct hops carry the pinned name, the OpenVault path still sends none, and
+    a reply naming any other model is refused. A 404 or 410 for the pinned name
+    is answered by ``last_good`` with ``model_fallback`` on the reply, or
+    refused as ``model_gone``.
+    """
+    try:
+        pin = model_pin.load()
+    except model_pin.PinInvalid:
+        raise OvModelPin(CODE_MODEL_PIN_INVALID) from None
+    if pin is None:
+        return _post_chat(body, **kwargs)
+    wanted = pin.model
+    try:
+        reply = _post_chat(body, model=wanted, **kwargs)
+    except OvCallError as exc:
+        if exc.status not in (404, 410):
+            raise
+        if not pin.last_good:
+            raise OvModelPin(CODE_MODEL_GONE, status=exc.status) from None
+        wanted = pin.last_good
+        try:
+            reply = _post_chat(body, model=wanted, **kwargs)
+        except OvCallError as again:
+            if again.status not in (404, 410):
+                raise
+            raise OvModelPin(CODE_MODEL_GONE, status=again.status) from None
+    served = model_pin.served_name(reply)
+    if not model_pin.same(served, wanted):
+        if not model_pin.same(served, pin.last_good):
+            _LOG.warning("model_pin refused wanted=%s served=%s", wanted, served[:80] or "-")
+            raise OvModelPin(CODE_MODEL_NOT_PINNED, status=200)
+        wanted = pin.last_good
+    if wanted != pin.model:
+        _LOG.warning("model_pin fallback gone_or_other=%s used=%s", pin.model, wanted)
+        reply["model_fallback"] = f"{pin.model} -> {wanted}"
+    return reply
+
+
+def _post_chat(
     body: Mapping[str, Any],
     *,
     egress: Egress,
@@ -944,6 +1019,7 @@ def post_chat(
     auth: bool = True,
     post: Post | None = None,
     sleep: Sleep | None = None,
+    model: str = "",
 ) -> Any:
     """POST one chat body to OpenVault and return the decoded JSON reply.
 
@@ -976,6 +1052,7 @@ def post_chat(
             deadline=deadline,
             default_wait_s=default_wait_s,
             post=post,
+            model=model,
         )
     fixed: dict[str, str] = {"Content-Type": "application/json"}
     if auth:
@@ -1150,6 +1227,8 @@ __all__ = [
     "ASK_BUDGET_HEADER",
     "ASK_ID_HEADER",
     "CHAT_PATH",
+    "MODEL_PIN_TEXT",
+    "OvModelPin",
     "CODE_BUDGET",
     "CODE_BUSY",
     "CODE_DIRECT_KEYS_PERMS",
