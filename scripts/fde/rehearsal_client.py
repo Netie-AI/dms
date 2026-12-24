@@ -386,9 +386,13 @@ class Truth:
             1 for x in self.inv.values() if lo <= x[2] <= hi and (status is None or x[5] == status)
         )
 
-    def credit_notes_total(self, lo: date, hi: date) -> tuple[int, float]:
-        rows = [x[3] for x in self.d["credit_note"] if lo <= x[2] <= hi]
-        return len(rows), round(sum(rows), 2)
+    def credit_notes_total(self, lo: date, hi: date) -> tuple[int, dict[str, float]]:
+        """Count, and the face amount in each invoice currency."""
+        rows = [x for x in self.d["credit_note"] if lo <= x[2] <= hi]
+        by_currency: dict[str, float] = defaultdict(float)
+        for x in rows:
+            by_currency[self.inv[x[1]][4]] += x[3]
+        return len(rows), dict(by_currency)
 
     def missing_review(self) -> int:
         return sum(1 for x in self.d["debtor"] if x[10] is None)

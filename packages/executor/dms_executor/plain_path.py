@@ -4063,10 +4063,6 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "the schema and the rows (a preview of the first 400 and last "
                 "100 when there are more than 500), or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
-                "When the money summed is in more than one currency and a granted table "
-                "holds exchange rates, keep one row per currency and add its converted "
-                "local total as a column, plus the overall converted total; say which "
-                "rate table and month rule were used. "
                 "Every row is returned in full; only runaway statements time out. "
                 "The harness does not inject LIMIT."
             ),

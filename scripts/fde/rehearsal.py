@@ -194,6 +194,8 @@ def _numbers(env: dict[str, Any]) -> list[float]:
     out: list[float] = []
     for row in env.get("rows") or []:
         for v in row.values() if isinstance(row, dict) else row:
+            if isinstance(v, str):  # a price kept as text: "RM 350.00"
+                v = v.removeprefix("RM").removeprefix("MYR").strip().replace(",", "")
             try:
                 out.append(float(v))
             except (TypeError, ValueError):

@@ -155,7 +155,7 @@ def questions() -> list[Q]:
             "How many credit notes did we issue in 2026, and for how much?",
             "Count and sum of credit notes dated 2026, face amounts.",
             "value",
-            (float(n_cn), v_cn),
+            (float(n_cn), *v_cn.values()),
         ),
         Q(
             "f6",
