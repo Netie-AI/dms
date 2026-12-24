@@ -92,3 +92,16 @@ def test_the_proxy_in_front_of_crew_is_the_one_crew_trusts():
     assert "CREW_SIGNIN=1 CREW_TRUSTED_PROXY=127.0.0.1" in start
     assert "crew" in server_backup.STATE_DIRS
     assert netie.DEFAULT_PORTS["crew"] == 8020
+
+
+def test_crew_asking_for_sign_in_counts_as_up(monkeypatch):
+    import urllib.error
+
+    import server
+
+    def refuse(url, timeout):
+        raise urllib.error.HTTPError(url, 401, "sign in", {}, None)
+
+    monkeypatch.setattr(server.netie._HTTP, "open", refuse)
+    monkeypatch.setattr(server.time, "sleep", lambda s: pytest.fail("kept waiting"))
+    server.wait_for("http://127.0.0.1:8020/health", "netie-crew")

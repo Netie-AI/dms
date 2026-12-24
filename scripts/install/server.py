@@ -297,6 +297,10 @@ def wait_for(url: str, unit: str) -> None:
         try:
             netie._HTTP.open(url, timeout=5).read()
             return
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:  # up, and asking who is there (Crew, sign-in on)
+                return
+            time.sleep(0.5)
         except OSError:
             time.sleep(0.5)
     log = run(["journalctl", "-u", unit, "-n", "15", "--no-pager"])
@@ -323,9 +327,12 @@ def start_all(server: Server, changed: set[str]) -> bool:
     wait_for("http://127.0.0.1:8010/health", "netie-cortex")
     run(["systemctl", "restart", "netie-dms"])
     wait_for("http://127.0.0.1:8090/health", "netie-dms")
+    return True
+
+
+def start_crew() -> None:
     run(["systemctl", "restart", "netie-crew"])
     wait_for("http://127.0.0.1:8020/health", "netie-crew")
-    return True
 
 
 def tenant(server: Server) -> None:
@@ -392,6 +399,10 @@ def install(args: argparse.Namespace) -> int:
     if not start_all(server, changed):
         return 3
     tenant(server)
+    # Before anything else can fail: an older install now shows an empty Space list.
+    if server.old_admin():
+        server_people.offer_open_spaces(server, args.open_spaces, sys.stdin.isatty())
+    start_crew()
     netie.say("4/4 check")
     prove(host)
     server_backup.schedule(Path(args.backup_dir), args.keep)
@@ -404,7 +415,7 @@ def install(args: argparse.Namespace) -> int:
     netie.say(f"  {STATE / 'crew' / 'signin-setup-code.txt'}")
     netie.say("After every restart a person runs: server.py unseal")
     if server.old_admin():
-        server_people.offer_open_spaces(server, args.open_spaces, sys.stdin.isatty())
+        netie.say("People still see no Spaces made before this: run server.py open-spaces")
     return 0
 
 
