@@ -92,7 +92,7 @@ export const REASON_COPY: Record<string, string> = {
   no_candidate: "Nothing checked was available to answer, so no figure was given.",
   no_declared_measure: "That measure is not declared for this Space, so no figure was given.",
   no_parseable_value:
-    "The column this figure reads holds no readable value for those records, so no figure was given.",
+    "Some cells this figure needs could not be read, so no figure was given.",
   no_path: "No join connects that question to the data, so no figure was given.",
   no_plan: "No plan was produced for that question, so no figure was given.",
   no_space: "No Space was selected, so no figure was given.",
