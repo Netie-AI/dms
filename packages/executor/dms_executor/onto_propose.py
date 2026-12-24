@@ -548,10 +548,14 @@ def _pii_items(con: Any, schema: Mapping[str, Mapping[str, str]]) -> list[dict[s
     """A ``pii`` draft per column the classifier calls personal. No model, no values kept."""
     from dms_core.pii import classify_column
 
+    from dms_executor.space_ontology import PROVENANCE_COLUMNS
+
     items: list[dict[str, Any]] = []
     for table, columns in schema.items():
         bare = table.rsplit(".", 1)[-1]
         for column in columns:
+            if column in PROVENANCE_COLUMNS:
+                continue  # DMS wrote it: a random id can read as a phone number
             sample = con.execute(
                 f"SELECT CAST({_ident(column)} AS VARCHAR) FROM {_relation(table)} "
                 f"WHERE {_ident(column)} IS NOT NULL LIMIT {PII_SAMPLE}"
