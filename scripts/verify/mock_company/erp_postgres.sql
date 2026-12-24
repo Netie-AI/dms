@@ -47,5 +47,7 @@ INSERT INTO purchase.suppliers SELECT 'S'||lpad(i::text,3,'0'),(ARRAY['Shenzhen'
 CREATE TABLE purchase.purchase_orders(po_no int PRIMARY KEY, supplier_code text REFERENCES purchase.suppliers, item_code text, qty int, unit_cost numeric(10,2), currency text, ordered_on date, promised_on date, received_on date);
 INSERT INTO purchase.purchase_orders SELECT i,'S'||lpad((1+(random()*119)::int)::text,3,'0'),'IT-'||lpad((1+(random()*3999)::int)::text,5,'0'),(10+random()*500)::int,round((3+random()*180)::numeric,2),
  (ARRAY['MYR','USD','CNY','MYR'])[1+(random()*3)::int], d, d+30, CASE WHEN d<date '2026-11-20' THEN d+(18+random()*30)::int END FROM (SELECT i, date '2024-01-01'+(random()*1085)::int d FROM generate_series(1,80000) i) s;
+-- The company lives on 23 December 2026: nothing has arrived on a later day.
+UPDATE purchase.purchase_orders SET received_on=NULL WHERE received_on>DATE '2026-12-23';
 CREATE INDEX ON sales.orders(ordered_at); CREATE INDEX ON sales.orders(cust_code); CREATE INDEX ON sales.invoices(order_no); CREATE INDEX ON sales.payments(inv_no); CREATE INDEX ON sales.order_lines(item_code);
 ANALYZE;
