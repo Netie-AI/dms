@@ -17,7 +17,7 @@ from typing import Any
 from dms_core.ids import mint_id
 from dms_core.people_map import space_map_store
 
-from dms_executor import answer_check, join_measured
+from dms_executor import answer_check, join_measured, personal_output
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -27,6 +27,8 @@ from dms_executor.inplace_query import (
     InplaceQueryError,
     build_space_catalog,
     execute_space_sql,
+    replace_drillthrough_rows,
+    validate_space_sql,
 )
 from dms_executor.plain_askback import join_help, suggest_question
 from dms_executor.plain_path import (
@@ -654,11 +656,24 @@ def _handle_run_sql(
     statement = raw_sql.strip()
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
+
+    def count(probe: str) -> list[list[Any]]:
+        return [list(dict(row).values()) for row in execute_space_sql(probe, state.catalog).rows]
+
     key = " ".join(statement.split()).casefold()
     if key in state.seen_sql:
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
+    by_data = personal_output.enabled()
+    if by_data:
+        try:
+            read_as = validate_space_sql(statement, state.catalog).sql(dialect=SERVING_DIALECT)
+        except InplaceQueryError:
+            read_as = ""  # execute_space_sql refuses it below, for the same reason
+        probe = read_as and personal_output.refuse_probe(state, read_as, count, peek=peek)
+        if probe:
+            return probe[0], True, probe[1]
 
     fanout = join_fanout_reason(
         statement,
@@ -724,6 +739,8 @@ def _handle_run_sql(
     except Exception as exc:  # noqa: BLE001
         state.sql_failures += 1
         state.failed = f"{type(exc).__name__}: {str(exc)[:300]}"
+        if by_data:
+            state.failed = personal_output.error_text(state, read_as, state.failed, count)
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1
 
     state.executes += 1
@@ -748,10 +765,13 @@ def _handle_run_sql(
             if col_name.casefold() in _DIRECTORY_UNMASK_COLS:
                 state.unmask_columns.add(col_name.casefold())
 
-    def count(probe: str) -> list[list[Any]]:
-        return [list(dict(row).values()) for row in execute_space_sql(probe, state.catalog).rows]
-
     rows, masked, lineage = mask_result(state, res.sql_used, rows, count)
+    if by_data:
+        # The drill-through page serves the rows the answer serves.
+        replace_drillthrough_rows(res.drillthrough_token, rows)
+        nothing = "" if peek else personal_output.nothing_left(state)
+        if nothing:
+            return nothing, True, True
     state.owners = {key: _owners(key, lineage) for key in res.columns}
     state.sql = res.sql_used
     state.rows = rows
@@ -923,6 +943,10 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         }
         return _stamp_meta(env, state)
 
+    private = personal_output.refusal(state, session_id=session_id)
+    if private is not None:
+        return _stamp_meta(private, state)
+
     if state.ask_back or (state.ungranted and not state.rows):
         tbl = state.ungranted[0] if state.ungranted else "that table"
         text = ungranted_text(tbl)
@@ -979,7 +1003,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             )
             return _stamp_meta(_restore(env, text=text, rows=[], served=False), state)
 
-        served_text = _served_text(state).strip()
+        served_text = personal_output.say_withheld(state, _served_text(state).strip())
         served_rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")
@@ -1020,6 +1044,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
                 env.pop("chart_hint", None)
                 env.pop("chart_spec", None)
                 return env
+        personal_output.mark(env, state)
         _attach_lineage(env, res)
         if hint and hint.casefold() != "none":
             env["chart_hint"] = hint

@@ -63,7 +63,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from dms_executor import answer_check, onto_struct
+from dms_executor import answer_check, onto_struct, personal_output
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
@@ -1242,6 +1242,10 @@ class _Loop:
         self.model_error = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
+        if personal_output.enabled():
+            # DMS_PII_BY_DATA: the prompt's sample tokens are never turned back into values.
+            # ``withhold`` gives back the ones in an output this asker may see.
+            getattr(mapped.get("masker"), "_raw_by_token", {}).clear()
 
 
 def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
@@ -1652,6 +1656,11 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
+    by_data = personal_output.enabled()
+    if by_data:
+        probe = personal_output.refuse_probe(state, statement, peek=peek)
+        if probe:
+            return probe[0], True, probe[1]
     statement, why, cited = _clear(state, statement)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
@@ -1731,7 +1740,11 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     try:
         # A peek's rows are never served, so nothing could ever fetch a stored copy.
         result, err = _execute(
-            state.mapped["path"], state.mapped["dialect"], statement, store=not peek
+            state.mapped["path"],
+            state.mapped["dialect"],
+            statement,
+            # DMS_PII_BY_DATA stores the rows after the personal outputs are withheld.
+            store=not peek and not by_data,
         )
     except Exception as exc:  # noqa: BLE001
         err = f"{type(exc).__name__}: {str(exc)[:400]}"
@@ -1739,7 +1752,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     state.executes += 1
     if err or result is None:
         state.sql_failures += 1
-        state.failed = err or "execute_failed"
+        state.failed = personal_output.error_text(state, statement, err or "execute_failed")
         stop = state.sql_failures > 1
         return json.dumps({"error": state.failed}), True, stop
     rows = result["rows"]
@@ -1771,7 +1784,15 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             True,
             stop,
         )
-    if UNMASK_ALL in state.unmask_columns and result.get("result") and rows != result["rows"]:
+    if by_data and not peek:
+        nothing = personal_output.nothing_left(state)
+        if nothing:
+            return nothing, True, True
+        from dms_executor.result_store import store_rows
+
+        kept = store_rows(list(result["columns"]), rows, sql=statement)
+        result = {**result, "result": kept.public()}
+    elif UNMASK_ALL in state.unmask_columns and result.get("result") and rows != result["rows"]:
         # The result handle must not give back what the answer withheld.
         from dms_executor.result_store import store_rows
 
@@ -4552,6 +4573,7 @@ def _retry_e4_from_rows(
     if not recover(state):
         return env
     text = f"{lead}\n{_served_text(state).strip()}".strip()
+    text = personal_output.say_withheld(state, text)
     rows = _served_rows(state)
     rebuilt = build_answer_envelope(
         answer_id=mint_id("ans"),
@@ -4615,6 +4637,9 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import build_answer_envelope
 
+    private = personal_output.refusal(state, session_id=session_id)
+    if private is not None:
+        return _stamp(private, state)
     if state.spelled and not state.rows:
         return _spellings_envelope(state, space_id=space_id, session_id=session_id)
     if state.about and not state.rows:
@@ -4796,6 +4821,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         lead = f"{lead} {as_of}".strip()
         beside = " ".join(item.line() for item in [*state.lookalikes, *state.shared_names])
         text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
+        text = personal_output.say_withheld(state, text)
         rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         from dms_executor.chart_spec import grouped_chart
@@ -4847,6 +4873,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 env.pop("chart_spec", None)
                 env.pop("join_basis", None)
                 return env
+        personal_output.mark(env, state)
         if state.join_basis:
             env["join_basis"] = list(state.join_basis)
         if hint and hint.casefold() != "none":
@@ -5136,6 +5163,8 @@ def mask_result(
             }
             for row, cover in zip(rows, masked, strict=True)
         ]
+    if personal_output.enabled():
+        rows, masked = personal_output.withhold(state, sql, rows, masked, lineage.sources, run)
     return rows, masked, lineage
 
 
