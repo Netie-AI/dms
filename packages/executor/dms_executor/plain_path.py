@@ -4063,6 +4063,10 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "the schema and the rows (a preview of the first 400 and last "
                 "100 when there are more than 500), or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
+                "When the money summed is in more than one currency and a granted table "
+                "holds exchange rates, keep one row per currency and add its converted "
+                "local total as a column, plus the overall converted total; say which "
+                "rate table and month rule were used. "
                 "Every row is returned in full; only runaway statements time out. "
                 "The harness does not inject LIMIT."
             ),
@@ -4091,7 +4095,10 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "materially different results and nothing in the ontology settles which "
                 "is meant, or when the granted data does not hold what is asked, so any "
                 "query would answer a different question. It ends the turn: no query runs "
-                "after it. Do not use it to ask for table or column names, or for a detail "
+                "after it. A request to change, add or delete records is refused this way "
+                "(why not_in_data): DMS only reads, so say that nothing was changed and "
+                "run no query in its place. Do not use it to ask for table or column names, "
+                "or for a detail "
                 "you can state as a plain assumption without changing the figures."
             ),
             {

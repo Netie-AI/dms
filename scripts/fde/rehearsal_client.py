@@ -9,6 +9,7 @@ from DMS.
 
 from __future__ import annotations
 
+import os
 import random
 from collections import defaultdict
 from datetime import date
@@ -177,7 +178,7 @@ _PEOPLE = [
 
 def build() -> dict[str, list[tuple[Any, ...]]]:
     base = scenarios.build("finance_ar")
-    r = random.Random(9090)
+    r = random.Random(9090 + int(os.environ.get("REHEARSAL_SEED", "0")))
     names: set[str] = set()
     rows: dict[str, list[tuple[Any, ...]]] = {}
     debtors = []
@@ -324,15 +325,25 @@ class Truth:
                 out[x[4]] += self.amt[no]
         return dict(out)
 
-    def received(self, lo: date, hi: date) -> float:
-        return sum(x[3] for x in self.d["receipt"] if lo <= x[2] <= hi)
-
-    def received_by_method(self, lo: date, hi: date) -> dict[str, float]:
+    # A receipt is in the currency of the invoice it paid, so there is no one sum
+    # across currencies. Receipts applied to no invoice have no stated currency.
+    def received(self, lo: date, hi: date) -> dict[str, float]:
         out: dict[str, float] = defaultdict(float)
-        for x in self.d["receipt"]:
-            if lo <= x[2] <= hi:
-                out[x[4]] += x[3]
+        for rid, no, applied in self.d["receipt_alloc"]:
+            if lo <= self._paid_on(rid) <= hi:
+                out[self.inv[no][4]] += applied
         return dict(out)
+
+    def received_by_method(self, lo: date, hi: date) -> dict[tuple[str, str], float]:
+        how = {x[0]: x[4] for x in self.d["receipt"]}
+        out: dict[tuple[str, str], float] = defaultdict(float)
+        for rid, no, applied in self.d["receipt_alloc"]:
+            if lo <= self._paid_on(rid) <= hi:
+                out[(how[rid], self.inv[no][4])] += applied
+        return dict(out)
+
+    def _paid_on(self, rid: Any) -> date:
+        return next(x[2] for x in self.d["receipt"] if x[0] == rid)
 
     def top_debtors_myr_invoices(self, n: int) -> list[tuple[str, float]]:
         """Outstanding on MYR invoices per company (the twin accounts added up)."""

@@ -82,7 +82,7 @@ def questions() -> list[Q]:
             "Januari hingga Jun 2026?",
             "Total receipts dated January to June 2026.",
             "value",
-            (t.received(*h26),),
+            tuple(t.received(*h26).values()),
         ),
         Q(
             "o4",
@@ -164,7 +164,7 @@ def questions() -> list[Q]:
             "Sum of receipt amounts per method, 2025.",
             "value",
             tuple(methods.values()),
-            tuple(methods),
+            tuple(sorted({method for method, _currency in methods})),
         ),
         Q(
             "f7",

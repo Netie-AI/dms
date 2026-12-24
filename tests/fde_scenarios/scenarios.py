@@ -24,6 +24,7 @@ The schema is portable: column kinds are ``int``, ``text``, ``date``, ``ts``,
 
 from __future__ import annotations
 
+import os
 import random
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -552,7 +553,8 @@ def build_manufacturing() -> Dataset:
 
 # --------------------------------------------------------------------------- finance / AR
 def build_finance_ar() -> Dataset:
-    r = random.Random(3303)
+    # A rehearsal may ask for a fresh company: other names and figures, same shape.
+    r = random.Random(3303 + int(os.environ.get("REHEARSAL_SEED", "0")))
     customers = Table(
         "customers",
         [

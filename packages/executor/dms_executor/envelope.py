@@ -757,11 +757,26 @@ def _requests_single_total(question: str | None) -> bool:
 _PERIOD_NAME = re.compile(r"(?i)(?:^|_)(?:day|date|week|month|mth|quarter|qtr|year|yr|period)$")
 
 
+_UNIT_NAME = re.compile(r"(?i)(?:^|_)(?:currency|ccy|uom)$")
+
+
+def _is_unit_split(sql: str) -> bool:
+    """True when the outer GROUP BY keys are all currencies or units of measure.
+
+    One total per unit is still the total: different units are never added.
+    """
+    return _grouped_only_by(sql, _UNIT_NAME, calendar=False)
+
+
 def _is_time_series(sql: str) -> bool:
     """True when every GROUP BY key of the outer SELECT is a calendar period.
 
     Read from the statement only. Anything that cannot be read is not a series.
     """
+    return _grouped_only_by(sql, _PERIOD_NAME, calendar=True)
+
+
+def _grouped_only_by(sql: str, names: re.Pattern[str], *, calendar: bool) -> bool:
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -781,10 +796,12 @@ def _is_time_series(sql: str) -> bool:
                 key = by_name.get(key.name.casefold(), key)
             if isinstance(key, exp.Alias):
                 key = key.this
+            if isinstance(key, exp.Coalesce) and not calendar:
+                key = key.this  # "currency, or 'not recorded'"
             if isinstance(key, exp.Column):
-                if not _PERIOD_NAME.search(key.name):
+                if not names.search(key.name):
                     return False
-            elif not isinstance(
+            elif not calendar or not isinstance(
                 key,
                 (
                     exp.TimeToStr,
@@ -2433,7 +2450,9 @@ def build_answer_envelope(
     # ranking. Same class as Cortex ANS-02: adjacent answer, green badge.
     # TRIAL-01: a period-by-period answer the model wrote for this question is
     # what its SQL says it is, so the question's words do not refuse it.
-    series = badge_out == "AI_SQL_RAN" and _is_time_series(str(sql_used or ""))
+    series = badge_out == "AI_SQL_RAN" and (
+        _is_time_series(str(sql_used or "")) or _is_unit_split(str(sql_used or ""))
+    )
     if (
         not abstained
         and not series

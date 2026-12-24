@@ -320,7 +320,7 @@ def ask(q: people.Q, session: str, turns_allowed: int = 2) -> dict[str, Any]:
         "suggested": str((first.get("reconfirm") or {}).get("suggested_question") or "")[:200],
         "abstained": env.get("abstained"),
         "final_reason": "; ".join(str(a) for a in env.get("assumptions") or [])[:300],
-        "answer": str(env.get("answer") or env.get("text") or "")[:600],
+        "answer": str(env.get("answer") or env.get("text") or "")[:1500],
         "rows": (env.get("rows") or [])[:8],
         "row_count": len(env.get("rows") or []),
         "sql": str(env.get("sql_used") or env.get("sql") or "")[:900],
@@ -347,6 +347,30 @@ def step_demo(*only: str) -> None:
         results[q.qid] = r
         save(demo=list(results.values()))
         _show_result(r)
+
+
+#: The everyday questions a trading firm's demo stands on (docs/sales/DEMO_TRADING.md).
+PACK = ("o1", "o2", "o3", "o6", "f1", "f3", "f5", "f6", "s5", "i6")
+
+
+def step_pack(samples: str = "3") -> None:
+    """Ask the everyday pack several times over. Every sample is kept."""
+    done = state().get("pack", [])
+    by_id = {q.qid: q for q in people.questions()}
+    for n in range(1, int(samples) + 1):
+        for qid in PACK:
+            if any(r["id"] == qid and r["sample"] == n for r in done):
+                continue
+            q = by_id[qid]
+            r = {**ask(q, f"teguh-{q.who}-pack{n}"), "sample": n}
+            done.append(r)
+            save(pack=done)
+            _show_result(r)
+    good = {"right", "right_after_asking", "refused_rightly"}
+    for qid in PACK:
+        mine = [r for r in done if r["id"] == qid]
+        print(qid, sum(r["outcome"] in good for r in mine), "of", len(mine))
+    print("median seconds", sorted(r["seconds"] for r in done)[len(done) // 2])
 
 
 def step_ask_one(label: str) -> None:
@@ -755,7 +779,8 @@ def step_report() -> None:
         if not mine:
             continue
         log = "\n".join(
-            f"- {r['question']} -> {r['answer'][:160]!r} (checked: {r['outcome']})" for r in mine
+            # The buyer sees the whole answer, as they would on screen.
+            f"- {r['question']} -> {r['answer']!r} (checked: {r['outcome']})" for r in mine
         )
         said = model(
             f"You saw this demonstration:\n{log}\n\nA 'wrong' check means the figure was not "
