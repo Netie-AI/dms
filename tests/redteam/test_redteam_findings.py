@@ -275,6 +275,7 @@ FIXED_BY: dict[str, str] = {
     "D-063": "F-TBD-118 PACK-DOOR-RECHECK-01",
     "D-064": "F-TBD-118 PACK-DOOR-RECHECK-01",
     "D-065": "F-TBD-118 PACK-DOOR-RECHECK-01 then F-TBD-117 VALUE-VARIANT-GROUP-01",
+    "D-012": "PARSE-COVERAGE-01 dms#947 on by default (RM, USD and SGD are not added)",
     "D-014": "PARSE-COVERAGE-01 dms#947 on by default (0 turns it off)",
     "D-015": "PARSE-COVERAGE-01 dms#947 on by default (0 turns it off)",
 }
@@ -294,9 +295,10 @@ FLAG_SPELLING_HOLDS: tuple[str, ...] = ("D-035", "D-038")
 # PARSE-COVERAGE-01 (dms#947): an aggregate over a TRY_CAST that parsed no selected row
 # refuses no_parseable_value. On by default since dms#947 was reopened, so both are held in
 # the default run and their strict xfail comes off. ``test_parse_coverage_01`` keeps the
-# proof that ``DMS_PARSE_COVERAGE=0`` serves what it always did.
+# proof that ``DMS_PARSE_COVERAGE=0`` serves what it always did. D-012 adds RM, USD and SGD
+# cells into one total: refused as mixed currencies, so it XPASSed strict too.
 PARSE_COVERAGE_FLAG = "DMS_PARSE_COVERAGE"
-PARSE_COVERAGE_HOLDS: tuple[str, ...] = ("D-014", "D-015")
+PARSE_COVERAGE_HOLDS: tuple[str, ...] = ("D-012", "D-014", "D-015")
 
 # Regression guards: cases main already handles safely, held so no later change can turn
 # them into a confident wrong figure. D-032 joins on a padded key ('WH-A '); the generative
