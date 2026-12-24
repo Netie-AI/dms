@@ -13,7 +13,7 @@ import os
 import threading
 from typing import Any
 
-from dms_core import ov_line
+import dms_core.ov_line as ov_line
 
 MAX_ENV = "DMS_ASK_MAX_IN_FLIGHT"
 MAX_ASKS = 60

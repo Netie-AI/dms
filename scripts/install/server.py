@@ -282,7 +282,12 @@ DEFAULT_PEOPLE = 12
 BUSY_WAIT_S = 90
 #: A real model can take longer than the app's 3 s first try, and three calls under a
 #: team's load longer than its 24.55 s whole ask.
-WAITS = {"DMS_PLAIN_FIRST_CALL_S": "30", "DMS_SERVING_DEADLINE_S": "120"}
+WAITS = {
+    "DMS_PLAIN_FIRST_CALL_S": "30",
+    "DMS_SERVING_DEADLINE_S": "120",
+    # As many as the API takes in hand, so none is told the data queue is full.
+    "DMS_LAKE_SERVING_LEASE_QUEUE_MAX": "60",
+}
 
 
 def set_limits(env: Path, people: int | None) -> None:
