@@ -922,6 +922,20 @@ def _lineage_leaves(node: Any) -> frozenset[str] | None:
     return frozenset(found)
 
 
+def compared_numbers(sql: str) -> frozenset[float]:
+    """Numbers the statement uses as a limit (``> 10000``, ``BETWEEN 5 AND 9``)."""
+    try:
+        tree = _one(sql, _DIALECT)
+    except Exception:  # noqa: BLE001 - an unread statement vouches for no number
+        return frozenset()
+    found: set[float] = set()
+    for node in tree.find_all(exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between):
+        for side in node.iter_expressions():
+            if isinstance(side, exp.Literal) and not side.is_string:
+                found.add(float(side.this))
+    return frozenset(found)
+
+
 def served_column_sources(
     sql: str,
     schema: dict[str, Any] | None = None,

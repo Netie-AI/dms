@@ -1645,6 +1645,54 @@ def _grounded_prose_figures(
     return out
 
 
+#: ``values[]`` label of a number the asker typed and the statement filtered on.
+ASKED_LIMIT = "asked_limit"
+
+
+def _asked_limits(
+    text: str,
+    question: str | None,
+    sql_used: str | None,
+    values: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The asker's own limit, repeated beside a result figure.
+
+    "10 orders were worth more than 10,000" states one figure, and 10,000 is the
+    question's. It counts only when the question holds it, the executed statement
+    compares with it, and the text also states a number the query returned, so a
+    limit can never stand in for the answer.
+    """
+    orphans = orphan_money_figures(text, values, rows)
+    if not orphans or not question or not _executed_query(sql_used):
+        return []
+    from dms_executor.sql_currency import compared_numbers
+
+    asked = _all_numbers(question)
+    limits = [n for n in compared_numbers(str(sql_used)) if n in asked]
+    if not limits or not all(n in limits for n in orphans):
+        return []
+    cells = [c for row in rows for c in (_cell_float(v) for v in row.values()) if c is not None]
+    stated = [n for n in _all_numbers(text) if n not in limits]
+    if not any(_close(n, c) for n in stated for c in cells):
+        return []
+    start = len(values)
+    return [
+        {"id": f"v{start + i}", "value": n, "label": ASKED_LIMIT}
+        for i, n in enumerate(sorted(set(orphans)))
+    ]
+
+
+def _all_numbers(text: str) -> list[float]:
+    out: list[float] = []
+    for m in _NUMBER_IN_TEXT.finditer(text or ""):
+        try:
+            out.append(float(m.group(1).replace(",", "")))
+        except ValueError:
+            continue
+    return out
+
+
 def _cited_figures(
     text: str,
     sources: list[dict[str, Any]],
@@ -1826,7 +1874,7 @@ def invented_totals(
     for v in values or []:
         if not isinstance(v, dict):
             continue
-        if str(v.get("label") or "") == "row_count":
+        if str(v.get("label") or "") in {"row_count", ASKED_LIMIT}:
             continue
         raw = v.get("value")
         if not isinstance(raw, (int, float)) or isinstance(raw, bool):
@@ -2603,6 +2651,9 @@ def build_answer_envelope(
     if not abstained:
         values_out = values_out + _grounded_prose_figures(
             text or "", values_out, rows_out
+        )
+        values_out = values_out + _asked_limits(
+            text or "", question, sql_used, values_out, rows_out
         )
         orphans = orphan_money_figures(text or "", values_out, rows_out)
         if orphans:
