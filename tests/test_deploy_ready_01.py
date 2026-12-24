@@ -63,3 +63,27 @@ def test_vault_locked_is_false_without_openvault(monkeypatch):
     monkeypatch.delenv("OPENVAULT_URL", raising=False)
     assert vault_locked() is False
     assert vault_locked("http://127.0.0.1:1") is False
+
+
+def test_old_result_files_are_removed_and_nothing_else(tmp_path, monkeypatch):
+    import os
+
+    from dms_executor import result_store
+
+    monkeypatch.setenv("DMS_RESULT_STORE", str(tmp_path))
+    monkeypatch.delenv("DMS_RESULT_RETENTION_DAYS", raising=False)
+    old = result_store.store_rows(["a"], [[1]])
+    other = tmp_path / "notes.json"
+    other.write_text("keep", encoding="utf-8")
+    long_ago = 1_000_000.0
+    for path in tmp_path.iterdir():
+        os.utime(path, (long_ago, long_ago))
+    fresh = result_store.store_rows(["a"], [[2]])
+
+    monkeypatch.setenv("DMS_RESULT_RETENTION_DAYS", "0")
+    assert result_store.purge_expired(tmp_path) == 0
+    monkeypatch.setenv("DMS_RESULT_RETENTION_DAYS", "30")
+    assert result_store.purge_expired(tmp_path) == 2
+    assert not old.parquet_path.exists()
+    assert fresh.parquet_path.exists()
+    assert other.read_text(encoding="utf-8") == "keep"
