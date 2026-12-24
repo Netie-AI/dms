@@ -87,3 +87,18 @@ def test_old_result_files_are_removed_and_nothing_else(tmp_path, monkeypatch):
     assert not old.parquet_path.exists()
     assert fresh.parquet_path.exists()
     assert other.read_text(encoding="utf-8") == "keep"
+
+
+def test_backup_pruning_removes_only_its_own_oldest_files(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts" / "install"))
+    sys.modules.pop("server_backup", None)
+    import server_backup
+
+    names = [f"netie-backup-2026010{i}-000000.tar.gz" for i in range(1, 5)]
+    for name in [*names, "my-own.tar.gz"]:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    server_backup.prune(tmp_path, 2)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["my-own.tar.gz", *names[2:]]

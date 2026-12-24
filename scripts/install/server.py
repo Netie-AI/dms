@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netie  # noqa: E402 - sibling file, stdlib only
+import server_backup  # noqa: E402
 
 SOURCE = Path(__file__).resolve().parents[2]
 PREFIX = Path("/opt/netie")
@@ -351,6 +352,8 @@ def install(args: argparse.Namespace) -> int:
     tenant(server)
     netie.say("4/4 check")
     prove(host)
+    server_backup.schedule(Path(args.backup_dir), args.keep)
+    netie.say(f"  daily backup 02:30 into {args.backup_dir}, newest {args.keep} kept")
     netie.say("")
     netie.say(
         f"Open https://{host}. Sign-in: {netie.ADMIN_EMAIL}, password in {ETC}/admin_password"
@@ -367,15 +370,36 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--company", default="My Company")
     add.add_argument("--cert", help="certificate chain, PEM")
     add.add_argument("--key", help="private key, PEM")
+    add.add_argument("--backup-dir", default="/var/backups/netie")
+    add.add_argument("--keep", type=int, default=server_backup.KEEP, help="backups kept")
     sub.add_parser("unseal", help="type the vault passphrase")
+    make = sub.add_parser("backup", help="write one backup file, then drop old ones")
+    make.add_argument("--dir", default="/var/backups/netie")
+    make.add_argument("--keep", type=int, default=server_backup.KEEP)
+    make.add_argument("--check", action="store_true", help="restore it into a scratch database")
+    sub.add_parser("restore-check", help="prove a backup file restores").add_argument("file")
+    back = sub.add_parser("restore", help="put a backup over this install")
+    back.add_argument("file")
+    back.add_argument("--yes", action="store_true", help="really replace the data")
     args = parser.parse_args(argv)
     netie.os.umask(0o027)
     try:
+        if args.command == "install":
+            return install(args)
+        preflight()
         if args.command == "unseal":
-            preflight()
             Server().unseal()
-            return 0
-        return install(args)
+        elif args.command == "backup":
+            made = server_backup.backup(Path(args.dir), args.keep)
+            if args.check:
+                server_backup.check(made)
+        elif args.command == "restore-check":
+            server_backup.check(Path(args.file).resolve())
+        elif not args.yes:
+            raise netie.Stop("This replaces the data on this server. Add --yes to do it.")
+        else:
+            server_backup.restore(Path(args.file).resolve())
+        return 0
     except netie.Stop as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
