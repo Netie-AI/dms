@@ -19,6 +19,12 @@ build() {
   docker build -q -t $IMAGE "$DATA/image" >/dev/null
 }
 
+operator_token() {
+  # The deployment's service bearer, the same secret DMS sends OpenVault.
+  grep -q '^DMS_OV_SERVICE_TOKEN=' "$DATA/secrets.env" ||
+    sed -n 's/^OPENVAULT_API_KEY=/DMS_OV_SERVICE_TOKEN=/p' "$DATA/secrets.env" >> "$DATA/secrets.env"
+}
+
 secrets() {
   [ -f "$DATA/secrets.env" ] && return 0
   ( umask 077
@@ -67,7 +73,7 @@ up() {
     for d in pg erp lake work results sock; do [ ! -e "$DATA/$d" ] || mv "$DATA/$d" "$old/"; done
   fi
   mkdir -p "$DATA/work" "$DATA/lake" "$DATA/sock" "$DATA/results" "$DATA/pg" "$DATA/erp"
-  secrets; envfile; build
+  secrets; operator_token; envfile; build
   docker run -d --name team-dms-net $LIMITS --network none registry.k8s.io/pause:3.10 >/dev/null
   docker run -d --name team-dms-bridge $LIMITS --network container:netie-core -v "$SRC:/src:ro" -v "$DATA/sock:/sock" \
     python:3.12-slim python /src/scripts/fde/team/bridge.py /sock/shim.sock 8094 >/dev/null
@@ -158,6 +164,7 @@ case "${1:-}" in
   up) up ;;
   down) down ;;
   run) shift; run "$@" ;;
+  token) operator_token ;;
   api) docker rm -f team-dms-api >/dev/null; start_api; wait_for 8190 ;;
   monitor) monitor ;;
   *) echo "usage: team.sh up|run <script> <args>|api|monitor|down"; exit 2 ;;
