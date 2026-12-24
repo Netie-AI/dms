@@ -1487,7 +1487,7 @@ def recover(state: Any) -> bool:
         or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *cover]))
         or not numbers_backed(text, rows, question=asked, masked_rows=cover)
     ):
-        text = narrative_from_rows(rows, cover, question=asked)
+        text = _declared_sentence(state, rows, cover) or narrative_from_rows(rows, cover)
     if (
         not text
         or "DMSMASK_" in text
@@ -1558,11 +1558,10 @@ def _format_row_brief(
 def narrative_from_rows(
     rows: Sequence[Mapping[str, Any]],
     masked: Sequence[Mapping[str, Any]] | None = None,
-    question: str = "",
 ) -> str:
     """Deterministic row-backed sentence for every non-empty result shape.
 
-    - 1x1 numeric cell: restates a 'how many' question or states the figure.
+    - 1x1 numeric cell: the figure, named by its own column.
     - 1xN row: states every labelled value from that row.
     - 2 rows or more: the count and the first row; past 5 rows also full-result
       totals/ranges from ``build_summary_stats``. The table shows the rows.
@@ -1592,7 +1591,7 @@ def narrative_from_rows(
         if not (isinstance(shown_val, str) and shown_val.startswith("DMSMASK_")):
             number = None if isinstance(raw_val, bool) else _number(raw_val)
             if number is not None:
-                return _count_sentence(_display(number), question)
+                return _named_figure(key, number)
         return f"{key}: {_fmt_cell(raw_val, shown_val)}."
 
     # Shape 2: 1 row x N columns
@@ -1643,17 +1642,38 @@ def _label(column: str) -> str:
     return column.replace("_", " ")
 
 
-def _count_sentence(figure: str, question: str) -> str:
-    """Row value plus the person's words. Question literals stay in the sentence."""
-    stem = " ".join((question or "").split())
-    if stem.endswith("?"):
-        stem = stem[:-1]
-    low = stem.casefold()
-    if low.startswith("how many "):
-        rest = stem[9:].strip()
-        if rest:
-            return f"{figure} {rest}."
-    return f"The result is {figure}."
+def _named_figure(column: str, value: Decimal) -> str:
+    """``Discontinued count: 8.`` The column is the query's own name for the figure.
+
+    The question is not repeated around the figure: nothing here knows that the figure
+    answers it (dms#1088). Digits split off a name (``sales_1997``) would read as a
+    figure of their own, so that name stays whole.
+    """
+    label = " ".join(_label(column).split())
+    if not numbers_backed(f"{label}: ", [{column: value}]):
+        label = column
+    return f"{label[:1].upper()}{label[1:]}: {lone_figure(value)}."
+
+
+def lone_figure(value: Decimal) -> str:
+    """One cell's figure. A whole number the database typed as fractional reads 40, not 40.0."""
+    whole = value.to_integral_value()
+    return _literal(whole) if value == whole else _display(value)
+
+
+def _declared_sentence(
+    state: Any, rows: Sequence[Mapping[str, Any]], cover: Sequence[Mapping[str, Any]]
+) -> str:
+    """The model's own words for a lone figure (``answer_declared``), else empty."""
+    if len(rows) != 1 or len(rows[0]) != 1:
+        return ""
+    from dms_executor.answer_declared import scalar_sentence
+
+    key, raw = next(iter(rows[0].items()))
+    value = _number(raw)
+    if value is None or str(cover[0].get(key, raw)).startswith("DMSMASK_"):
+        return ""
+    return scalar_sentence(state, value)
 
 
 def check_tool() -> list[dict[str, Any]]:
@@ -1835,11 +1855,18 @@ def _literal(value: Decimal) -> str:
 
 
 def _display(value: Decimal) -> str:
-    """How a figure reads in the sentence. Counts stay as written; money is grouped."""
+    """How a figure reads in the sentence. A whole number stays plain.
+
+    Any other figure is grouped and always shows two decimals, so two amounts in one
+    sentence never differ in decimals (617,085.20 beside 74,050.85).
+    """
     if value == value.to_integral_value():
         return _literal(value)
-    shown = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    return f"{shown:,.2f}".rstrip("0").rstrip(".")
+    return _two_decimals(value)
+
+
+def _two_decimals(value: Decimal) -> str:
+    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
 
 
 _PLACEHOLDER_STEMS = frozenset(
@@ -1892,6 +1919,23 @@ def _grouping_part(value: Decimal, shown: Sequence[tuple[Decimal, str]]) -> bool
     return False
 
 
+def _whole_amounts(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
+    """Whole values of cells the database typed as fractional, and of no whole-typed cell.
+
+    Beside an amount with decimals such a value is an amount too (500.00). A count is
+    an integer cell and stays a count.
+    """
+    whole: set[Decimal] = set()
+    counts: set[Decimal] = set()
+    for row in rows:
+        for cell in row.values():
+            value = _number(cell) if isinstance(cell, (int, float, Decimal)) else None
+            if value is None or value != value.to_integral_value():
+                continue
+            (counts if isinstance(cell, int) else whole).add(value)
+    return whole - counts
+
+
 def format_figures(
     text: str,
     rows: Sequence[Mapping[str, Any]],
@@ -1908,6 +1952,9 @@ def format_figures(
         row_figures(rows) + derived_row_figures(rows) + question_literals(question)
     )
     asked = question_literals(question)
+    amounts = _whole_amounts(rows) if any(
+        value != value.to_integral_value() for value, _raw in _text_literals(spaced)
+    ) else set()
 
     def repl(match: re.Match[str]) -> str:
         raw = match.group(0)
@@ -1919,7 +1966,7 @@ def format_figures(
             return raw
         if figure_supported(parsed, asked) and "." not in raw:
             return raw
-        return _display(parsed)
+        return _two_decimals(parsed) if parsed in amounts else _display(parsed)
 
     return NUMBER_LITERAL.sub(repl, spaced)
 

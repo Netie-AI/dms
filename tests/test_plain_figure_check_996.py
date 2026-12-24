@@ -61,7 +61,7 @@ def _assert_check_unavailable_shown(body: dict[str, Any]) -> None:
     assert "dozen" not in text
     assert "discontinued products" not in text
     # The one figure served is the executed cell.
-    assert "The result is 8." in text
+    assert "Discontinued count: 8." in text
 
 
 def test_check_call_error_says_the_figures_were_not_checked_and_logs_the_cause(
@@ -264,16 +264,12 @@ def test_figure_supported_rounding_percent_and_hallucination() -> None:
         "There were 999 orders in 1997.", [{"n": 408}], question="orders in 1997"
     )
     assert row_figures([{"discontinued_count": 8}]) == [Decimal("8")]
-    assert narrative_from_rows([{"discontinued_count": 8}]) == "The result is 8."
+    assert narrative_from_rows([{"discontinued_count": 8}]) == "Discontinued count: 8."
     assert narrative_from_rows([{"a": 1}, {"a": 2}]) == (
         "I found 2 results; the table lists all of them. The first is a: 1."
     )
-    assert (
-        narrative_from_rows(
-            [{"n": 408}], question="How many orders were placed in 1997?"
-        )
-        == "408 orders were placed in 1997."
-    )
+    # The column names the figure; the question is never repeated around it (#1088).
+    assert narrative_from_rows([{"orders_1997": 408}]) == "Orders_1997: 408."
 
 
 def test_refusal_text_distinguishes_check_unavailable() -> None:
@@ -353,7 +349,7 @@ def test_orders_in_1997_keeps_the_year_and_drops_unbacked_figures(tmp_path: Path
     )
     assert refused["abstained"] is False, refused["text"]
     assert "999" not in str(refused["text"])
-    assert "408 orders were placed in 1997." in str(refused["text"])
+    assert "N: 408." in str(refused["text"])
     assert_envelope_valid(refused["envelope"])
 
 

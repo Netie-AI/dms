@@ -264,7 +264,13 @@ def test_cli_shim_default_skips_compose_and_serves_the_rows(
 ) -> None:
     """The shim default: one tool-loop call on the OpenAI wire, the figure from the rows."""
     _shim(monkeypatch, compose=False)
-    hop = _OpenAiHop(SHIM_CHAT, _recorded())
+    replies = _recorded()
+    # The recording predates the declaration run_sql now requires (#1088). Without it
+    # nothing says what the figure is, and the model is asked to word it.
+    declared = {"measures": "shipments", "answers_question": True, "sentence": ""}
+    loop = replies["tool_loop"]
+    replies["tool_loop"] = _with_args(loop, {**_args(loop), **declared})
+    hop = _OpenAiHop(SHIM_CHAT, replies)
 
     asked = _plain_ask(monkeypatch, tmp_path, hop)
 

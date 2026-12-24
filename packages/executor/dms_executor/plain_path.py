@@ -63,7 +63,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from dms_executor import answer_check, onto_struct
+from dms_executor import answer_check, answer_declared, onto_struct
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
@@ -1240,6 +1240,12 @@ class _Loop:
         self.reading_sql_told = False
         self.last_gate = ""
         self.model_error = ""
+        # What the model declared about its result (answer_declared).
+        self.measures = ""
+        self.sentence = ""
+        #: what the last query marked as not answering would have measured
+        self.not_held: str | None = None
+        self.declared_no_sql: set[str] = set()
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
 
@@ -1297,7 +1303,7 @@ def _say_why(env: dict[str, Any], state: _Loop) -> None:
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
-    tools = [*_tool_defs(), _about_tool(), _spellings_tool()]
+    tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1345,6 +1351,7 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
             break
     else:
         state.failed = state.failed or "tool_cap"
+    answer_declared.close(state)
     return cost
 
 
@@ -1364,6 +1371,9 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
     if name == "run_sql":
+        declined = answer_declared.on_run_sql(state, args)
+        if declined:
+            return declined
         return _run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _peek_sql(state, str(args.get("sql") or ""))
@@ -1441,6 +1451,7 @@ def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
         "message": clean(args.get("message")) or _UNSTATED[why],
         "readings": shown[:3],
         "statements": statements[:3],
+        "closest": clean(args.get("closest_question")) if why == "not_in_data" else "",
     }
 
 
@@ -1876,12 +1887,7 @@ def _compose_rows_preview(masked: Sequence[Mapping[str, Any]]) -> list[dict[str,
 def _try_deterministic_compose(state: _Loop) -> bool:
     from decimal import Decimal
 
-    from dms_executor.plain_figures import (
-        _TABLE_SENTENCE,
-        _number,
-        narrative_from_rows,
-        recover,
-    )
+    from dms_executor.plain_figures import _number, recover
 
     rows = state.rows or []
     if len(rows) != 1 or len(rows[0]) != 1:
@@ -1897,8 +1903,8 @@ def _try_deterministic_compose(state: _Loop) -> bool:
         return False
     if Decimal("0") < abs(number) < Decimal("1"):
         return False
-    summary = narrative_from_rows(rows, masked, question=state.question)
-    if not summary or summary == _TABLE_SENTENCE:
+    if not answer_declared.scalar_sentence(state, number):
+        # Nothing says in words what this figure is, so the model words it next.
         return False
     return recover(state)
 
@@ -1954,6 +1960,8 @@ def _compose(state: _Loop, chat: Chat) -> float:
     )
     reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     _note_model(state, reply)
+    if answer_declared.on_answer(state, reply):
+        return _cost(reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
         # A check that cannot run fails closed: settle dropped the answer.
@@ -1980,6 +1988,8 @@ def _compose(state: _Loop, chat: Chat) -> float:
         state.failed = first_fail
         return _cost(reply) + spent
     _note_model(state, repair)
+    if answer_declared.on_answer(state, repair):
+        return _cost(reply) + _cost(repair) + spent
     ok, again = settle(state, repair, chat)
     if ok:
         # The repair passed the same checks as a first answer, so the first
@@ -4121,8 +4131,16 @@ def _tool_defs() -> list[dict[str, Any]]:
                     },
                     "description": "Up to three readings to pick from; empty when not_in_data.",
                 },
+                "closest_question": {
+                    "type": "string",
+                    "description": (
+                        "When not_in_data: the closest question the granted data can answer, "
+                        "in the person's language, with no figures. Empty when nothing is "
+                        "close, or when several_readings."
+                    ),
+                },
             },
-            ["why", "message", "readings"],
+            ["why", "message", "readings", "closest_question"],
         ),
     ]
 
@@ -4315,9 +4333,12 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "digits (110,277.31) in. Prefer a name column over an id for chart_hint.x. "
                 "A quantity already in the rows may be written as digits. A quantity "
                 "that is not in the rows stops the answer. "
-                "Do not call this until run_sql has returned."
+                "Do not call this until run_sql has returned. "
+                "When answers_question is false, direct_answer says in plain words what "
+                "the data does not hold, with no figures."
             ),
             {
+                "answers_question": answer_declared.answer_field(),
                 "direct_answer": {"type": "string"},
                 "explanation": {"type": "string"},
                 "chart_hint": {"type": "string"},
@@ -4328,7 +4349,7 @@ def _answer_tool() -> list[dict[str, Any]]:
                     "description": "Every quantity the answer states. figures[0] is {f1}.",
                 },
             },
-            ["direct_answer", "figures"],
+            ["answers_question", "direct_answer", "figures"],
         )
     ]
 
@@ -4609,6 +4630,72 @@ def _unlinked_text(reason: str, mapped: Mapping[str, Any]) -> str:
     return " ".join([said, *notes])
 
 
+def _asked_envelope(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    """The model's question back, or its word that the data does not hold the answer."""
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+
+    asked = state.asked or {}
+    closest = str(asked.get("closest") or "")
+    several = asked["why"] == "several_readings"
+    reason = "two_readings" if several else "plain_not_in_data"
+    env = build_abstain(
+        reason=reason,
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text="\n".join(part for part in (asked["message"], closest) if part),
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=[reason],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="needs_clarification" if several else "abstain",
+    )
+    if several:
+        texts = asked["readings"] or [asked["message"]]
+        statements = asked.get("statements") or [""] * len(texts)
+        from dms_executor.clarify import save_question_readings
+        from dms_executor.envelope import attach_clarify_block
+
+        clarify_id = mint_id("clr")
+        # A pick re-asks the question with the reading, not the reading alone.
+        readings = [
+            {
+                "id": f"r{n}",
+                "text": text,
+                "sql_preview": "",
+                "ask_question": f"{state.question} ({text})",
+                # Server side only: a pick asks the same question as this
+                # reading and runs this statement first.
+                "plain": True,
+                "sql": sql,
+            }
+            for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
+        ]
+        attach_clarify_block(
+            env, question=state.question, readings=readings, clarify_id=clarify_id
+        )
+        # A pick answers this card; an unstored card returned 404.
+        save_question_readings(
+            clarify_id,
+            question=state.question,
+            readings=readings,
+            space_id=space_id,
+            session_id=session_id,
+            tables=None,
+        )
+    if closest:
+        # The reconfirm step mints the Yes token; Yes runs it through the normal ask.
+        env["reconfirm"] = {"suggested_question": closest}
+    return env
+
+
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
@@ -4636,57 +4723,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         return _stamp(env, state)
     if state.asked and not state.rows:
-        several = state.asked["why"] == "several_readings"
-        reason = "two_readings" if several else "plain_not_in_data"
-        env = build_abstain(
-            reason=reason,
-            question=state.question,
-            stage="plain",
-            answer_id=mint_id("ans"),
-            text=state.asked["message"],
-            values=[],
-            rows=[],
-            sql_used=None,
-            assumptions=[reason],
-            space_id=space_id,
-            session_id=session_id,
-            ask_mode="live",
-            route="needs_clarification" if several else "abstain",
-        )
-        if several:
-            texts = state.asked["readings"] or [state.asked["message"]]
-            statements = state.asked.get("statements") or [""] * len(texts)
-            from dms_executor.clarify import save_question_readings
-            from dms_executor.envelope import attach_clarify_block
-
-            clarify_id = mint_id("clr")
-            # A pick re-asks the question with the reading, not the reading alone.
-            readings = [
-                {
-                    "id": f"r{n}",
-                    "text": text,
-                    "sql_preview": "",
-                    "ask_question": f"{state.question} ({text})",
-                    # Server side only: a pick asks the same question as this
-                    # reading and runs this statement first.
-                    "plain": True,
-                    "sql": sql,
-                }
-                for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
-            ]
-            attach_clarify_block(
-                env, question=state.question, readings=readings, clarify_id=clarify_id
-            )
-            # A pick answers this card; an unstored card returned 404.
-            save_question_readings(
-                clarify_id,
-                question=state.question,
-                readings=readings,
-                space_id=space_id,
-                session_id=session_id,
-                tables=None,
-            )
-        return _stamp(env, state)
+        return _stamp(_asked_envelope(state, space_id=space_id, session_id=session_id), state)
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
         text = ungranted_text(table)
