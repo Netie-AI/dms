@@ -184,6 +184,7 @@ case "${1:-}" in
   disk) disk ;;
   finish) finish ;;
   provision) provision ;;
+  pace) date +%s > "$DATA/../after.start"; export TEAM_INFLIGHT=4; run run.py steady 1800 5 ;;
   up) up ;;
   again) again ;;
   down) down ;;
