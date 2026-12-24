@@ -21,7 +21,7 @@ export DMS_ONTO_PROPOSE_AI=1
 export DMS_ONTO_PROPOSE_HINTS=1
 export LAB_LANE=http://127.0.0.1:8120/v1
 export LAB_OUT=/work/out
-export LAB_USAGE_FILE=
+export LAB_USAGE_FILE=/guard/usage.txt
 ENV
 # Per exam: extra flags for every process (ARM_ENV) or one arm (BEFORE_ENV, AFTER_ENV).
 [ ! -f /work/arms.env ] || cat /work/arms.env >> /work/env.sh

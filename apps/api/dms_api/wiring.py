@@ -344,7 +344,8 @@ def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
     """Grant-checked read-only run. No feature flag of its own.
 
     Same gates as steward Adjust preview (``validate_compiled_sql`` then
-    ``run_readonly``). Does not require ``DMS_STUDIO_ADJUST``.
+    ``run_readonly``), plus rule 16 and the other model-SQL checks.
+    Does not require ``DMS_STUDIO_ADJUST``.
     """
     return dms_executor.run_gated_sql(
         sql=sql,
