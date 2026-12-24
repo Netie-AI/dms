@@ -638,6 +638,13 @@ def test_kit_list_shows_the_handover_checks(capsys: pytest.CaptureFixture[str]) 
     assert any("K13.01" in ln for ln in lines) and not any("not registered" in ln for ln in lines)
 
 
+def test_the_mapping_template_parses_and_is_unapproved() -> None:
+    from hv_fixture import FDE
+
+    mapping = hc.load_mapping(FDE / "templates" / "handover_map.yaml")
+    assert mapping.tables and hc.approval_problems(mapping)
+
+
 def test_mapping_parser_refuses_unknown_keys() -> None:
     with pytest.raises(hc.MappingError) as err:
         hc.parse_mapping(
