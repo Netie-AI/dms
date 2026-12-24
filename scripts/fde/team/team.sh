@@ -83,7 +83,13 @@ finish() {
   docker exec -w /src team-dms-runner python scripts/fde/team/setup.py users
   start_api
   wait_for 8190
+  provision
   echo UP
+}
+
+provision() {
+  docker exec -w /src -e DMS_TENANT_PROVISION=1 team-dms-runner python scripts/ops/provision_tenant.py \
+    --tenant-id 5a1b0c22-7d3e-4c66-8b2a-6f8c1d227e3b --name "Rimbun Group"
 }
 
 run() { docker exec -w /src team-dms-runner python -u scripts/fde/team/"$1" $(shift; echo "$@"); }
@@ -133,6 +139,7 @@ case "${1:-}" in
   chaos) chaos ;;
   disk) disk ;;
   finish) finish ;;
+  provision) provision ;;
   up) up ;;
   down) down ;;
   run) shift; run "$@" ;;
