@@ -32,7 +32,7 @@ def tags(text: str) -> list[str]:
     found = []
     for f in list(FLIGHT.glob("*")):
         try:
-            if json.dumps(f.read_text())[1:-1] in text:
+            if json.dumps(f.read_text(), ensure_ascii=False)[1:-1] in text:
                 found.append(f.name)
         except OSError:
             continue
@@ -70,6 +70,11 @@ class Handler(BaseHTTPRequestHandler):
         started = time.time()
         mode = CTL.read_text().split() if CTL.exists() else []
         carried = tags(json.dumps(body.get("messages"), ensure_ascii=False))
+        sent = body.get("messages") or [{}]
+        # The first words of the prompt name the DMS step. Never the data.
+        step = str(sent[0].get("content") or "")[:40] if sent[0].get("role") == "system" else ""
+        tool = [t.get("function", {}).get("name") for t in body.get("tools") or []]
+        step = f"{','.join(map(str, tool))} {step}".strip()
         if mode[:1] == ["down"]:
             status, out = 503, b'{"error":{"type":"upstream_unavailable"}}'
         elif mode[:1] == ["full"]:
@@ -98,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 status, out = 502, b'{"error":{"type":"upstream_unreachable"}}'
         with LOG.open("a") as fh:
-            row = {"role": role, "status": status, "s": round(time.time() - started, 1),
+            row = {"role": role, "step": step, "turns": len(sent), "status": status, "s": round(time.time() - started, 1),
                    "at": round(started, 2), "asks": carried}
             fh.write(json.dumps(row) + "\n")
         self._send(status, out)
