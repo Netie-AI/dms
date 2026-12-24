@@ -57,12 +57,14 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from dms_executor import answer_check, onto_struct
+from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.pay_totals import pay_totals
 from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
@@ -236,6 +238,28 @@ def take_plain(
     return env if isinstance(env, dict) else None
 
 
+#: The reading a person picked on this ask, and the statement checked for it.
+_PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
+
+
+@contextmanager
+def picked_reading(reading: str, sql: str) -> Iterator[None]:
+    """Ask the question again as the picked reading, running its statement first.
+
+    The question keeps its own words, so no check reads the reading's text as a
+    new question. The statement goes through every run_sql check like any other.
+    """
+    token = _PICKED.set((reading, sql))
+    try:
+        yield
+    finally:
+        _PICKED.reset(token)
+
+
+def picked() -> tuple[str, str] | None:
+    return _PICKED.get()
+
+
 def run_plain(
     question: str,
     *,
@@ -318,6 +342,13 @@ def run_plain(
         mapped=mapped,
     )
     content = _with_earlier(content, question, grants, session_id, space_id)
+    chosen = _PICKED.get()
+    if chosen:
+        content = (
+            f"{content}\n<picked_reading>\n{_xml(chosen[0])}\n</picked_reading>\n"
+            "The person was asked which reading they meant and picked this one. "
+            "Answer that reading and do not ask which reading again."
+        )
     messages: list[dict[str, Any]] = [
         _system_message(prefix),
         {"role": "user", "content": content},
@@ -331,6 +362,7 @@ def run_plain(
         unmask_columns=_column_grant(unmask_columns),
     )
     state.judge_chat = caller
+    state.picked = chosen[0] if chosen else ""
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -338,10 +370,21 @@ def run_plain(
         action, remembered = exact_action(
             question, space_id=space_id, asker=asker or session_id
         )
+        if chosen:
+            # The picked statement, never one remembered for the bare question.
+            action, remembered = "run", chosen[1]
         remembered_rows = False
         if action == "run" and remembered:
-            _run_sql(state, remembered)
+            payload, is_error, _done = _run_sql(state, remembered)
             remembered_rows = bool(state.rows)
+            if chosen:
+                # Shown to the model as its own call: it words these rows, or
+                # reads why the statement was refused and writes another.
+                call = {"id": "picked", "name": "run_sql", "args": {"sql": remembered}}
+                state.messages.append(_assistant_message({}, [call]))
+                state.messages.append(_tool_result(call, payload, is_error))
+                if is_error:
+                    _note_refusal(state, payload)
         if not remembered_rows and not state.stopped_ungranted:
             # Stored SQL that did not return rows is not replayed. The model
             # writes a new statement. identical_sql still stops a repeat.
@@ -369,11 +412,13 @@ def run_plain(
             _note_plain_stage("find", "failed")
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
+        state.model_error = f"{type(exc).__name__} {getattr(exc, 'code', '')}".strip()
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
     cost += state.judge_cost
     env = _envelope(state, space_id=space_id, session_id=session_id)
+    _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
     )
@@ -1190,6 +1235,11 @@ class _Loop:
         self._pending_basis: list[str] = []
         self.sql_nudge_asked = False
         self.about = False
+        #: the reading a person picked, and why a question ended without an answer
+        self.picked = ""
+        self.reading_sql_told = False
+        self.last_gate = ""
+        self.model_error = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
 
@@ -1216,6 +1266,33 @@ def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
             ),
         }
     )
+
+
+def _note_refusal(state: _Loop, payload: str) -> None:
+    """Keep what the last refused statement was told, for the envelope."""
+    try:
+        said = json.loads(payload).get("error") or "no rows"
+    except (ValueError, AttributeError):
+        said = payload
+    state.last_gate = " ".join(str(said).split())[:200]
+
+
+def _say_why(env: dict[str, Any], state: _Loop) -> None:
+    """Name what was picked, and why a question ended without an answer."""
+    said = env.get("assumptions")
+    if not isinstance(said, list):
+        said = []
+        env["assumptions"] = said
+    if state.picked:
+        said.append(f"reading_picked: {state.picked}")
+    if env.get("abstained") is not True or state.asked:
+        return
+    if state.last_gate:
+        said.append(f"last_gate: {state.last_gate}")
+    if state.model_error:
+        said.append(f"model_error: {state.model_error}")
+    if serving_deadline_missed():
+        said.append("deadline: the ask ran out of time")
 
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
@@ -1250,6 +1327,8 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
                 break
             state.seen_calls.add(key)
             payload, is_error, done = _dispatch(state, call)
+            if is_error and call["name"] in {"run_sql", "peek_sql"}:
+                _note_refusal(state, payload)
             if state.repeat_ok:
                 state.seen_calls.discard(key)
                 state.repeat_ok = False
@@ -1289,7 +1368,26 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "peek_sql":
         return _peek_sql(state, str(args.get("sql") or ""))
     if name == "ask_person":
-        state.asked = _asked(state, args)
+        asked = _asked(state, args)
+        if state.picked and asked["why"] == "several_readings":
+            return (
+                json.dumps({"error": "already_picked: answer the reading the person picked"}),
+                True,
+                False,
+            )
+        refused = _check_readings(state, asked)
+        if refused and not state.reading_sql_told and state.tool_turns < MAX_TOOL_TURNS:
+            state.reading_sql_told = state.repeat_ok = True
+            body = {
+                "error": "reading_sql_refused",
+                "readings": refused,
+                "next": "Fix each refused statement and call ask_person again.",
+            }
+            state.last_gate = f"reading_sql_refused: {refused[0]['error']}"[:200]
+            return json.dumps(body), True, False
+        if refused:
+            state.last_gate = f"reading_sql_refused: {refused[0]['error']}"[:200]
+        state.asked = asked
         return json.dumps({"asked": True}), False, True
     if name == "about_this_service":
         state.about = True
@@ -1330,12 +1428,39 @@ def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
         return said if _figures_said(said) <= given else ""
 
     readings = args.get("readings")
-    shown = [r for r in map(clean, readings if isinstance(readings, list) else []) if r]
+    shown: list[str] = []
+    statements: list[str] = []
+    for item in readings if isinstance(readings, list) else []:
+        given_as = item if isinstance(item, Mapping) else {"text": item}
+        text = clean(given_as.get("text"))
+        if text:
+            shown.append(text)
+            statements.append(str(given_as.get("sql") or "").strip())
     return {
         "why": why,
         "message": clean(args.get("message")) or _UNSTATED[why],
         "readings": shown[:3],
+        "statements": statements[:3],
     }
+
+
+def _check_readings(state: _Loop, asked: dict[str, Any]) -> list[dict[str, str]]:
+    """Run each reading's statement through every run_sql check, answering nothing.
+
+    A refused statement stays with its reading: a pick runs it again, is refused
+    the same way, and the model is told why and writes another.
+    """
+    refused: list[dict[str, str]] = []
+    if asked["why"] != "several_readings":
+        return refused
+    for at, sql in enumerate(asked["statements"]):
+        if not sql:
+            continue
+        payload, is_error = _dry_run(state, sql)
+        if is_error:
+            _note_refusal(state, payload)
+            refused.append({"reading": asked["readings"][at], "error": state.last_gate})
+    return refused
 
 
 def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
@@ -1687,6 +1812,26 @@ def _no_data_total(sql: str, dialect: str | None, rows: Sequence[Mapping[str, An
     return any(item.find(exp.AggFunc) for item in root.expressions)
 
 
+def _dry_run(state: _Loop, sql: str) -> tuple[str, bool]:
+    """``run_sql`` with every check, leaving the answer state as it was.
+
+    A statement that reaches an ungranted table stays noted on the state.
+    """
+    failures = state.sql_failures
+    payload, is_error, _done = _run_sql(state, sql, peek=True)
+    if state.stopped_ungranted:
+        return payload, is_error
+    state.rows = state.rows_masked = state.result = state.sql = None
+    state.reads = ()
+    state.join_basis, state._pending_basis = [], []
+    state.unlinked = ""
+    state.failed = ""
+    state.sql_failures = failures
+    # A checked statement may still be sent to run_sql as the answer.
+    state.seen_sql.discard(" ".join(sql.split()).casefold())
+    return payload, is_error
+
+
 def _peek_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     """Run a lookup through every ``run_sql`` check without making it the answer.
 
@@ -1697,18 +1842,9 @@ def _peek_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     if state.peeks >= MAX_PEEKS:
         return json.dumps({"error": "peek_cap: call run_sql for the answer"}), True, False
     state.peeks += 1
-    failures = state.sql_failures
-    payload, is_error, _done = _run_sql(state, sql, peek=True)
+    payload, is_error = _dry_run(state, sql)
     if state.stopped_ungranted:
         return payload, is_error, True
-    state.rows = state.rows_masked = state.result = state.sql = None
-    state.reads = ()
-    state.join_basis, state._pending_basis = [], []
-    state.unlinked = ""
-    state.failed = ""
-    state.sql_failures = failures
-    # A peeked statement may still be sent to run_sql as the answer.
-    state.seen_sql.discard(" ".join(sql.split()).casefold())
     if not is_error:
         body = json.loads(payload)
         body["rows"] = body["rows"][:PEEK_ROWS]
@@ -3956,7 +4092,23 @@ def _tool_defs() -> list[dict[str, Any]]:
                 },
                 "readings": {
                     "type": "array",
-                    "items": {"type": "string"},
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "description": "The reading, in plain words.",
+                            },
+                            "sql": {
+                                "type": "string",
+                                "description": (
+                                    "The one read-only SELECT that answers this reading. "
+                                    "It is checked now and run if the person picks it."
+                                ),
+                            },
+                        },
+                        "required": ["text", "sql"],
+                    },
                     "description": "Up to three readings to pick from; empty when not_in_data.",
                 },
             },
@@ -4493,6 +4645,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         if several:
             texts = state.asked["readings"] or [state.asked["message"]]
+            statements = state.asked["statements"] or [""]
             from dms_executor.clarify import save_question_readings
             from dms_executor.envelope import attach_clarify_block
 
@@ -4504,8 +4657,12 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                     "text": text,
                     "sql_preview": "",
                     "ask_question": f"{state.question} ({text})",
+                    # Server side only: a pick asks the same question as this
+                    # reading and runs this statement first.
+                    "plain": True,
+                    "sql": sql,
                 }
-                for n, text in enumerate(texts, 1)
+                for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
             ]
             attach_clarify_block(
                 env, question=state.question, readings=readings, clarify_id=clarify_id

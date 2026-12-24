@@ -81,6 +81,12 @@ def _verdict(
         shown = json.dumps(list(masked_rows[:MAX_ROWS]), default=str)
         content = (
             f"<question>\n{_xml(state.question)}\n</question>\n"
+            + (
+                f"<picked_reading>\n{_xml(state.picked)}\n</picked_reading>\n"
+                if state.picked
+                else ""
+            )
+            +
             f"<sql>\n{_xml(sql)}\n</sql>\n"
             f"<columns>\n{_xml(json.dumps(list(columns), default=str))}\n</columns>\n"
             f"<row_count>{row_count}</row_count>\n"

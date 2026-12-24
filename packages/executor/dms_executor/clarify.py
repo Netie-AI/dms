@@ -17,6 +17,7 @@ import json
 import os
 import threading
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,8 @@ class Pick:
     reading: dict[str, Any] | None = None
     #: NL61: a connect or define pick. The plan is already stored. No re-ask.
     choice: dict[str, Any] | None = None
+    #: A plain-path reading: its text and checked statement, for the re-ask.
+    picked: tuple[str, str] | None = None
 
 
 def clarify_before_sql(
@@ -316,6 +319,14 @@ def resolve_pick(
                 )
             )
         _drop(clarify_id)
+        if chosen.get("plain"):
+            return Pick(
+                question=str(snapshot.get("question") or ""),
+                space_id=_str_or_none(snapshot.get("space_id")),
+                session_id=_str_or_none(snapshot.get("session_id")),
+                tables=_tables(snapshot.get("tables")),
+                picked=(str(chosen.get("text") or ""), str(chosen.get("sql") or "")),
+            )
         # ASKBACK-CARDS-01: an action card names its own question and tables.
         return Pick(
             question=str(chosen.get("ask_question") or chosen.get("text") or ""),
@@ -359,12 +370,15 @@ def run_pick(
         dialect=dialect,
     )
     if picked.question and ask is not None and picked.reading is None:
-        picked.ran = ask(
-            picked.question,
-            space_id=picked.space_id,
-            session_id=picked.session_id,
-            tables=picked.tables,
-        )
+        from dms_executor.plain_path import picked_reading
+
+        with picked_reading(*picked.picked) if picked.picked else nullcontext():
+            picked.ran = ask(
+                picked.question,
+                space_id=picked.space_id,
+                session_id=picked.session_id,
+                tables=picked.tables,
+            )
     return picked
 
 

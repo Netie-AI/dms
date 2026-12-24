@@ -187,4 +187,6 @@ def test_a_reading_card_is_stored_so_a_pick_finds_it(tmp_path: Path) -> None:
     pick = resolve_pick(
         env["clarify"]["clarify_id"], reading_id="r1", text=None, grantable=set(), dialect="duckdb"
     )
-    assert pick.question == "Which airport is doing best? (Delay)"
+    # The question keeps its own words; the reading goes beside it, not into it.
+    assert pick.question == "Which airport is doing best?"
+    assert pick.picked == ("Delay", "")

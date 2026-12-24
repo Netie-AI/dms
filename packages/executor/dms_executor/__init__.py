@@ -1665,12 +1665,15 @@ class Executor:
         if ungrantable:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
+        from dms_executor.plain_path import picked
+
         if allow_gen and granted:
             from dms_core.people_map import current_caller
 
             from dms_executor.inplace_ask import take_inplace_ask
 
-            inplace_env = take_inplace_ask(
+            # A picked plain reading goes straight back to the path that offered it.
+            inplace_env = None if picked() else take_inplace_ask(
                 question,
                 warehouse=ask_lake(self._warehouse),
                 grantable=set(granted),
@@ -1706,7 +1709,7 @@ class Executor:
             # ontology or says what is not confirmed. No later lane runs for it, unless
             # DMS_ONTO_ASK_REST=1 hands a gap on: then the answer says so.
             handed_on: list[dict[str, Any]] = []
-            if os.environ.get("DMS_ONTO_ASK") == "1":
+            if os.environ.get("DMS_ONTO_ASK") == "1" and picked() is None:
                 from dms_executor.onto_ask import take_onto_ask
 
                 onto_env = take_onto_ask(
