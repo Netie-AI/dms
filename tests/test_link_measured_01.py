@@ -123,9 +123,18 @@ def test_a_code_under_another_name_links_the_two_systems(space: Any) -> None:
     rows, said = _run(space, BY_REGION.format(col="erp_ref", key="cust_code"))
     assert rows == [("North", 50), ("South", 50)]
     assert list(said) == [
-        "crm.deals and erp.buyers are linked by erp_ref and cust_code: "
-        "50 of 50 codes checked were found."
+        "Matched deals (erp ref) with buyers (cust code): 50 of 50 values checked were found."
     ]
+
+
+def test_the_reader_is_not_shown_internal_names() -> None:
+    link = join_measured.MeasuredLink(
+        "bronze.sales_targets_2026_aebb3ade", "branch", "erp.branches", "branch_name", 6, 6
+    )
+    assert link.line() == (
+        "Matched sales targets 2026 (branch) with branches (branch name): "
+        "6 of 6 values checked were found."
+    )
 
 
 def test_a_short_list_of_names_links_when_all_are_found(space: Any) -> None:
@@ -135,7 +144,7 @@ def test_a_short_list_of_names_links_when_all_are_found(space: Any) -> None:
     )
     rows, said = _run(space, sql.format(t="goals"))
     assert rows == [("Penang", 10, 6), ("Ipoh", 20, 4), ("Kuching", 30, 7)]
-    assert "3 of 3 codes checked were found" in next(iter(said))
+    assert "3 of 3 values checked were found" in next(iter(said))
     with pytest.raises(InplaceQueryError, match="unverified_join"):
         _run(space, sql.format(t="odd_goals"))
 

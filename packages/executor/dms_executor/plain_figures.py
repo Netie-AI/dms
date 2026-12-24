@@ -1618,7 +1618,8 @@ def narrative_from_rows(
             number = None if isinstance(raw_val, bool) else _number(raw_val)
             if number is not None:
                 return _named_figure(key, number)
-        return f"{key}: {_fmt_cell(raw_val, shown_val)}."
+        name = _label(key)
+        return f"{name[:1].upper()}{name[1:]}: {_fmt_cell(raw_val, shown_val)}."
 
     # Shape 2: 1 row x N columns
     if len(rows) == 1:

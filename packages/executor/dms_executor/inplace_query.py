@@ -71,7 +71,9 @@ STATEMENT_TIMEOUT_S = 60
 #: How long a source's table list is trusted before it is read again, so a column
 #: added at the source appears without a restart.
 SCHEMA_TTL_S = 600.0
-_SEMIJOIN_KEY_LIMIT = 500
+_SEMIJOIN_KEY_LIMIT = 5_000
+#: SQL Server runs out of room for a plan at lists the others take.
+_SEMIJOIN_KEY_LIMIT_TSQL = 1_000
 #: Engines where a declared primary key cannot hold a repeat or a NULL.
 _ENFORCED_KEY_KINDS = frozenset({"postgresql", "mysql", "mariadb", "sqlserver"})
 _DRILL_RING_CAP = 256
@@ -747,7 +749,8 @@ def _too_many(tables: Sequence[str] = (), why: str = "") -> InplaceQueryError:
         "too_many_rows_to_join",
         f"joining here would read more than {FETCH_CAP:,} rows of {', '.join(tables)}. Give "
         "each connected source one CTE that filters, joins and adds up only its own tables, "
-        "grouped by the key, then join the CTEs on that key",
+        "grouped by the key, then join the CTEs on that key. To read only the rows another source "
+        "names, filter with key IN (SELECT key FROM that source)",
     )
 
 
@@ -2755,10 +2758,23 @@ def _push_flat_remote_table(
             )
             local_filters.append(stripped)
 
-    # Check if an INNER JOIN equality links this remote table to an already-local DuckDB table
+    # KEYS-FIRST-01: "order_no IN (the 1,436 orders of the uploaded sheet)" is worked out here
+    # and sent as a list, so a table of millions is read for those orders alone.
+    room = _SEMIJOIN_KEY_LIMIT_TSQL if cfg.kind == "sqlserver" else _SEMIJOIN_KEY_LIMIT
+    for conj in conditions:
+        if isinstance(conj, exp.In) and conj.args.get("query") is not None:
+            col = conj.this
+            if isinstance(col, exp.Column) and _mine(col):
+                keys = _keys_held_here(conj.args["query"], mem_con, room)
+                if keys:
+                    held = exp.Identifier(this=col_lookup[col.name.casefold()], quoted=True)
+                    local_filters.append(exp.In(this=exp.Column(this=held), expressions=keys))
+
+    # Check if a join equality links this remote table to an already-local DuckDB table. A
+    # LEFT JOIN onto it counts: its rows without a match on the other side never appear.
     for join in select_node.args.get("joins") or []:
         side = str(join.args.get("side") or "").upper()
-        if side in {"LEFT", "RIGHT", "FULL"}:
+        if side in {"RIGHT", "FULL"} or (side == "LEFT" and join.this is not table_node):
             continue
         for on_conj in _conjuncts(join.args.get("on")):
             if not (
@@ -2784,9 +2800,9 @@ def _push_flat_remote_table(
                 try:
                     krows = mem_con.execute(
                         f'SELECT DISTINCT "{other_c.name}" FROM {local_rel} '
-                        f'WHERE "{other_c.name}" IS NOT NULL LIMIT {_SEMIJOIN_KEY_LIMIT + 1}'
+                        f'WHERE "{other_c.name}" IS NOT NULL LIMIT {room + 1}'
                     ).fetchall()
-                    if 1 <= len(krows) <= _SEMIJOIN_KEY_LIMIT:
+                    if 1 <= len(krows) <= room:
                         literals = [exp.convert(_cell(r[0])) for r in krows]
                         local_filters.append(
                             exp.In(
@@ -2933,6 +2949,47 @@ def _wants_all(select_node: exp.Select, alias: str) -> bool:
             if not item.table or item.table.casefold() == alias:
                 return True
     return any(j.args.get("method") for j in select_node.args.get("joins") or [])
+
+
+def _keys_held_here(
+    query: exp.Expression, mem: duckdb.DuckDBPyConnection, room: int
+) -> list[exp.Expression]:
+    """The values a subquery returns, when every table it reads is already held here.
+
+    Empty when it reads a table still in its source, reads the statement around it, or
+    returns none or more than ``room``: then nothing is sent and the whole table is read.
+    """
+    query = query.unnest()
+    root = query.root()
+    with_ = root.args.get("with_") or root.args.get("with")
+    named = {
+        str(c.alias_or_name).casefold(): c
+        for c in (with_.expressions if isinstance(with_, exp.With) else [])
+    }
+    wanted: list[exp.Expression] = []
+    todo, seen = [query], set()
+    while todo:
+        for table in todo.pop().find_all(exp.Table):
+            name = str(table.name).casefold()
+            if table.catalog or name.startswith(("_pushed_", "_inplace_")):
+                continue
+            if table.db or name not in named:
+                return []
+            if name not in seen:
+                seen.add(name)
+                wanted.append(named[name])
+                todo.append(named[name].this)
+    steps = ", ".join(
+        c.sql(dialect=SERVING_DIALECT) for c in named.values() if any(c is w for w in wanted)
+    )
+    sql = f"SELECT DISTINCT * FROM ({query.sql(dialect=SERVING_DIALECT)}) AS q LIMIT {room + 1}"
+    try:
+        rows = mem.execute(f"WITH {steps} {sql}" if steps else sql).fetchall()
+    except duckdb.Error:
+        return []
+    if not rows or len(rows) > room or len(rows[0]) != 1:
+        return []
+    return [exp.convert(_cell(r[0])) for r in rows if r[0] is not None]
 
 
 def _find_local_duck_relation(select_node: exp.Select, target_alias: str) -> str | None:
