@@ -1,0 +1,103 @@
+#!/bin/sh
+# The team simulation on one Docker host: team-dms-* containers in a namespace
+# with no network at all; only a unix socket reaches the CLI shim on 8094.
+#   sh team.sh up | company | run <args> | chaos | monitor | down
+set -eu
+SRC=$(cd "$(dirname "$0")/../../.." && pwd)
+DATA=${TEAM_DATA:-/mnt/cache/netie-apps/team-dms/data}
+BASE=${TEAM_BASE_SRC:-/mnt/cache/netie-apps/build/client-sim}
+LIMITS="--cpuset-cpus 4-11 --cpu-shares 256"
+NET=container:team-dms-net
+IMAGE=team-dms:run
+ALL="team-dms-api team-dms-runner team-dms-vault team-dms-cortex team-dms-pg team-dms-erp team-dms-bridge team-dms-net"
+
+build() {
+  cp -n "$BASE"/deploy/wheelhouse/cortex_contract-*.whl "$SRC/deploy/wheelhouse/"
+  docker build -q -t team-dms:api -f "$SRC/apps/api/Dockerfile" "$SRC" >/dev/null
+  mkdir -p "$DATA/image"
+  printf 'FROM cortex-next:74acc15 AS cortex\nFROM team-dms:api\nCOPY --from=cortex /app /cortex\nCOPY --from=cortex /usr/local/lib/python3.11/site-packages /cortex-site\n' > "$DATA/image/Dockerfile"
+  docker build -q -t $IMAGE "$DATA/image" >/dev/null
+}
+
+secrets() {
+  [ -f "$DATA/secrets.env" ] && return 0
+  ( umask 077
+    rnd() { od -An -N18 -tx1 /dev/urandom | tr -d ' \n'; }
+    pg=$(rnd); key=$(rnd)
+    printf 'POSTGRES_USER=dms\nPOSTGRES_DB=dms\nPOSTGRES_PASSWORD=%s\nMARIADB_ROOT_PASSWORD=%s\nSOURCE_PASSWORD=%s\n' "$pg" "$(rnd)" "$(rnd)"
+    printf 'DATABASE_URL=postgresql://dms:%s@127.0.0.1:5546/dms\nOPENVAULT_API_KEY=%s\nCORTEX_API_KEY=%s\n' "$pg" "$key" "$key"
+  ) > "$DATA/secrets.env"
+}
+
+envfile() {
+  {
+    printf 'PYTHONPATH=/src/apps/api:/src/packages/core:/src/packages/cortex_client:/src/packages/executor:/src/packages/ledger:/src/packages/ao_vendor:/src/packages/create_docs:/src/scripts/fde/team\n'
+    printf '%s\n' DMS_TENANT_ID=5a1b0c22-7d3e-4c66-8b2a-6f8c1d227e3b DMS_ACTOR_USER_ID=11111111-1111-4111-8111-111111111111 \
+      OPENVAULT_URL=http://127.0.0.1:8195 CORTEX_URL=http://127.0.0.1:8191 DMS_WAREHOUSE_DB=/lake/dms.duckdb CORTEX_WAREHOUSE_DB=/lake/dms.duckdb \
+      DMS_ASK_MODE=live DMS_DEMO_FALLBACK=0 DMS_SSO=1 DMS_SSO_BOOTSTRAP_FILE=/work/sso_users.txt DMS_HARNESS_SEC=1 DMS_CONNECT_AUTH=1 \
+      DMS_BUDGET_CALLS_PER_DAY=100000 DMS_RESULT_STORE=/results DMS_ASK_ENGINE_LAKE=1 DMS_ONTO_PG=1 DMS_CONNECT_API=1 DMS_CONNECT_V2=1 \
+      DMS_AO_COMPILE=1 DMS_AO_RESPONSE_FORMAT=1 DMS_AO_COMPILE_RESILIENT=1 DMS_VQ_RAG=1 DMS_SQL_SOURCE_BIND=1 DMS_ONTO_REVIEW_UI=1 \
+      DMS_ONTO_LINK_PROPOSE=1 DMS_ONTO_PROPOSE_AI=1 DMS_ONTO_PROPOSE_HINTS=1 DMS_PLAIN_FIRST_CALL_S=90 DMS_SERVING_DEADLINE_S=120
+  } > "$DATA/run.env"
+}
+
+run_in() { name=$1; shift; docker run -d --name "$name" $LIMITS --network $NET --env-file "$DATA/secrets.env" --env-file "$DATA/run.env" \
+  --user 0:0 -v "$SRC:/src:ro" -v "$DATA/work:/work" -v "$DATA/lake:/lake" -v "$DATA/sock:/sock" -v "$DATA/results:/results" \
+  -v /mnt/cache/netie-apps/nas-claude-lane/logs:/guard:ro "$@"; }
+
+health() { docker exec team-dms-runner python -c "import urllib.request as u;u.urlopen('http://127.0.0.1:$1/health',timeout=3)" 2>/dev/null; }
+wait_for() { i=0; until health "$1"; do i=$((i+1)); [ $i -lt 90 ] || { echo "port $1 did not start"; return 1; }; sleep 2; done; }
+
+start_api() {
+  run_in team-dms-api --cpus 4 --entrypoint sh $IMAGE -c \
+    'cd /src && until python -c "import os;from dms_api.migrate import run_migrations as m;m(os.environ[\"DATABASE_URL\"])" >>/work/migrate.log 2>&1; do sleep 2; done; exec python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8190 >>/work/dms.log 2>&1' >/dev/null
+}
+
+down() { docker rm -f $ALL >/dev/null 2>&1 || true; }
+
+up() {
+  down
+  mkdir -p "$DATA/work" "$DATA/lake" "$DATA/sock" "$DATA/results" "$DATA/pg" "$DATA/erp"
+  secrets; envfile; build
+  docker run -d --name team-dms-net $LIMITS --network none registry.k8s.io/pause:3.10 >/dev/null
+  docker run -d --name team-dms-bridge $LIMITS --network container:netie-core -v "$SRC:/src:ro" -v "$DATA/sock:/sock" \
+    python:3.12-slim python /src/scripts/fde/team/bridge.py /sock/shim.sock 8094 >/dev/null
+  docker run -d --name team-dms-pg --cpus 2 $LIMITS --network $NET --env-file "$DATA/secrets.env" \
+    -v "$DATA/pg:/var/lib/postgresql/data" postgres:16 -c port=5546 -c listen_addresses=127.0.0.1 >/dev/null
+  docker run -d --name team-dms-erp --cpus 2 $LIMITS --network $NET --env-file "$DATA/secrets.env" \
+    -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 --character-set-server=utf8mb4 >/dev/null
+  i=0
+  until docker exec team-dms-pg pg_isready -q -h 127.0.0.1 -p 5546 &&
+        docker exec team-dms-erp sh -c 'mariadb -h127.0.0.1 -P5544 -uroot -p"$MARIADB_ROOT_PASSWORD" -e "select 1"' >/dev/null 2>&1; do
+    i=$((i+1)); [ $i -lt 120 ] || { echo "databases did not start"; exit 1; }; sleep 3
+  done
+  run_in team-dms-runner --cpus 4 --entrypoint sleep $IMAGE infinity >/dev/null
+  run_in team-dms-vault --entrypoint python $IMAGE /src/scripts/fde/team/vault.py >/dev/null
+  run_in team-dms-cortex --cpus 3 --entrypoint sh $IMAGE -c \
+    'cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site exec python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8191 >>/work/cortex.log 2>&1' >/dev/null
+  wait_for 8191
+  docker exec -w /src team-dms-runner python scripts/fde/team/setup.py users
+  start_api
+  wait_for 8190
+  echo UP
+}
+
+run() { docker exec -w /src team-dms-runner python -u scripts/fde/team/"$1" $(shift; echo "$@"); }
+
+sample() {
+  echo "$(date +%s) api $(docker stats --no-stream --format '{{.MemUsage}} cpu {{.CPUPerc}}' team-dms-api 2>/dev/null)" \
+    "cortex $(docker stats --no-stream --format '{{.MemUsage}}' team-dms-cortex 2>/dev/null)" \
+    "fd $(docker exec team-dms-api sh -c 'ls /proc/1/fd | wc -l' 2>/dev/null)" \
+    "pgconn $(docker exec team-dms-pg psql -h 127.0.0.1 -p 5546 -U dms -d dms -Atc 'select count(*) from pg_stat_activity' 2>/dev/null)" \
+    "results $(du -sk "$DATA/results" | cut -f1)KB $(find "$DATA/results" -type f | wc -l)files lake $(du -sk "$DATA/lake" | cut -f1)KB" >> "$DATA/work/monitor.log"
+}
+monitor() { while docker ps -q -f name=team-dms-runner | grep -q .; do sample; sleep 60; done; }
+
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  run) shift; run "$@" ;;
+  api) docker rm -f team-dms-api >/dev/null; start_api; wait_for 8190 ;;
+  monitor) monitor ;;
+  *) echo "usage: team.sh up|run <script> <args>|api|monitor|down"; exit 2 ;;
+esac
