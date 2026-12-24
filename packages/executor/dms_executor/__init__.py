@@ -2984,6 +2984,46 @@ class Executor:
             )
         return offered
 
+    def _run_space_reading(
+        self,
+        sql: str,
+        question: str,
+        grantable: set[str],
+        space_id: str | None,
+        session_id: str | None,
+    ) -> dict[str, Any]:
+        """SECOND-DRAFT-01: a picked reading on the Space's connected sources."""
+        from dms_core.people_map import current_caller
+
+        from dms_executor import second_draft
+
+        ledger = None
+        if self._cortex is not None:
+
+            def ledger(payload: dict[str, Any]) -> None:
+                self._ledger_verified_query(
+                    asset_sql=str(payload.get("sql") or ""),
+                    run_id=str(payload.get("run_id") or ""),
+                    space_id=space_id,
+                    session_id=session_id,
+                    event_type="ask.generated_ontology",
+                )
+
+        env = second_draft.run_reading(
+            question,
+            sql,
+            warehouse=ask_lake(self._warehouse),
+            grantable=grantable,
+            space_id=space_id,
+            session_id=session_id,
+            asker=current_caller() or getattr(self, "learned_asker", None) or session_id,
+            secret_resolver=self.source_login,
+            ledger_append=ledger,
+        )
+        if env.get("sql_used") and not env.get("abstained"):
+            executed_trace.record(str(env["sql_used"]), len(env.get("rows") or []))
+        return env
+
     def _run_specific_reading(self, pending: dict[str, Any]) -> dict[str, Any]:
         """Yes, or a pick, runs the reading SQL. The asked question is what gets stored."""
         from datetime import UTC, datetime
@@ -3009,6 +3049,8 @@ class Executor:
         # F-TBD-106: the pick runs only on the file the ask resolves now. A card
         # stored with no file, or another file, never serves a figure.
         warehouse: Path | None = self._ask_lake()
+        if pending.get("space_sql"):
+            return self._run_space_reading(sql, question, grantable, space_id, session_id)
         lake_changed = stored is None or not _same_file(stored, warehouse)
 
         def abstain(reason: str) -> dict[str, Any]:

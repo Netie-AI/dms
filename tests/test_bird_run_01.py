@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -59,7 +60,7 @@ def test_pick_runs_the_option_and_scores_both_answers(tmp_path: Path) -> None:
     assert record is not None
     assert (record["first"], record["final"]) == ("asked_back", "correct")
     assert sent[1] == (
-        "/v1/chat/ask/clarify",
+        "/v1/chat/clarify/pick",
         {"clarify_id": "clr1", "space_id": "sp", "session_id": "ses_bird_7", "reading_id": "k1"},
     )
     assert "count by order id" in prompts[0]
@@ -148,3 +149,13 @@ def test_gold_that_never_ends_is_cut_and_good_gold_is_computed_once(tmp_path: Pa
     assert bird_run.gold_rows_of(db, "SELECT 7", saved, 5) == ([(7,)], None)
     db.unlink()
     assert bird_run.gold_rows_of(db, "SELECT 7", saved, 5) == ([(7,)], None)
+
+
+def test_the_runner_posts_to_routes_the_app_serves() -> None:
+    from dms_api.app import create_app
+
+    served = set(create_app().openapi()["paths"])
+    assert {"/v1/chat/ask", "/v1/chat/ask/confirm", "/v1/chat/clarify/pick"} <= served
+    source = Path(bird_run.__file__).read_text(encoding="utf-8")
+    posted = set(re.findall(r'post\("(/v1/chat/[^"]+)"', source))
+    assert posted <= served, posted - served

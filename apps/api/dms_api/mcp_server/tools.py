@@ -270,7 +270,11 @@ async def _maybe_elicit(ctx: Context, env: dict[str, Any]) -> str | None:
     return await anyio.to_thread.run_sync(
         lambda: _call_handler(
             lambda: chat_clarify_pick(
-                body, cortex, ask, _stub_request(_fastapi(), secrets.token_hex(8))
+                body,
+                cortex,
+                ask,
+                _stub_request(_fastapi(), secrets.token_hex(8)),
+                _settings,
             )
         )
     )
@@ -360,7 +364,11 @@ def register(server: Any) -> None:
         return await anyio.to_thread.run_sync(
             lambda: _call_handler(
                 lambda: chat_clarify_pick(
-                    body, cortex, ask_svc, _stub_request(_fastapi(), secrets.token_hex(8))
+                    body,
+                    cortex,
+                    ask_svc,
+                    _stub_request(_fastapi(), secrets.token_hex(8)),
+                    _settings,
                 )
             )
         )

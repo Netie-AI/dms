@@ -304,6 +304,7 @@ def resolve_pick(
                 "pick_kind": str(chosen.get("pick_kind") or ""),
                 # The refusal the card showed; the pick settles that one exactly.
                 "pick_reason": str(chosen.get("pick_reason") or ""),
+                **({"space_sql": True} if snapshot.get("space_sql") else {}),
             },
         )
     if snapshot.get("question_readings") is True:
@@ -847,6 +848,7 @@ def save_sql_readings(
     space_id: str | None,
     session_id: str | None,
     warehouse: str,
+    space_sql: bool = False,
 ) -> None:
     """ASKBACK-PICK-01: readings that each carry their own probed SQL.
 
@@ -864,6 +866,8 @@ def save_sql_readings(
             "warehouse": warehouse,
             "sql_readings": True,
             "free_text_ok": True,
+            # SECOND-DRAFT-01: the SQL runs on the Space's connected sources.
+            **({"space_sql": True} if space_sql else {}),
         },
     )
 
