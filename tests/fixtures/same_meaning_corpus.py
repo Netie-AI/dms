@@ -402,7 +402,8 @@ EXTRAS: dict[str, tuple[list[tuple[str, str, str]], list[tuple[Any, ...]], list[
             Idiom(
                 "zoned median",
                 "SELECT date_trunc('month', began) AS m, "
-                "MEDIAN(date_diff('minute', began, ended)) AS v FROM erp.extras GROUP BY 1 ORDER BY 1",
+                "MEDIAN(date_diff('minute', began, ended)) AS v "
+                "FROM erp.extras GROUP BY 1 ORDER BY 1",
                 HERE,
             ),
             Idiom(
