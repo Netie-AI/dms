@@ -66,17 +66,10 @@ start_erp() {
     -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 --character-set-server=utf8mb4 >/dev/null
 }
 
-up() {
-  down
-  if [ -e "$DATA/pg" ]; then
-    old="$DATA/previous-$(date +%H%M%S)"; mkdir -p "$old"
-    for d in pg erp lake work results sock; do [ ! -e "$DATA/$d" ] || mv "$DATA/$d" "$old/"; done
-  fi
-  mkdir -p "$DATA/work" "$DATA/lake" "$DATA/sock" "$DATA/results" "$DATA/pg" "$DATA/erp"
-  secrets; operator_token; envfile; build
+core() {
   docker run -d --name team-dms-net $LIMITS --network none registry.k8s.io/pause:3.10 >/dev/null
   docker run -d --name team-dms-bridge $LIMITS --network container:netie-core -v "$SRC:/src:ro" -v "$DATA/sock:/sock" \
-    python:3.12-slim python /src/scripts/fde/team/bridge.py /sock/shim.sock 8094 >/dev/null
+    python:3.12-slim python /src/scripts/fde/team/bridge.py /sock/shim.sock "${TEAM_SHIM_PORT:-8094}" >/dev/null
   docker run -d --name team-dms-pg --cpus 2 $LIMITS --network $NET --env-file "$DATA/secrets.env" \
     -v "$DATA/pg:/var/lib/postgresql/data" postgres:16 -c port=5546 -c listen_addresses=127.0.0.1 >/dev/null
   start_erp
@@ -97,7 +90,28 @@ up() {
   run_in team-dms-cortex --cpus 3 --entrypoint sh $IMAGE -c \
     'cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site exec python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8191 >>/work/cortex.log 2>&1' >/dev/null
   wait_for 8191
+}
+
+up() {
+  down
+  if [ -e "$DATA/pg" ]; then
+    old="$DATA/previous-$(date +%H%M%S)"; mkdir -p "$old"
+    for d in pg erp lake work results sock; do [ ! -e "$DATA/$d" ] || mv "$DATA/$d" "$old/"; done
+  fi
+  mkdir -p "$DATA/work" "$DATA/lake" "$DATA/sock" "$DATA/results" "$DATA/pg" "$DATA/erp"
+  secrets; operator_token; envfile; build
+  core
   finish
+}
+
+# The containers again over the data already there: same company, same truth.
+again() {
+  down
+  [ -d "$DATA/pg" ] || { echo "no data to start again on"; exit 1; }
+  rm -f "$DATA/work/ctl/lane" "$DATA"/work/inflight/* "$DATA/sock/shim.sock"
+  envfile; build; core
+  start_api; wait_for 8190
+  echo UP
 }
 
 finish() {
@@ -168,6 +182,7 @@ case "${1:-}" in
   finish) finish ;;
   provision) provision ;;
   up) up ;;
+  again) again ;;
   down) down ;;
   run) shift; run "$@" ;;
   token) operator_token ;;
