@@ -158,10 +158,13 @@ class Install:
         src = self.data / "src"
         for name, url in REPOS.items():
             given = overrides.get(name) or self.cfg.get(f"{name}_dir")
+            if given and Path(given).resolve() == src / name:
+                given = None
             path = Path(given).resolve() if given else src / name
-            if not path.is_dir():
+            if not given and pinned_head(path) != REPO_REFS[name]:
+                # A new install, or a release that pins another commit.
                 say(f"  fetching {name} at {REPO_REFS[name][:8]}")
-                path.mkdir(parents=True)
+                path.mkdir(parents=True, exist_ok=True)
                 git = ["git", "-C", str(path)]
                 self.sh([*git, "init", "-q"], f"clone-{name}")
                 self.sh(
@@ -810,6 +813,17 @@ def restore(inst: Install, source: Path) -> None:
             cfg.pop(key)
     write_private(inst.config_path, json.dumps(cfg, indent=2) + "\n")
     say(f"Restored into {inst.data}. Now run 'install' to fetch the code and start it.")
+
+
+def pinned_head(path: Path) -> str:
+    """The commit a checkout is on, or empty when there is none."""
+    if not (path / ".git").is_dir():
+        return ""
+    done = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )  # fmt: skip
+    return done.stdout.strip() if done.returncode == 0 else ""
 
 
 def find_pg_bin(explicit: str | None) -> str | None:

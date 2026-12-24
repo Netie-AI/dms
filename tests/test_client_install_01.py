@@ -258,3 +258,20 @@ def test_backup_then_restore_brings_state_back(tmp_path, monkeypatch) -> None:
     assert (again.data / "cortex-state" / "packs" / "data" / "dms_ops.db").read_text() == "state"
     with pytest.raises(netie.Stop):
         netie.restore(again, tmp_path / "b.tar.gz")
+
+
+def test_upgrade_moves_an_installed_checkout_to_the_new_pin(tmp_path, monkeypatch) -> None:
+    netie = _installer()
+    inst = netie.Install(tmp_path)
+    inst.cfg = {f"{n}_dir": str(tmp_path / "src" / n) for n in netie.REPOS}
+    ran: list = []
+    monkeypatch.setattr(inst, "sh", lambda cmd, log, **k: ran.append(log))
+    monkeypatch.setattr(inst, "save", lambda: None)
+    monkeypatch.setattr(inst, "build_studio", lambda: None)
+    monkeypatch.setattr(netie, "pinned_head", lambda path: "0" * 40)
+    inst.fetch_and_build({"cortex": None, "openvault": None})
+    assert "checkout-cortex" in ran and "checkout-openvault" in ran
+    ran.clear()
+    monkeypatch.setattr(netie, "pinned_head", lambda path: netie.REPO_REFS[path.name])
+    inst.fetch_and_build({"cortex": None, "openvault": None})
+    assert not [log for log in ran if log.startswith(("clone", "fetch", "checkout"))]
