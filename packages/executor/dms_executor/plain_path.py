@@ -4347,7 +4347,8 @@ def _spellings_tool() -> dict[str, Any]:
         (
             "Every way one column's value is written in the stored data, with the number "
             "of rows using each spelling. Use it when the person asks how something is "
-            "written or spelled, or which variants exist. It is not a count per thing: two "
+            "written or spelled, or which variants exist. Its list is the whole answer: "
+            "to look at values before writing a filter or a count, use peek_sql. It is not a count per thing: two "
             "spellings of one thing stay two lines. DMS writes the answer from the rows."
         ),
         {"table": {"type": "string"}, "column": {"type": "string"}},
