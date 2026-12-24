@@ -1332,6 +1332,7 @@ class _Loop:
         self.unread_sql = ""
         self.unread_told: Finding | None = None
         self.left_out: Finding | None = None
+        self.undecided_told = False
         self.may_leave_out = False
         self._pending_basis: list[str] = []
         self.sql_nudge_asked = False
@@ -1834,6 +1835,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             told=told,
         ),
         sql=statement,
+        key=key,
     )
     if refused:
         return refused
@@ -1894,7 +1896,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             store=not peek and not by_data,
         )
     except Exception as exc:  # noqa: BLE001
-        err = f"{type(exc).__name__}: {str(exc)[:400]}"
+        err = database_error(exc, statement, state.mapped["dialect"])
         result = None
     state.executes += 1
     if err or result is None:
@@ -1989,7 +1991,12 @@ def _tell_once(state: _Loop, key: str, behind: Behind) -> str:
 
 
 def _unread_cells(
-    state: _Loop, *, peek: bool, find: Callable[[Finding | None], Finding | None], sql: str
+    state: _Loop,
+    *,
+    peek: bool,
+    find: Callable[[Finding | None], Finding | None],
+    sql: str,
+    key: str,
 ) -> tuple[str, bool, bool] | None:
     """PARSE-COVERAGE-02 (dms#947): refuse a figure that leaves a filled cell out.
 
@@ -2011,6 +2018,17 @@ def _unread_cells(
         return None
     if state.may_leave_out and found.can_leave_out:
         state.left_out = found
+        return None
+    if found.kind == "undecided":
+        # Every cell was read. The writer hears once that M may be a size, and whatever it
+        # then sends is served with a line that says how M was read.
+        if not peek and not (found.as_size or state.undecided_told or state.picked):
+            state.undecided_told = state.repeat_ok = True
+            state.seen_sql.discard(key)
+            state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
+            return json.dumps({"error": found.hint()}), True, False
+        if not peek:
+            state.unread, state.left_out = None, found
         return None
     state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
     told = json.dumps({"error": found.hint()})
@@ -3876,11 +3894,19 @@ def _normalize_left_join_sql(
                             elif ro in left_joins and ro != j_al and lo == j_al:
                                 chained_parent[j_al] = (ro, rc.name, lc.name, j_tbl)
 
-        projected_left = {
-            own_a
+        # LEFT-ZERO-01: "COALESCE(SUM(s.qty), 0)" says the rows without a match are wanted, so
+        # a filter on s belongs in ON. Without it the statement means what it says: moving the
+        # filter listed every order, blank, for "orders of customers in the north".
+        shown_left = [
+            (own_a, col.find_ancestor(exp.Coalesce, exp.Select))
             for expr in sel.expressions
             for col in expr.find_all(exp.Column)
             if (own_a := _col_owner(col)) in left_joins
+        ]
+        projected_left = {
+            own_a
+            for own_a, _under in shown_left
+            if all(isinstance(u, exp.Coalesce) for o, u in shown_left if o == own_a)
         }
 
         where_node = sel.args.get("where")
@@ -4196,6 +4222,48 @@ def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
     return None
 
 
+#: Errors in which the engine copies the cell it could not read. DuckDB, Postgres, MySQL.
+_ECHOES_A_CELL = frozenset(
+    {
+        "ConversionException",
+        "InvalidInputException",
+        "OutOfRangeException",
+        "DataError",
+        "InvalidTextRepresentation",
+        "InvalidDatetimeFormat",
+        "DatetimeFieldOverflow",
+        "NumericValueOutOfRange",
+    }
+)
+
+
+def database_error(exc: BaseException, sql: str, dialect: str | None, *, width: int = 400) -> str:
+    """What the database said, for the writer and the notes, without a stored cell.
+
+    ``Could not convert string 'RS622XK' to INT32`` names the column instead, which the
+    writer needs and the asker may read (C-LOOP's rule, ``sql_loop.typed_db_error``).
+    """
+    name = type(exc).__name__
+    if name not in _ECHOES_A_CELL:
+        return f"{name}: {str(exc)[:width]}"
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.sql_loop import typed_db_error
+
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
+        columns = {c.name for c in tree.find_all(exp.Column) if c.name}
+    except Exception:  # noqa: BLE001 - no name is the safe answer
+        columns = set()
+    column = typed_db_error(exc, columns).partition(":")[2]
+    where = f" in {column}" if column else ""
+    return (
+        f"{name}: a stored value{where} does not convert to the type this statement casts it "
+        "to. TRY_CAST reads it as NULL instead of stopping."
+    )
+
+
 def _execute(
     path: Path, dialect: str, sql: str, *, store: bool = True
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -4226,7 +4294,7 @@ def _execute(
     except Exception as exc:
         if fired["hit"] or "interrupt" in type(exc).__name__.lower():
             return None, "statement_timeout"
-        return None, f"{type(exc).__name__}: {str(exc)[:400]}"
+        return None, database_error(exc, sql, dialect)
     finally:
         timer.cancel()
         db.close()
@@ -5021,7 +5089,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
-    from dms_executor.envelope import build_answer_envelope, say_each_currency
+    from dms_executor.envelope import build_answer_envelope, say_each_currency, say_one_total
 
     private = personal_output.refusal(state, session_id=session_id)
     if private is not None:
@@ -5173,6 +5241,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             beside = f"{beside} {state.left_out.left_out_line()}".strip()
         rows = _served_rows(state)
         said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
+        said = say_one_total(said, state.question, rows, str(state.sql or ""))
         text = f"{lead}\n{said}\n{beside}".strip()
         text = personal_output.say_withheld(state, text)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)

@@ -236,8 +236,11 @@ def test_cast_error_value_is_absent_from_every_envelope_field_and_feedback(
     # The retry is still useful: it names the error class and the column.
     sent = [fb for fb in cortex.feedback if fb]
     assert sent, "the db error must reach compute_insights as sql_feedback"
-    assert sent[0]["reason"] == f"db_error:ConversionException:{named}"
-    assert env["loop"][0]["outcome"] == f"db_error:ConversionException:{named}"
+    # The cast is now stopped before it runs (TEXT-MONEY-02) where a probe can read the
+    # column; otherwise the engine's own error class comes back.
+    stopped = f"checker:no_parseable_value:The figure {named} reads "
+    for said in (sent[0]["reason"], env["loop"][0]["outcome"]):
+        assert said == f"db_error:ConversionException:{named}" or said.startswith(stopped), said
     for entry in env["loop"]:
         _assert_clean(json.dumps(entry, default=str), [value], where=f"{case} loop")
 
@@ -260,7 +263,10 @@ def test_sku_codes_and_supplier_names_in_cast_errors_are_absent(
         _assert_clean(json.dumps(env, default=str), secrets, where=f"{column} envelope")
         _assert_clean(json.dumps(cortex.feedback, default=str), secrets, where=f"{column} feedback")
         sent = [fb for fb in cortex.feedback if fb]
-        assert sent[0]["reason"] == f"db_error:ConversionException:{column}"
+        said = sent[0]["reason"]
+        assert said == f"db_error:ConversionException:{column}" or said.startswith(
+            f"checker:no_parseable_value:The figure {column} reads "
+        ), said
 
 
 def test_retry_after_a_cast_error_still_recovers_and_carries_no_value(

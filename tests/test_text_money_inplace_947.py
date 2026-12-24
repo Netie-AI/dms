@@ -85,3 +85,51 @@ def test_a_total_over_text_in_a_connected_database(
         assert "301" not in env["text"]
         return
     assert env["abstained"] is False and env["rows"] == rows
+
+
+def test_a_figure_resting_on_an_undecided_m_says_so(
+    rig: Any,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The writer is told once and sends the same SQL again. That is its decision, so the
+    second call is not a repeat, and the answer says how the M was read."""
+    fx = build_trading_company_space(rig.client, tmp_path)
+    root = tmp_path / "sqlite_sources"
+    root.mkdir()
+    monkeypatch.setenv("DMS_SQLITE_SOURCE_ROOT", str(root))
+    con = sqlite3.connect(root / "deals.sqlite")
+    con.execute("create table deals (deal text primary key, cost text)")
+    con.executemany("insert into deals values (?, ?)", [("A", "1.5M"), ("B", "3M")])
+    con.commit()
+    con.close()
+    rig.as_person("mei_sg")
+    source = {
+        "source_id": "src_deals",
+        "alias": "deals_db",
+        "name": "Deals",
+        "kind": "sqlite",
+        "database": "deals.sqlite",
+        "owner_person_id": "mei_sg",
+        "query_person_ids": ["mei_sg"],
+        "location": "Singapore",
+    }
+    made = rig.client.post(f"/v1/spaces/{fx.space_id}/inplace-sources", json=source)
+    assert made.status_code == 201, made.text
+    model = _Writer()
+    model.plan = [
+        "SELECT SUM(TRY_CAST(REPLACE(cost, 'M', '') AS DOUBLE)) AS total FROM deals_db.deals"
+    ]
+    env = run_inplace_ask(
+        "what is the total cost",
+        warehouse=rig.lake,
+        grantable=set(),
+        dialect="duckdb",
+        space_id=fx.space_id,
+        asker="mei_sg",
+        chat=model,
+    )["envelope"]
+    assert_envelope_valid(env)
+    assert "Nothing in the column says" in model.told
+    assert env["abstained"] is False and env["rows"] == [{"total": 4.5}], env["text"]
+    assert "M after a number in cost was read as a unit, not a size." in env["text"]
