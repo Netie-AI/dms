@@ -3,6 +3,7 @@
     python scripts/fde/kit.py init   --engagement acme/
     python scripts/fde/kit.py list
     python scripts/fde/kit.py run    --engagement acme/ --stage all
+    python scripts/fde/kit.py handover --engagement acme/ [--show-values]
 
 ``DMS_FDE_KIT`` must be the digit ``1``. Any other value, including unset,
 ``true``, ``01``, and `` 1 ``, refuses every verb except ``list`` with exit 2
