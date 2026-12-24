@@ -42,3 +42,24 @@ def test_a_full_disk_is_not_called_a_used_up_limit(
             ov_chat._require_budget()
     finally:
         harness_sec.reset_for_tests()
+
+
+def test_locked_vault_is_said_in_the_answer(monkeypatch):
+    from dms_executor import plain_path
+
+    monkeypatch.setattr("dms_core.ov_chat.vault_locked", lambda base="": True)
+    env = plain_path._abstain_env(
+        "How many units?", "OvCallError", space_id=None, session_id=None, ask_back=False
+    )
+    assert env["abstained"] is True
+    assert env["rows"] == []
+    assert "vault is locked" in env["text"]
+    assert "administrator" in env["text"]
+
+
+def test_vault_locked_is_false_without_openvault(monkeypatch):
+    from dms_core.ov_chat import vault_locked
+
+    monkeypatch.delenv("OPENVAULT_URL", raising=False)
+    assert vault_locked() is False
+    assert vault_locked("http://127.0.0.1:1") is False

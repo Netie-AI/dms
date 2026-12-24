@@ -542,6 +542,11 @@ MODEL_SILENT = (
     "The AI model did not answer, so no figure was worked out and none was made up. "
     "Ask again in a minute, and if it keeps happening, tell your administrator."
 )
+#: Said instead when OpenVault reports its vault sealed, for example after a restart.
+VAULT_LOCKED = (
+    "The vault is locked, so no AI model can be called and no figure was worked out. "
+    "Ask your administrator to unlock it."
+)
 #: Reasons that are a model or a time failure. A Yes/No cannot settle any of them.
 MODEL_FAILURES = frozenset(
     {
@@ -4899,6 +4904,7 @@ def _abstain_env(
     text: str | None = None,
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
+    from dms_core.ov_chat import vault_locked
 
     from dms_executor.abstain import build_abstain
     from dms_executor.plain_reasons import plain_text
@@ -4907,7 +4913,10 @@ def _abstain_env(
     stated = text  # a sentence that names tables; the reason table has none
     text = "I could not complete a query for this question."
     code = reason
-    if reason == "OvCallError":
+    if reason in ("OvCallError", "model_unreachable") and vault_locked():
+        code = "vault_locked"
+        text = VAULT_LOCKED
+    elif reason == "OvCallError":
         # The model call failed. Say that, not that the question failed.
         code = "model_unreachable"
         text = MODEL_SILENT

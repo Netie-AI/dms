@@ -9,6 +9,7 @@ import httpx
 import psycopg
 from cortex_client.runtime_check import runtime_health_fields
 from dms_core.control_plane.ready_flow import health_status
+from dms_core.ov_chat import vault_locked
 from fastapi import APIRouter
 
 from dms_api.build_info import build_info
@@ -260,6 +261,9 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     status = health_status(binding.persistent)
     if not prompts.get("ok") and status == "ok":
         status = "degraded"
+    sealed = vault_locked(settings.openvault_url)
+    if sealed:
+        status = "degraded"
     database_down = bool(
         binding.persistent
         and settings.database_url
@@ -302,6 +306,8 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
             "cortex": cortex,
             "openvault": {
                 **ov,
+                "sealed": sealed,
+                **({"hint": "The vault is locked. Ask your administrator."} if sealed else {}),
                 "trust": trust,
                 "root_hint": ov_root,
                 "start_hint": (

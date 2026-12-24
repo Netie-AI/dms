@@ -98,7 +98,10 @@ def _group(step: str, whys: Mapping[str, str]) -> None:
 
 _group(
     ADMIN,
-    {"call_count_unwritable": f"This server cannot write to its disk, {_NO_FIGURE}"},
+    {
+        "call_count_unwritable": f"This server cannot write to its disk, {_NO_FIGURE}",
+        "vault_locked": f"The vault is locked, {_NO_FIGURE}",
+    },
 )
 _group(TOMORROW, {"tenant_budget_denied": f"The daily limit of AI calls is used up, {_NO_FIGURE}"})
 _group(

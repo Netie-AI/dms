@@ -405,6 +405,20 @@ def leave_check_enabled() -> bool:
     return os.environ.get(EGRESS_FLAG, "").strip() == "1"
 
 
+def vault_locked(base: str = "") -> bool:
+    """True only when OpenVault itself says its vault is sealed (no key can be read)."""
+    url = base_url(base)
+    if not url:
+        return False
+    import httpx
+
+    try:
+        response = httpx.get(f"{url}/api/freeroute/status", timeout=1.5)
+        return response.status_code == 200 and response.json().get("sealed") is True
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False
+
+
 def _leave_why(reasons: Any) -> str:
     text = " ".join(str(r) for r in reasons) if isinstance(reasons, list) else ""
     lowered = text.lower()
