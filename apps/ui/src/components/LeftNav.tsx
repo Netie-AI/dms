@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { NavLink } from "react-router-dom";
+import { NavIcon } from "@/components/NavIcon";
 import { useSession } from "@/components/SignInGate";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
 import { featureForPath, useFeatures } from "@/lib/features";
@@ -9,7 +10,7 @@ import { useModalFocus } from "@/lib/useModalFocus";
 import { isLgNow, useIsLg } from "@/lib/viewport";
 import type { AppRole, NavId } from "@/lib/types";
 
-export type NavItem = { id: NavId; label: string; to: string; short: string; hint: string };
+export type NavItem = { id: NavId; label: string; to: string; hint: string };
 
 /**
  * Grouped by the question the user is holding, not by the module that serves it.
@@ -24,15 +25,15 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         id: "business",
         label: "Business",
         to: "/business",
-        short: "B",
+       
         hint: "What needs you this week",
       },
-      { id: "chat", label: "Chat", to: "/", short: "C", hint: "Ask about your data" },
+      { id: "chat", label: "Chat", to: "/", hint: "Ask about your data" },
       {
         id: "context",
         label: "Context",
         to: "/context",
-        short: "Cx",
+       
         hint: "What the AI knows about your business",
       },
     ],
@@ -40,27 +41,27 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Data",
     items: [
-      { id: "spaces", label: "Spaces", to: "/spaces", short: "Sp", hint: "What a question can see" },
+      { id: "spaces", label: "Spaces", to: "/spaces", hint: "What a question can see" },
       {
         id: "library",
         label: "Library",
         to: "/library",
-        short: "L",
+       
         hint: "Every source and where it lives",
       },
       {
         id: "studio",
         label: "Studio",
         to: "/studio",
-        short: "St",
-        hint: "Ingest, promote, quarantine",
+       
+        hint: "Add files and databases",
       },
       {
         id: "ontology",
         label: "Ontology",
         to: "/ontology",
-        short: "O",
-        hint: "Objects, links, actions, metrics",
+       
+        hint: "The names, links and measures answers use",
       },
     ],
   },
@@ -71,29 +72,29 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         id: "amend",
         label: "Amend",
         to: "/amend",
-        short: "Am",
+       
         hint: "Propose and confirm a change",
       },
       {
         id: "audit",
         label: "Audit",
         to: "/audit",
-        short: "Au",
-        hint: "Ledger and chain verification",
+       
+        hint: "The record of what ran, and a check of it",
       },
-      { id: "trust", label: "Trust", to: "/trust", short: "T", hint: "Evidence behind the badges" },
+      { id: "trust", label: "Trust", to: "/trust", hint: "How often answers were right" },
     ],
   },
   {
     title: "Operate",
     items: [
-      { id: "runs", label: "Runs", to: "/runs", short: "R", hint: "Ingest and query progress" },
+      { id: "runs", label: "Runs", to: "/runs", hint: "Progress of imports and questions" },
       {
         id: "admin",
         label: "Admin",
         to: "/admin",
-        short: "Ad",
-        hint: "People, access, compute pools",
+       
+        hint: "People and access",
       },
     ],
   },
@@ -159,26 +160,27 @@ export function LeftNav() {
         id="primary-nav"
         aria-label="Primary"
         data-testid="left-nav"
-        className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--color-line)] bg-[var(--color-panel)] py-3 max-lg:hidden"
+        className="flex w-[4.75rem] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--color-line)] bg-[var(--color-panel)] py-3 max-lg:hidden"
       >
         {visible.map((group, gi) => (
           <div key={group.title} className="flex w-full flex-col items-center gap-1">
-            {gi > 0 && <span className="my-1 h-px w-6 bg-[var(--color-line)]" aria-hidden />}
+            {gi > 0 && <span className="my-1 h-px w-8 bg-[var(--color-line)]" aria-hidden />}
             {group.items.map((item) => (
               <NavLink
                 key={item.id}
                 to={item.to}
                 end={item.to === "/"}
-                title={`${item.label} — ${item.hint}`}
+                title={item.hint}
                 className={({ isActive }) =>
-                  `flex h-8 w-8 items-center justify-center text-[11px] font-semibold tracking-wide ${
+                  `flex min-h-[3.25rem] w-full flex-col items-center justify-center gap-0.5 border-l-2 pr-0.5 text-xs font-medium ${
                     isActive
-                      ? "bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
-                      : "text-[var(--color-ink-muted)] hover:bg-[var(--color-paper-2)]"
+                      ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                      : "border-transparent text-[var(--color-ink-muted)] hover:bg-[var(--color-paper-2)] hover:text-[var(--color-ink)]"
                   }`
                 }
               >
-                {item.short}
+                <NavIcon id={item.id} />
+                <span>{item.label}</span>
               </NavLink>
             ))}
           </div>

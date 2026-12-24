@@ -221,7 +221,7 @@ export function CreateDocsPanel({
       <div className="mt-3 flex flex-wrap gap-2" data-testid="create-docs-hook">
         <button
           type="button"
-          className="text-xs text-[var(--color-accent)] underline-offset-2 hover:underline"
+          className="text-sm text-[var(--color-accent)] underline-offset-2 hover:underline"
           onClick={() => {
             setKind("slides");
             setOpen(true);
@@ -231,7 +231,7 @@ export function CreateDocsPanel({
         </button>
         <button
           type="button"
-          className="text-xs text-[var(--color-accent)] underline-offset-2 hover:underline"
+          className="text-sm text-[var(--color-accent)] underline-offset-2 hover:underline"
           onClick={() => {
             setKind("doc");
             setOpen(true);
@@ -331,7 +331,7 @@ export function CreateDocsPanel({
         ))}
         <button
           type="button"
-          className="mt-2 text-xs underline"
+          className="mt-2 text-sm underline"
           onClick={() => setFewShots((prev) => (prev.length >= 4 ? prev : [...prev, { title: "", text: "" }]))}
         >
           Add example
@@ -341,7 +341,7 @@ export function CreateDocsPanel({
         <button
           type="button"
           disabled={busy || posted.length === 0}
-          className="border border-[var(--color-line)] px-3 py-1 text-xs disabled:opacity-50"
+          className="border border-[var(--color-line)] px-3 py-1 text-sm disabled:opacity-50"
           onClick={() => void preview()}
         >
           Preview outline
@@ -349,7 +349,7 @@ export function CreateDocsPanel({
         <button
           type="button"
           disabled={busy || !run}
-          className="border border-[var(--color-line)] px-3 py-1 text-xs disabled:opacity-50"
+          className="border border-[var(--color-line)] px-3 py-1 text-sm disabled:opacity-50"
           onClick={() => void generate()}
         >
           Confirm and generate
@@ -419,7 +419,7 @@ export function CreateDocsPanel({
               <button
                 type="button"
                 disabled={busy || !instruction.trim()}
-                className="border border-[var(--color-line)] px-3 py-1 text-xs disabled:opacity-50"
+                className="border border-[var(--color-line)] px-3 py-1 text-sm disabled:opacity-50"
                 onClick={() => void applyEdit()}
               >
                 Apply edit

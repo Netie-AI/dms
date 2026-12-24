@@ -43,6 +43,7 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.annotate_types import annotate_types
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from dms_executor.demo_warehouse import SERVING_DIALECT, connect_serving
@@ -440,6 +441,8 @@ class _Statement:
         columns = _columns(cast.this)
         if not columns or cast.this.find(exp.AggFunc, exp.Window, exp.Query):
             return None
+        if not _hands_text(cast.this):
+            return None
         if not any(self._text(c, scope) for c in columns):
             return None
         names = {c.sql().lower() for c in columns}
@@ -772,6 +775,32 @@ def _is_cast(node: Any) -> bool:
     return isinstance(to, exp.DataType) and to.is_type(
         *exp.DataType.NUMERIC_TYPES, *exp.DataType.TEMPORAL_TYPES
     )
+
+
+def _hands_text(node: Any) -> bool:
+    """The value of ``node`` can be the text of a cell, so a cast of it reads that text.
+
+    A comparison, a length or a number of days made from a text column is not its text:
+    ``SUM((status = 'paid')::INT)`` counts rows and reads no number out of ``status``.
+    """
+    if isinstance(node, exp.Paren):
+        return _hands_text(node.this)
+    if isinstance(node, exp.Predicate | exp.Connector | exp.Not | exp.Literal | exp.Boolean):
+        return False
+    if isinstance(node, exp.Case):
+        branches = [i.args.get("true") for i in node.args.get("ifs") or []]
+        return any(_hands_text(b) for b in (*branches, node.args.get("default")) if b)
+    if isinstance(node, exp.If):
+        return any(_hands_text(b) for b in (node.args.get("true"), node.args.get("false")) if b)
+    if isinstance(node, exp.Coalesce):
+        return any(_hands_text(a) for a in (node.this, *node.expressions))
+    if isinstance(node, exp.Func) and not isinstance(node, exp.Cast | exp.Nullif):
+        kind = annotate_types(node.copy(), dialect=SERVING_DIALECT).type
+        if kind is not None and kind.is_type(
+            exp.DataType.Type.BOOLEAN, *exp.DataType.INTEGER_TYPES
+        ):
+            return False
+    return bool(_columns(node))
 
 
 def _reads_number(node: exp.Expression) -> bool:

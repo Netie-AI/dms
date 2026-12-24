@@ -189,4 +189,4 @@ def test_a_reading_card_is_stored_so_a_pick_finds_it(tmp_path: Path) -> None:
     )
     # The question keeps its own words; the reading goes beside it, not into it.
     assert pick.question == "Which airport is doing best?"
-    assert pick.picked == ("Delay", "")
+    assert pick.picked == ("Delay", "", False)

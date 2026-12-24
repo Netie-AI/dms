@@ -75,7 +75,7 @@ function WindowNote({ label, onMore }: { label: string | null; onMore: () => voi
         type="button"
         data-testid="ontology-load-more"
         onClick={onMore}
-        className="border border-[var(--color-line)] px-2 py-0.5 text-xs hover:border-[var(--color-accent)]"
+        className="border border-[var(--color-line)] px-2 py-0.5 text-sm hover:border-[var(--color-accent)]"
       >
         Load more
       </button>
@@ -397,7 +397,7 @@ function ObjectCard({
                     <button
                       type="button"
                       onClick={() => onMetric(m)}
-                      className="border border-[var(--color-line)] px-2 py-0.5 font-mono text-[11px] max-lg:min-h-11 hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+                      className="border border-[var(--color-line)] px-2 py-0.5 font-mono text-sm max-lg:min-h-11 hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
                     >
                       {m}
                     </button>
@@ -542,7 +542,7 @@ export function OntologyPage() {
             type="button"
             data-testid="ontology-retry"
             onClick={reload}
-            className="mt-2 border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+            className="mt-2 border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
           >
             Try again
           </button>
@@ -601,7 +601,7 @@ export function OntologyPage() {
           type="button"
           data-testid="ontology-retry"
           onClick={reload}
-          className="mt-3 border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+          className="mt-3 border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
         >
           Try again
         </button>

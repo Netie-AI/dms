@@ -7,6 +7,15 @@ Append-only. Never edited, only added to. Newest first.
 - **Fixed, with `DMS_SSO=1`.** Create accepts the signed-in session; it asked for a DMS key that sign-in then refused. Drafts, documents, decks, apps and signed files record their Space and maker, and members of the Space reach them. Feedback rows and the runs feed no longer show another Space's questions.
 - **Migration `0020_sign_space`.** Two text columns on `dms.sign_documents`.
 - **Changed.** With `DMS_CREATE_STORE` set, document and deck runs are kept there and outlive a restart.
+- **Fixed, with `DMS_SSO=1`.** An ask no longer tells the model or the person the names of tables this Space does not hold; the lake keeps every Space's uploads in one file. A table of another Space reads as one that does not exist. Sign-in off is unchanged.
+
+## 2026-12-24 - Release 2026-12-24: a total never leaves cells out in silence, and a deployable install
+
+- **#947** A total over text cells is whole, or it is not served, and the person reads which cells could not be read. `DMS_PARSE_COVERAGE=0` turns it off; compose now defaults it to 1.
+- **#980** A refusal says its reason in plain words by default. `DMS_PLAIN_REASONS=0` turns it off.
+- **#1088** The model states whether its result answers the question. A no is never shown as a figure.
+- **Fixed.** Right answers that were withheld: a limit the person typed, two named years written as one range, a month written as 1997-12.
+- **Install.** One command for a team server, backup and restore, sign-in required under compose, a model pin (`DMS_MODEL_PIN_FILE`, unset). Result files are deleted after 30 days; `DMS_RESULT_RETENTION_DAYS=0` keeps them.
 
 ## 2026-12-24 - #1090: privacy judged by the data an answer returns (`DMS_PII_BY_DATA`, off)
 
@@ -19,6 +28,17 @@ Append-only. Never edited, only added to. Newest first.
 - **Changed, with `DMS_SSO=1`.** Every route checks membership (`dms.space_members`, by sign-in email). A route with no stated rule is closed to people. Nobody is a member of an existing Space after an upgrade: an admin adds people with `POST /v1/space-members`. Login off is unchanged.
 - **Added.** `/v1/space-members`, and a test that walks the route table and fails on a route with no rule.
 - **Fixed.** Compose passes `DMS_CONNECT_AUTH`, `DMS_HARNESS_SEC`, `DMS_PLAIN_REASONS`, `DMS_PARSE_COVERAGE`, `DMS_SOURCES_PAGE` and the data-file settings (dms#904).
+
+## 2026-12-24 - Studio reads finished: rail, sizes, wording, no 404 probes (#841, #842, #843, #844)
+
+- **#841** The collapsed rail shows an icon and a name for each page. The phone tabs use the same icons.
+- **#842** Text is at least 12px at every width, answer text and buttons 14px or more. Controls are at least 32px high on a desktop, 44px on a phone or tablet. A visible focus ring, and white text no longer sits on the bright green fill in Operate mode.
+- **#843** No "mock" wording. Create app, doc and slides open a side panel that says what it makes and what to do next; it sits below the demo banner and never covers it. Doc and slides now save from a button in the panel, not on the menu click. ACL, DATABASE_URL, "envelope" and Space ids are plain words now, or gone. The Library folder names still come from the API.
+- **#844** `GET /v1/features` also reports `feedback`, `skills`, `skill_runner` and `estate_catalog`. Studio asks for those routes only when they are on. `GET /v1/auth/me` is still asked on each load and answers 404 while sign-in is off: that is the sign-in check and was left alone.
+- **Answer layout on a desktop.** The answer comes first, then one row: Download Excel, Chart, View SQL, Share answer and More, which opens every other tool in place. A refusal or an ask-back shows only the tools that work without a result, as a phone already did. Loss: the Excel, Word and slides copy of a refusal has no button now.
+- **Tables and bar charts.** Numbers line up on the right, and one column shows one number of decimals (184,320.50, 142,880.00). Display only: exports and stored values are unchanged.
+- **Fixed.** The Sources pane showed each source's share (1 divided by the number of sources) as an amount in RM. It now shows the row count only.
+- **Fixed.** The upload receipt and Runs say what was found in a file in sentences. A loaded file is never told to load again, and the storage note that could name another Space is not shown.
 
 ## 2026-12-23 - HARNESS-BUDGET-01: model calls work inside a daily limit with DMS_HARNESS_SEC=1
 

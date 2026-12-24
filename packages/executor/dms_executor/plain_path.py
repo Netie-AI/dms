@@ -63,6 +63,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+from dms_core.request_owner import sign_in_on
+
 from dms_executor import answer_check, answer_declared, onto_struct, parse_coverage, personal_output
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import serving_deadline_missed
@@ -467,6 +469,7 @@ def schema_map(
         _onto_key(ontology_items),
         _stored_links_key(space_id),
         _onto_struct_on(),
+        sign_in_on(),
     )
     with _LOCK:
         hit = _CACHE.get(key)
@@ -823,8 +826,12 @@ def _build_map(
             if not table.split(".")[-1].startswith("_")
         ]
         names = [table for table in all_tables if _is_granted(table, grantable, db.dialect)]
+        # SPACE-ACCESS-02 (dms#268): the lake holds every Space's tables. With sign-in on,
+        # the prompt, the refusal and the trace name none that this Space does not hold.
         ungranted = [
-            table for table in all_tables if not _is_granted(table, grantable, db.dialect)
+            table
+            for table in all_tables
+            if not sign_in_on() and not _is_granted(table, grantable, db.dialect)
         ]
         raw_members, group_files, member_to_group = _grouped_info_from_con(db, space_id)
         tables: dict[str, dict[str, Any]] = {}
