@@ -72,6 +72,7 @@ from dms_executor.plain_path import (
     _served_text,
     _stop_code,
     _system_message,
+    _tell_once,
     _text_of,
     _tool,
     _tool_calls,
@@ -93,6 +94,7 @@ from dms_executor.plain_path import (
 )
 from dms_executor.plain_path import enabled as plain_enabled
 from dms_executor.plain_reasons import plain_text
+from dms_executor.row_notices import notices
 
 PROMPT_ROWS_WINDOW = 100
 
@@ -801,6 +803,10 @@ def _handle_run_sql(
     )
     if unread:
         return unread
+    if not peek:
+        told = _tell_once(state, key, notices(res.sql_used, _space_source(state.catalog)))
+        if told:
+            return told, True, False
 
     # If the query reads from the Space's own People-Aware Data Map tables, allow
     # directory colleague names/channels to unmask on the served envelope.
@@ -1120,7 +1126,10 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             )
             return _stamp_meta(_restore(env, text=text, rows=[], served=False), state)
 
-        served_text = personal_output.say_withheld(state, _served_text(state).strip())
+        beside = " ".join(item.line() for item in state.notices)
+        served_text = personal_output.say_withheld(
+            state, f"{_served_text(state).strip()}\n{beside}".strip()
+        )
         served_rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")
