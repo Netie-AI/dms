@@ -245,9 +245,8 @@ def test_a_database_outage_is_said_plainly_and_signs_nobody_out():
 
 
 def test_a_sign_out_the_database_cannot_save_is_a_503_not_a_500(monkeypatch):
-    from fastapi import HTTPException
-
     from dms_api.routes import auth_sso as route
+    from fastapi import HTTPException
 
     class Stuck(Kept):
         def drop(self, digest):
