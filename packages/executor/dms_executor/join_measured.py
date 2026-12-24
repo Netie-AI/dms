@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -111,10 +112,16 @@ class MeasuredLink:
     checked: int
 
     def line(self) -> str:
+        """Said to the reader, so without the schema or the upload's id in the name."""
+        child, parent = _shown(self.child), _shown(self.parent)
         return (
-            f"{self.child} and {self.parent} are linked by {self.column} and {self.key}: "
-            f"{self.found} of {self.checked} codes checked were found."
+            f"Matched {child} ({_shown(self.column)}) with {parent} ({_shown(self.key)}): "
+            f"{self.found} of {self.checked} values checked were found."
         )
+
+
+def _shown(name: str) -> str:
+    return re.sub(r"_[0-9a-f]{8}$", "", name.rsplit(".", 1)[-1]).replace("_", " ")
 
 
 #: Different codes read from the side that points, and the share that has to be found.
