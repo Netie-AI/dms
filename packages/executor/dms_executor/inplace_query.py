@@ -1227,6 +1227,7 @@ def build_space_catalog(
         "masker": masker,
         "token_columns": token_columns,
         "secret_resolver": secret_resolver,
+        "key_unique": {},
     }
     if mysql_dialect.enabled():
         read = mysql_dialect.space_read_dialect(
@@ -1604,6 +1605,21 @@ def _verify_parent_key_unique(
     info: Mapping[str, Any],
     key_cols: Sequence[str],
 ) -> bool:
+    """``_measure_key_unique``, once per key for the ask this catalog was built for."""
+    seen = catalog.get("key_unique")
+    at = (str(info.get("name")), tuple(key_cols))
+    if not isinstance(seen, dict):
+        return _measure_key_unique(catalog, info, key_cols)
+    if at not in seen:
+        seen[at] = _measure_key_unique(catalog, info, key_cols)
+    return bool(seen[at])
+
+
+def _measure_key_unique(
+    catalog: Mapping[str, Any],
+    info: Mapping[str, Any],
+    key_cols: Sequence[str],
+) -> bool:
     """Verify parent key uniqueness & non-nullness via a pushed-down 1-row scalar query."""
     if not key_cols:
         return False
@@ -1861,6 +1877,9 @@ def _check_cross_source_joins(
     catalog: Mapping[str, Any],
     referenced: Mapping[str, dict[str, Any]],
 ) -> str | None:
+    # Only links between tables this statement reads can justify its joins. Measuring
+    # the rest cost 39 of 41 seconds on one question over a wide schema.
+    read = {str(info["name"]).casefold() for info in referenced.values()}
     onto = Ontology()
     names: dict[str, str] = {}
     key_candidates: dict[str, list[str]] = {}
@@ -1869,7 +1888,7 @@ def _check_cross_source_joins(
             continue
         name = str(info["name"])
         obj_key = _object_key(info)
-        if not obj_key:
+        if not obj_key and name.casefold() in read:
             # Check single natural key column ending in _code / _id / sku if unique
             for col in info.get("columns", []):
                 cname = str(col["name"])
@@ -1943,10 +1962,7 @@ def _check_cross_source_joins(
         child_info = catalog["tables"].get(link.from_object.casefold())
         if parent_info is None or child_info is None:
             continue
-        if (
-            link.to_object.casefold() not in referenced
-            and link.from_object.casefold() not in referenced
-        ):
+        if link.to_object.casefold() not in read or link.from_object.casefold() not in read:
             continue
         if _verify_parent_key_unique(catalog, parent_info, link.to_columns):
             is_1to1 = bool(

@@ -251,3 +251,28 @@ def test_random_rows_never_give_a_total_that_counts_a_customer_twice(space: Any)
             served += 1
             assert rows == [(truth,)], (sql, orders, badges, credit)
     assert served > 10 and refused > 10, (served, refused)
+
+
+def test_a_key_is_measured_once_and_only_for_tables_that_are_read(
+    space: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_executor import inplace_query
+
+    asked: list[tuple[str, tuple[str, ...]]] = []
+    real = inplace_query._measure_key_unique
+
+    def spy(catalog: Any, info: Any, cols: Any) -> bool:
+        asked.append((str(info["name"]).lower(), tuple(cols)))
+        return real(catalog, info, cols)
+
+    monkeypatch.setattr(inplace_query, "_measure_key_unique", spy)
+    own, space_id = space
+    catalog = build_space_catalog(
+        space_id=space_id, warehouse=own.lake, lake_grantable=set(), caller_person_id="mei_sg"
+    )
+    sql, rows = RIGHT["customer_of_the_largest_order"]
+    for _ in range(2):
+        out = execute_space_sql(sql, catalog).rows
+        assert [tuple(r.values()) for r in out] == rows
+    assert asked and len(asked) == len(set(asked))
+    assert {name for name, _cols in asked} <= {C, R}

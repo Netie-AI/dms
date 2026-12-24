@@ -60,16 +60,11 @@ def source_unique(catalog: Mapping[str, Any]) -> Unique:
     """Whether a table's columns name one row, measured where the table lives."""
     from dms_executor.inplace_query import _verify_parent_key_unique
 
-    known: dict[tuple[str, frozenset[str]], bool] = {}
-
     def unique(info: Mapping[str, Any], keys: frozenset[str]) -> bool:
         names = {str(c["name"]).lower(): str(c["name"]) for c in info.get("columns") or []}
         if not keys or not keys <= set(names):
             return False
-        at = (str(info["name"]).lower(), keys)
-        if at not in known:
-            known[at] = _verify_parent_key_unique(catalog, info, [names[k] for k in sorted(keys)])
-        return known[at]
+        return _verify_parent_key_unique(catalog, info, [names[k] for k in sorted(keys)])
 
     return unique
 
