@@ -16,7 +16,7 @@ from typing import Any
 from dms_core import ov_line
 
 MAX_ENV = "DMS_ASK_MAX_IN_FLIGHT"
-MAX_ASKS = 100
+MAX_ASKS = 60
 #: Worker threads kept for everything that is not an ask.
 SPARE_THREADS = 40
 ASK_PATHS = ("/v1/chat/ask", "/v1/chat/clarify/pick", "/v1/studio/chat")
