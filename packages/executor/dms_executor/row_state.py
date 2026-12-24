@@ -16,6 +16,8 @@ from typing import Any, NamedTuple
 import sqlglot
 from sqlglot import exp
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
+
 ROW_CAP = 20
 
 
@@ -103,7 +105,7 @@ def read(sql: str, dialect: str, rows: Sequence[Mapping[str, Any]]) -> Verdict |
     """None: no second basis in this SQL. Otherwise the labelled text, or refuse."""
 
     try:
-        tree = sqlglot.parse_one(sql, read=dialect or "duckdb")
+        tree = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
     except sqlglot.errors.SqlglotError:
         return None
     found = [split for node in tree.find_all(exp.Filter, exp.AggFunc) if (split := _split(node))]

@@ -708,6 +708,7 @@ def _source_pack(session: dict[str, Any], context: dict[str, Any] | None) -> dic
         actor=str(session.get("actor") or ""),
         kind=str(session.get("kind") or ""),
         granted=granted,
+        space_id=str(session.get("space_id") or ""),
         chat_ids=list(context.get("chat_ids") or []),
         project_id=str(context.get("project_id") or ""),
         questionnaire=context.get("questionnaire")
@@ -1640,6 +1641,17 @@ def _load(session_id: str) -> dict[str, Any]:
     return loaded
 
 
+def draft_owner(session_id: str) -> tuple[str, str] | None:
+    """(Space, maker) from the stored session, for the access check."""
+    if re.fullmatch(r"[a-f0-9]{32}", session_id) is None:
+        return None
+    try:
+        held = _load(session_id)
+    except (CreateProblem, OSError, ValueError):
+        return None
+    return str(held.get("space_id") or ""), str(held.get("actor") or "")
+
+
 def _store_dir() -> Path:
     raw = os.environ.get(STORE_ENV, "").strip()
     if not raw:
@@ -1655,12 +1667,20 @@ def _warehouse() -> Path:
 
 
 def _grantable(space_id: str, warehouse: Path) -> set[str]:
+    from dms_core.request_owner import person_bound
+
     raw = os.environ.get(GRANTS_ENV, "").strip()
-    if raw:
-        return {part.strip() for part in raw.split(",") if part.strip()}
+    named = {part.strip() for part in raw.split(",") if part.strip()}
+    if named and not person_bound():
+        return named
     from dms_executor import Executor
 
-    return set(Executor(cortex=None, warehouse_path=warehouse).grantable_tables(space_id=space_id))
+    space = set(
+        Executor(cortex=None, warehouse_path=warehouse).grantable_tables(space_id=space_id)
+    )
+    # SPACE-ACCESS-02: the operator's list is for the whole install. A signed-in
+    # person gets the part of it their Space holds.
+    return named & space if named else space
 
 
 def _ontology() -> list[dict[str, str]]:

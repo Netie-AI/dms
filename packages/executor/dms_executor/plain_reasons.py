@@ -276,6 +276,10 @@ _group(
         "value_lookalike": (
             f"A filter in your question leaves out similar stored values, {_NO_FIGURE}"
         ),
+        "row_state_unlabelled": (
+            f"The query counted the same figure two ways and I could not "
+            f"tell which is which, {_NO_FIGURE}"
+        ),
         "shared_name": (
             f"One name is held by more than one record, and they were counted apart, {_NO_FIGURE}"
         ),

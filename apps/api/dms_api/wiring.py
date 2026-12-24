@@ -462,6 +462,15 @@ def feedback_reviews() -> list[dict[str, Any]]:
     return dms_executor.feedback_loop.review_rows()
 
 
+def feedback_review_space(review_id: str) -> str | None:
+    return dms_executor.feedback_loop.review_space(review_id)
+
+
+def create_draft_owner(session_id: str) -> tuple[str, str] | None:
+    """(Space, maker) of a Create session file. None when there is no such session."""
+    return dms_executor.create_draft_owner(session_id)
+
+
 def sql_source_describe(
     *,
     kind: str,

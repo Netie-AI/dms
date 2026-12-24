@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any, Literal
 
+from dms_core.control_plane.spaces import member_email
 from dms_core.request_owner import owner_key
 from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -41,6 +42,8 @@ from dms_api import auth_sso
 
 logger = logging.getLogger(__name__)
 
+#: What an id leads to: its Space, or (Space, maker) of a draft. None: no such thing.
+Finder = Callable[[Request, dict[str, Any]], "str | tuple[str, str] | None"]
 Kind = Literal["open", "space", "maybe", "listed", "found", "envelope", "closed"]
 
 
@@ -55,12 +58,16 @@ class Rule:
     - ``found``: ``find`` turns the id in the request into its Space first.
     - ``envelope``: the posted answer names its Space.
     - ``closed``: people are refused. ``why`` is the known gap.
+
+    ``change`` (SPACE-ACCESS-02): on a draft or a document, any member of its Space
+    may read; changing it is for the person who made it, or a steward of the Space.
     """
 
     kind: Kind
     why: str = ""
-    find: Callable[[Request, dict[str, Any]], str | None] | None = None
+    find: Finder | None = None
     missing: Any = None
+    change: bool = False
 
 
 # --- ids that lead to a Space ----------------------------------------------------
@@ -170,6 +177,87 @@ def _by_proposal(request: Request, body: dict[str, Any]) -> str | None:
     )
 
 
+def _path(request: Request, name: str) -> str:
+    return str(request.path_params.get(name) or "")
+
+
+def _by_session(request: Request, _body: dict[str, Any]) -> tuple[str, str] | None:
+    from dms_api.wiring import create_draft_owner
+
+    return create_draft_owner(_path(request, "session_id"))
+
+
+def _by_app(request: Request, _body: dict[str, Any]) -> tuple[str, str] | None:
+    from dms_core.create_app.harness import app_owner
+
+    return app_owner(_path(request, "app_id"))
+
+
+def _by_doc_run(request: Request, _body: dict[str, Any]) -> tuple[str, str] | None:
+    from dms_api.routes.create_docs import find_run
+
+    held = find_run(_path(request, "run_id"))
+    return None if held is None else (str(held.get("space_id") or ""), str(held.get("maker") or ""))
+
+
+def _by_deck(request: Request, _body: dict[str, Any]) -> tuple[str, str] | None:
+    from dms_core.studio_workflows.deck import load_deck
+
+    held = load_deck(_path(request, "run_id"))
+    return None if held is None else (str(held.get("space_id") or ""), str(held.get("maker") or ""))
+
+
+def _by_answers(_request: Request, body: dict[str, Any]) -> str | None:
+    """The one Space every posted answer names. A document does not mix Spaces."""
+    answers = body.get("answers")
+    named = {
+        str(a.get("space_id") or "") if isinstance(a, dict) else ""
+        for a in (answers if isinstance(answers, list) else [])
+    }
+    return named.pop() if len(named) == 1 else None
+
+
+def _by_document(name: str) -> Finder:
+    """The document an id in the path (or the posted signer) leads to."""
+
+    def find(request: Request, body: dict[str, Any]) -> tuple[str, str] | None:
+        from dms_api.routes.sign import owner_of
+        from dms_api.settings import get_settings
+
+        value = _path(request, "token" if name == "share_token" else name)
+        if name == "signer_id":
+            value = str(body.get("signer_id") or "")
+        if not value:
+            return None
+        return owner_of(request, str(get_settings().dms_tenant_id), **{name: value})
+
+    return find
+
+
+def _by_pin(request: Request, body: dict[str, Any]) -> str | None:
+    from dms_api.deps import get_ask_service
+    from dms_api.wiring import pin_owner_space
+
+    ask, asset = get_ask_service(request), _path(request, "asset_id")
+    if asset:
+        return pin_owner_space(ask, asset_id=asset)
+    return pin_owner_space(ask, token=str(body.get("token") or ""))
+
+
+def _by_review(request: Request, _body: dict[str, Any]) -> str | None:
+    from dms_api.wiring import feedback_review_space
+
+    return feedback_review_space(_path(request, "review_id"))
+
+
+def _by_decision(request: Request, _body: dict[str, Any]) -> str | None:
+    from dms_api.routes.actions import _peek_decision
+    from dms_api.settings import get_settings
+
+    held = _peek_decision(get_settings(), _path(request, "decision_id"))
+    return None if held is None or not held.get("space_id") else str(held["space_id"])
+
+
 #: A found card that names no Space (see ``_card``).
 NO_SPACE = "-"
 
@@ -191,8 +279,13 @@ def _closed(why: str) -> Rule:
     return Rule("closed", why)
 
 
-def _found(find: Callable[[Request, dict[str, Any]], str | None], missing: Any) -> Rule:
-    return Rule("found", find=find, missing=missing)
+def _found(find: Finder, missing: Any, *, change: bool = False) -> Rule:
+    return Rule("found", find=find, missing=missing, change=change)
+
+
+def _draft(find: Finder, missing: Any) -> tuple[Rule, Rule]:
+    """(read, change) of one kind of draft."""
+    return _found(find, missing), _found(find, missing, change=True)
 
 
 _STATUS = _open("says whether a feature is on")
@@ -206,8 +299,16 @@ _CONNECT = _closed("the service bearer's own connect routes")
 _PATH = _closed("takes a server file path or a pack id with no Space on record")
 _ENGINE = _closed("the engine answers from its own catalog and takes no DMS membership")
 _NO_SPACE_ON_ID = _closed("the id carries no Space yet")
-_CREATE = _closed("Create drafts, apps and documents are not tied to a member yet")
-_SIGN = _closed("signed documents are not tied to a Space")
+
+#: The code each of these already answers for an id it does not know.
+_SESSION, _SESSION_CHANGE = _draft(_by_session, "session_missing")
+_APP, _APP_CHANGE = _draft(_by_app, "app_missing")
+_DOC_RUN, _DOC_RUN_CHANGE = _draft(_by_doc_run, "run_not_found")
+_DOCUMENT, _DOCUMENT_CHANGE = _draft(_by_document("document_id"), "document_unknown")
+_ENVELOPE, _ENVELOPE_CHANGE = _draft(_by_document("envelope_id"), "envelope_unknown")
+_SHARED, _SHARED_CHANGE = _draft(_by_document("disclosure_id"), "disclosure_unknown")
+_PIN = _found(_by_pin, {"code": "pin_not_found"})
+_BRAND = _open("the company's brand guide: a steward's change, no Space data")
 _UNSCOPED = _closed("reads or changes every Space's records at once")
 
 #: ``module.function`` of each endpoint. The path is not the key: one endpoint can
@@ -337,7 +438,7 @@ RULES: dict[str, Rule] = {
     "actions.list_action_objects": SPACE,
     "actions.list_action_decisions": SPACE,
     "actions.get_action_decision": SPACE,
-    "actions.revert_action_decision": _NO_SPACE_ON_ID,
+    "actions.revert_action_decision": _found(_by_decision, {"code": "decision_not_found"}),
     "onto_review.read_review": SPACE,
     "onto_review.propose": SPACE,
     "onto_review.propose_need": SPACE,
@@ -404,16 +505,62 @@ RULES: dict[str, Rule] = {
     "insight_proof.insight_proof_run": SPACE,
     "insight_proof.insight_proof_pins": SPACE,
     "insight_proof.insight_proof_pin_preview": SPACE,
-    "insight_proof.insight_proof_pin_confirm": _NO_SPACE_ON_ID,
-    "insight_proof.insight_proof_pin_replay": _NO_SPACE_ON_ID,
-    "insight_proof.insight_proof_pin_revoke": _NO_SPACE_ON_ID,
+    "insight_proof.insight_proof_pin_confirm": _PIN,
+    "insight_proof.insight_proof_pin_replay": _PIN,
+    "insight_proof.insight_proof_pin_revoke": _PIN,
     "feedback.post_thumb": SPACE,
     "feedback.post_fix": SPACE,
     "feedback.post_review": SPACE,
     "feedback.post_report": SPACE,
-    "feedback.post_approve": _NO_SPACE_ON_ID,
-    "feedback.list_feedback_audit": _UNSCOPED,
-    "feedback.list_feedback_reviews": _UNSCOPED,
+    "feedback.post_approve": _found(_by_review, "review_not_found"),
+    "feedback.list_feedback_audit": LISTED,
+    "feedback.list_feedback_reviews": LISTED,
+    # Create: drafts, documents, decks and apps
+    "studio_create.get_guide": _BRAND,
+    "studio_create.put_guide": _BRAND,
+    "studio_create.list_context": LISTED,
+    "studio_create.save_chat": SPACE,
+    "studio_create.save_project": SPACE,
+    "studio_create.share_context": LISTED,
+    "studio_create.open_session": SPACE,
+    "studio_create.read_session": _SESSION,
+    "studio_create.generate_session": _SESSION_CHANGE,
+    "studio_create.run_session": _SESSION_CHANGE,
+    "studio_create.edit_session": _SESSION_CHANGE,
+    "studio_create.restore_session": _SESSION_CHANGE,
+    "studio_create.confirm_file": _SESSION_CHANGE,
+    "studio_apps.generate": SPACE,
+    "studio_apps.chain_from_answer": SPACE,
+    "studio_apps.read_app": _APP,
+    "studio_apps.preview": _APP,
+    "studio_apps.query_sql": _APP,
+    "studio_apps.publish": _APP_CHANGE,
+    "studio_apps.dry_run": _APP_CHANGE,
+    "studio_apps.confirm": _APP_CHANGE,
+    "studio_apps.chain": _APP_CHANGE,
+    "create_docs.create_docs_run": _found(
+        _by_answers, {"code": "space_required", "message": "Pick one of your Spaces first."}
+    ),
+    "create_docs.create_docs_generate": _DOC_RUN_CHANGE,
+    "create_docs.create_docs_edit": _DOC_RUN_CHANGE,
+    "studio_workflows.recommend_actions": SPACE,
+    "studio_workflows.create_docs_runs": SPACE,
+    "studio_workflows.download_deck": _found(_by_deck, "run_not_found"),
+    # signing
+    "sign.draft_document": SPACE,
+    "sign.create_envelope": SPACE,
+    "sign.add_signer": _ENVELOPE_CHANGE,
+    # The signer, who need not be the maker. The service checks they are that signer.
+    "sign.sign_envelope": _ENVELOPE,
+    "sign.sign_with_link": _found(_by_document("signer_id"), "signer_unknown"),
+    "sign.document_file": _DOCUMENT,
+    "sign.document_audit": _DOCUMENT,
+    "sign.disclose_document": _DOCUMENT_CHANGE,
+    "sign.revoke_disclosure": _SHARED_CHANGE,
+    "sign.disclosure_access": _SHARED,
+    "sign.read_share": _found(_by_document("share_token"), "disclosure_unknown"),
+    "sign.verify_json": _open("checks the bytes it was sent; names a document only to its Space"),
+    "sign.verify_upload": _open("checks the bytes it was sent; names a document only to its Space"),
     "webhooks.register_webhook": SPACE,
     "webhooks.list_webhooks": SPACE,
     "webhooks.fetch_proof": SPACE,
@@ -464,11 +611,6 @@ RULES: dict[str, Rule] = {
 #: Whole modules whose every endpoint is the same known gap.
 CLOSED_MODULES: dict[str, Rule] = {
     "ready": _closed("company set-up, done by the operator with the service bearer"),
-    "sign": _SIGN,
-    "studio_apps": _CREATE,
-    "studio_create": _CREATE,
-    "studio_workflows": _CREATE,
-    "create_docs": _CREATE,
     "onto_readiness": _closed("works on a posted snapshot with no Space check"),
     "ml_insights": _closed("works on posted rows with no Space check"),
 }
@@ -512,6 +654,18 @@ def note_answer(request: Request, body: Any) -> None:
     if space is None and isinstance(body, dict):
         space = body.get("space_id")
     note_issued(body, space if isinstance(space, str) else None)
+
+
+def person_email() -> str | None:
+    """The signed-in person, as recorded on what they make. Same after a restart."""
+    person = _person()
+    return member_email(person.email) if person is not None else None
+
+
+def _maker_or_steward(maker: str) -> bool:
+    return person_role() in {"steward", "admin"} or (
+        bool(maker) and member_email(maker) == person_email()
+    )
 
 
 def person_role() -> str | None:
@@ -589,11 +743,21 @@ def _decide(request: Request, rule: Rule | None, body: dict[str, Any]) -> str | 
     if not _member_of_all(request, [s for at in named.values() for s in at]):
         raise _refuse(rule.missing or _NOT_FOUND)
     if rule.kind == "found" and rule.find is not None:
-        space = rule.find(request, body)
+        held = rule.find(request, body)
+        space, maker = held if isinstance(held, tuple) else (held, "")
         if space == NO_SPACE:
             return None
-        if space is None or not _member_of_all(request, [space]):
+        # No Space on record is the same answer as no such id.
+        if not space or not _member_of_all(request, [space]):
             raise _refuse(rule.missing)
+        if rule.change and not _maker_or_steward(maker):
+            raise _refuse(
+                {
+                    "code": "maker_only",
+                    "message": "Only the person who made this, or a steward, can change it.",
+                },
+                403,
+            )
         return space
     if rule.kind == "envelope":
         envelope = body.get("envelope")

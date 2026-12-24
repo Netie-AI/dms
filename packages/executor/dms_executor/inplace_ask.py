@@ -17,6 +17,7 @@ from typing import Any
 from dms_core.ids import mint_id
 from dms_core.model_pin import says_fallback
 from dms_core.people_map import space_map_store
+from dms_core.request_owner import sign_in_on
 
 from dms_executor import (
     answer_check,
@@ -28,7 +29,7 @@ from dms_executor import (
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
-from dms_executor.envelope import build_answer_envelope
+from dms_executor.envelope import build_answer_envelope, say_each_currency
 from dms_executor.inplace_query import (
     InplaceExecutionResult,
     InplaceQueryError,
@@ -73,6 +74,7 @@ from dms_executor.plain_path import (
     _served_text,
     _stop_code,
     _system_message,
+    _tell_once,
     _text_of,
     _tool,
     _tool_calls,
@@ -94,6 +96,7 @@ from dms_executor.plain_path import (
 )
 from dms_executor.plain_path import enabled as plain_enabled
 from dms_executor.plain_reasons import plain_text
+from dms_executor.row_notices import notices, unstored_currency
 
 PROMPT_ROWS_WINDOW = 100
 
@@ -803,6 +806,10 @@ def _handle_run_sql(
     )
     if unread:
         return unread
+    if not peek:
+        said = _tell_once(state, key, notices(res.sql_used, _space_source(state.catalog)))
+        if said:
+            return said, True, False
 
     # If the query reads from the Space's own People-Aware Data Map tables, allow
     # directory colleague names/channels to unmask on the served envelope.
@@ -928,6 +935,8 @@ def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, boo
 
 
 def _lake_has_ungranted_table(warehouse: Any, missing_tbl: str) -> bool:
+    if sign_in_on():
+        return False  # another Space's table reads as one that does not exist (dms#268)
     if not missing_tbl or warehouse is None or not Path(warehouse).is_file():
         return False
     low = missing_tbl.casefold()
@@ -1103,9 +1112,14 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         )
         if fig_fail and recover(state):
             checked = _joined_answer(state).strip()
-        if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
-            reason = state.failed or NOT_IN_ROWS
-            text = refusal_text(reason)
+        unstored = unstored_currency(checked, state.stored_codes)
+        if (
+            unstored
+            or not checked
+            or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}
+        ):
+            reason = "currency_mismatch" if unstored else state.failed or NOT_IN_ROWS
+            text = unstored or refusal_text(reason)
             env = build_abstain(
                 reason=reason,
                 question=state.question,
@@ -1122,8 +1136,10 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             )
             return _stamp_meta(_restore(env, text=text, rows=[], served=False), state)
 
-        served_text = personal_output.say_withheld(state, _served_text(state).strip())
+        beside = " ".join(item.line() for item in state.notices)
         served_rows = _served_rows(state)
+        said = say_each_currency(_served_text(state).strip(), served_rows, str(res.sql_used or ""))
+        served_text = personal_output.say_withheld(state, f"{said}\n{beside}".strip())
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")
         grounded = [t for s in res.sources_touched for t in s.get("tables", [])]
