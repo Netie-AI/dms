@@ -63,6 +63,35 @@ def test_a_long_retry_after_is_capped_then_one_probe_goes(monkeypatch):
     assert ov_line.LINE.take_turn("ben", time.monotonic() + 0.4)
 
 
+def test_a_probe_that_never_sent_does_not_keep_the_line_shut(monkeypatch):
+    """A spent ask took the probe turn and raised before sending; nobody else could go."""
+    monkeypatch.setenv("DMS_BUSY_WAIT_S", "1")
+    sent: list[str] = []
+
+    def post(url, **_kw):
+        sent.append(url)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    def call(deadline):
+        return ov_chat.post_chat(
+            {"messages": []},
+            egress=EGRESS,
+            url="http://ov.test/v1/chat/completions",
+            api_key="ov_test",
+            upstream_s=1.0,
+            deadline=deadline,
+            post=post,
+        )
+
+    ov_line.LINE.hold(3600)
+    with pytest.raises(ov_chat.OvCallError):
+        call(time.monotonic() - 1)
+    assert sent == []
+    ov_line._ASK_END.set(None)
+    call(time.monotonic() + 3)
+    assert len(sent) == 1
+
+
 # 3. health does not stand behind the asks
 def test_asks_over_the_bound_are_told_too_busy_and_health_still_answers(monkeypatch):
     monkeypatch.setenv("DMS_ASK_MAX_IN_FLIGHT", "3")

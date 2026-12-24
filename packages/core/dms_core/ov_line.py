@@ -103,6 +103,13 @@ class Line:
             self._probing = False
             self._cond.notify_all()
 
+    def gave_up(self) -> None:
+        """A turn was taken and nothing was sent: the next one waiting is the probe."""
+        with self._cond:
+            if self._probing:
+                self._probing, self._probe_due = False, True
+            self._cond.notify_all()
+
     def _first(self) -> object:
         # Never served sorts before any turn; ties keep arrival order.
         person = min(self._waiting, key=lambda p: self._served.get(p, -1))

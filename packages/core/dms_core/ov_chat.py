@@ -1106,6 +1106,8 @@ def _post_chat(
         attempt += 1
         left = end - time.monotonic()
         if left <= 0:
+            if waiting:
+                ov_line.LINE.gave_up()
             raise OvCallError(CODE_DEADLINE, attempts=attempt - 1)
         # OpenVault clamps the queue wait at 120 s itself (OV#201). Say so here
         # too, and never let one send run past the caller's deadline.
