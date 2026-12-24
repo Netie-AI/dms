@@ -5,8 +5,8 @@ Eleven people of an invented company, played by Sonnet 5.6, brought 50 needs. Th
 office files and one 138 MB export. The truth was worked out in SQL, never by a model.
 Kit: `scripts/verify/mock_users.py`, `scripts/verify/mock_company/`.
 
-Release head `482e236f`: 30 of 30 needs asked were right. The other 20 were right on
-`6db8df69`, or on `bd480e69` where the later head did not ask them. First round, on
+Release head `482e236f`: 31 of 31 needs asked were right. The other 19 were right on
+`6db8df69`, one wording commit earlier. First round, on
 `b278936e`: 43 marked right, one of those wrongly, 6 unanswered.
 
 | Expected | Actual before | Root cause class | Repro |
