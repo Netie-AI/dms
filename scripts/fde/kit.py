@@ -55,6 +55,7 @@ VERBS = (
     "accept",
     "pitch",
     "scorecard",
+    "handover",
 )
 VERB_STAGE = {
     "survey": "K1",
@@ -70,13 +71,23 @@ VERB_STAGE = {
     "accept": "K10",
     "pitch": "K11",
     "scorecard": "K12",
+    "handover": "K13",
 }
 
 
 # Verbs whose module runs once per engagement through its own ``main``. Each
 # writes its own ``runs/<stamp>-<verb>/`` folder; kit.py hands the verb over and
 # returns that exit code. ``run`` stays the per-tenant pipeline.
-ENGAGEMENT_VERBS = ("survey", "connect", "scan", "budget", "inspect", "accuracy", "upgrade")
+ENGAGEMENT_VERBS = (
+    "survey",
+    "connect",
+    "scan",
+    "budget",
+    "inspect",
+    "accuracy",
+    "upgrade",
+    "handover",
+)
 # Module file per verb when it differs. ``inspect.py`` would shadow the stdlib.
 _VERB_MODULE = {"inspect": "inspection"}
 # Verbs that take no engagement folder. kit.py checks the flag and hands the
@@ -280,7 +291,7 @@ def guard(spec: KitSpec, ctx: Ctx) -> dict[str, Any]:
 
 
 def _select(stage: str) -> list[KitSpec] | None:
-    kits = ordered()
+    kits = ordered(pipeline_only=True)
     if stage.strip() == "all":
         return kits
     want = {part.strip() for part in stage.split(",") if part.strip()}
@@ -607,6 +618,8 @@ def _engagement_argv(verb: str, folder: Path, args: argparse.Namespace) -> list[
             argv += ["--target", args.target]
     if verb == "accuracy" and getattr(args, "split", ""):
         argv += ["--split", args.split]
+    if verb == "handover" and getattr(args, "show_values", False):
+        argv += ["--show-values"]
     return argv
 
 
@@ -617,7 +630,7 @@ def cmd_verb(verb: str, folder: Path, args: argparse.Namespace) -> int:
         if not str(getattr(args, "approval_ref", "") or "").strip():
             return _blocked_apply(folder, started)
     module = _engagement_module(verb)
-    if spec is None and module is not None:
+    if module is not None and (spec is None or not spec.pipeline):
         argv = _engagement_argv(verb, folder, args)
         if argv is None:
             need = "--phase" if verb == "upgrade" else "no --only"
@@ -693,6 +706,8 @@ def _parser() -> argparse.ArgumentParser:
             parser.add_argument("--split", default="")
         if verb == "pitch":
             parser.add_argument("--storyline", default="")
+        if verb == "handover":
+            parser.add_argument("--show-values", action="store_true")
     return ap
 
 
