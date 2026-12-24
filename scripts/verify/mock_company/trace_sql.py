@@ -20,4 +20,11 @@ def _handle_run_sql_0(
 ) -> tuple[str, bool, bool]:
 ''')
     open(p,"w").write(s)
+q = p.replace("inplace_ask.py", "join_measured.py")
+s = open(q).read()
+if "/t/link.log" not in s:
+    s = s.replace('log.info("measured_links could not measure: %s", type(exc).__name__)', 'open("/t/link.log", "a").write(f"{child}.{column} {parent}.{key} {exc!r}\\n")')
+    s = s.replace('log.info("join_measured could not finish: %s", type(exc).__name__)', 'open("/t/link.log", "a").write(f"safe {exc!r}\\n")')
+    s = s.replace("            if link is not None:\n                out.append(link)", '            open("/t/link.log", "a").write(f"{child}.{column} {parent}.{key} -> {link}\\n")\n            if link is not None:\n                out.append(link)')
+    open(q, "w").write(s)
 print("ok")
