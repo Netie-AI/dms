@@ -826,6 +826,17 @@ def pinned_head(path: Path) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def pinned_head_as(user: str, path: Path) -> str:
+    """``pinned_head`` for a checkout another user owns (git refuses it to root)."""
+    if not (path / ".git").is_dir():
+        return ""
+    done = subprocess.run(
+        ["runuser", "-u", user, "--", "git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )  # fmt: skip
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
 def find_pg_bin(explicit: str | None) -> str | None:
     candidates = [explicit, os.environ.get("NETIE_PG_BIN")]
     on_path = shutil.which("initdb")
