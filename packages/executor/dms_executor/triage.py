@@ -121,8 +121,10 @@ def _type_signature_for_column(values: list[str]) -> str:
     return max(non_null, key=non_null.get)  # type: ignore[arg-type]
 
 
-def _column_type_consistency(grid: list[list[Any]], header_idx: int) -> tuple[float, bool]:
-    """Return (consistency 0-1, has_thousands_text_numbers)."""
+def _column_type_consistency(
+    grid: list[list[Any]], header_idx: int, mixed: list[str] | None = None
+) -> tuple[float, bool]:
+    """Return (consistency 0-1, has_thousands_text_numbers). ``mixed`` collects column names."""
     if header_idx >= len(grid) - 1:
         return 1.0, False
     data = grid[header_idx + 1 :]
@@ -150,6 +152,9 @@ def _column_type_consistency(grid: list[list[Any]], header_idx: int) -> tuple[fl
             continue
         dominant = Counter(sigs).most_common(1)[0][1]
         consistencies.append(dominant / len(sigs))
+        if mixed is not None and consistencies[-1] < 0.9:
+            header = grid[header_idx]
+            mixed.append(_cell_str(header[c]) if c < len(header) else "")
     if not consistencies:
         return 1.0, has_thousands
     # Use the worst column — one dirty column makes the sheet dirty
@@ -252,6 +257,18 @@ _FIXES = {
 }
 
 
+#: Loaded in full, nothing for the person to repair.
+MIXED_TYPES = "column_type_inconsistency"
+
+
+def _dirty_fix(reasons: list[str], mixed: list[str]) -> str:
+    """The next step for a dirty sheet. Mixed types alone need none."""
+    if reasons != [MIXED_TYPES]:
+        return _FIXES["TABULAR_DIRTY"]
+    named = ", ".join(name for name in mixed if name) or "One or more columns"
+    return f"Every row is loaded. Numbers and text are mixed in: {named}."
+
+
 def classify_grid(
     grid: list[list[Any]],
     *,
@@ -320,7 +337,8 @@ def classify_grid(
         )
 
     header_idx, hdr_score = hdr_scores[0]
-    consistency, has_thousands = _column_type_consistency(grid, header_idx)
+    mixed: list[str] = []
+    consistency, has_thousands = _column_type_consistency(grid, header_idx, mixed)
     trailing = _has_trailing_notes(grid, header_idx)
     merged = _merged_header_heuristic(grid, header_idx)
     title_above = merged
@@ -333,7 +351,7 @@ def classify_grid(
     if title_above:
         dirty_reasons.append("title_or_merged_row_above_header")
     if consistency < 0.9:
-        dirty_reasons.append("column_type_inconsistency")
+        dirty_reasons.append(MIXED_TYPES)
 
     fp = shape_fingerprint(grid, header_idx)
     if dirty_reasons:
@@ -342,7 +360,7 @@ def classify_grid(
             sheet=sheet,
             classification=SheetClass.TABULAR_DIRTY,
             reason="+".join(dirty_reasons),
-            fix=_FIXES["TABULAR_DIRTY"],
+            fix=_dirty_fix(dirty_reasons, mixed),
             confidence=min(0.95, 0.55 + hdr_score * 0.3),
             header_row=header_idx,
             shape_fingerprint=fp,
@@ -630,6 +648,11 @@ def classify_row_stream(
         if (nn + tn) > 0
     ]
     consistency = min(consistencies) if consistencies else 1.0
+    mixed = [
+        header_cells[i] if i < len(header_cells) else ""
+        for i, (nn, tn) in enumerate(zip(num_n, text_n, strict=True))
+        if nn + tn and max(nn, tn) / (nn + tn) < 0.9
+    ]
 
     if substantial_count >= 2:
         eff_hdr = header_idx if header_idx is not None else (first_substantial_start or 0)
@@ -676,7 +699,7 @@ def classify_row_stream(
     if merged:
         dirty_reasons.append("title_or_merged_row_above_header")
     if consistency < 0.9:
-        dirty_reasons.append("column_type_inconsistency")
+        dirty_reasons.append(MIXED_TYPES)
 
     if dirty_reasons:
         return FileTriageResult(
@@ -684,7 +707,7 @@ def classify_row_stream(
             sheet=sheet,
             classification=SheetClass.TABULAR_DIRTY,
             reason="+".join(dirty_reasons),
-            fix=_FIXES["TABULAR_DIRTY"],
+            fix=_dirty_fix(dirty_reasons, mixed),
             confidence=min(0.95, 0.55 + hdr_score * 0.3),
             header_row=header_idx,
             shape_fingerprint=fp,
