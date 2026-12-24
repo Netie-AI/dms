@@ -22,6 +22,7 @@ from typing import Any
 
 import duckdb
 import sqlglot
+from sqlglot import exp
 
 
 class FakeMySQLError(Exception):
@@ -33,6 +34,19 @@ _NOT_MYSQL = re.compile(
     re.IGNORECASE,
 )
 _WRITE = re.compile(r"^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|TRUNCATE)\b", re.I)
+
+
+def _as_duckdb(text: str) -> str:
+    """DuckDB compares text by its bytes already, so a binary collation is dropped."""
+    def plain(node: exp.Expression) -> exp.Expression:
+        while isinstance(node, exp.Collate) or (
+            isinstance(node, exp.Cast) and isinstance(node.args["to"], exp.CharacterSet)
+        ):
+            node = node.this
+        return node
+
+    tree = sqlglot.parse_one(text, read="mysql").transform(plain)
+    return tree.sql(dialect="duckdb")
 
 
 @dataclass
@@ -69,7 +83,7 @@ class FakeMySQLServer:
             for s in self.statements
             if "INFORMATION_SCHEMA" not in s.upper()
             and "@@" not in s
-            and not s.upper().startswith(("SET ", "START "))
+            and not s.upper().startswith(("SET ", "START ", "SELECT VERSION()"))
             and not s.upper().endswith(" LIMIT 200")  # the sample read (SAMPLE_ROWS)
         ]
 
@@ -96,8 +110,11 @@ class _Cursor:
             if not server.ignore_read_only:
                 self._con.read_only = True
             return 0
-        if up.startswith("START TRANSACTION"):
+        if up.startswith("START TRANSACTION") or up.startswith("SET SESSION SQL_MODE"):
             return 0
+        if up == "SELECT VERSION()":
+            self._rows, self.description = [("8.0.36",)], [("VERSION()",)]
+            return 1
         if up.startswith("SELECT @@SESSION.TRANSACTION_READ_ONLY") or up.startswith(
             "SELECT @@SESSION.TX_READ_ONLY"
         ):
@@ -116,7 +133,7 @@ class _Cursor:
         else:
             if _NOT_MYSQL.search(text):
                 raise FakeMySQLError(1064, "You have an error in your SQL syntax")
-            duck_sql = sqlglot.transpile(text, read="mysql", write="duckdb")[0]
+            duck_sql = _as_duckdb(text)
             cur = server._duck.execute(duck_sql)
         self._rows = [tuple(r) for r in cur.fetchall()]
         self.description = [(d[0],) for d in (cur.description or [])]

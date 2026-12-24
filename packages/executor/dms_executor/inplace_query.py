@@ -9,7 +9,9 @@ Properties enforced:
    file functions) AND session-level read-only driver lock.
 2. People-aware source query permissions checked before any catalog or row access.
 3. Aggregations and filters pushed down to remote engines:
-   - Single-source queries execute 100% inside the remote database engine.
+   - Single-source queries execute 100% inside the remote database engine, when the
+     statement can be written for it with the meaning DuckDB gives it (``same_meaning``).
+     Otherwise its columns are read and DuckDB computes.
    - Cross-source CTEs and derived subqueries referencing one remote source execute
      inside that remote engine (including SUM/COUNT/AVG/MIN/MAX/GROUP BY/WHERE/JOIN),
      transferring only the compact aggregated rows.
@@ -48,8 +50,9 @@ from dms_core.people_map import (
 )
 from dms_core.pii import Masker
 from sqlglot import exp
+from sqlglot.errors import ErrorLevel, UnsupportedError
 
-from dms_executor import join_measured, mysql_dialect
+from dms_executor import join_measured, mysql_dialect, source_push
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
@@ -183,6 +186,8 @@ class InplaceExecutionResult:
     drillthrough_token: str | None = None
     #: DMS_MYSQL_DIALECT only: target, the dialect the SQL was written in, repairs.
     dialect: dict[str, Any] | None = None
+    #: The form that kept a one-source statement from running whole at its source, else "".
+    computed_here: str = ""
 
 
 def reset_inplace_cache() -> None:
@@ -724,7 +729,15 @@ def _statement_limit(con: Any) -> Any:
 FETCH_CAP = 500_000
 
 
-def _too_many(tables: Sequence[str] = ()) -> InplaceQueryError:
+def _too_many(tables: Sequence[str] = (), why: str = "") -> InplaceQueryError:
+    if tables and why:
+        # One source, and a form it does not run with DuckDB's meaning (``same_meaning``).
+        return InplaceQueryError(
+            "too_many_rows",
+            f"{why} is worked out here, which would read more than {FETCH_CAP:,} rows of "
+            f"{', '.join(tables)}. Filter them, a date range for example, or write it with what "
+            "the database runs itself: COUNT, SUM, AVG, MIN, MAX, ROW_NUMBER, date_diff",
+        )
     if not tables:
         return InplaceQueryError(
             "result_too_large",
@@ -743,6 +756,15 @@ def _capped(query: exp.Expression) -> exp.Expression:
     if isinstance(query, exp.Select) and not query.args.get("limit"):
         return query.limit(FETCH_CAP + 1, copy=False)
     return query
+
+
+def _held(query: exp.Expression) -> exp.Expression:
+    """``_capped`` for a statement that can return more than one row, on a copy."""
+    one_row = isinstance(query, exp.Select) and not query.args.get("group")
+    if one_row and all(item.find(exp.AggFunc) for item in query.expressions):
+        if query.find(exp.Window) is None:
+            return query
+    return _capped(query.copy())
 
 
 def _exec_fetch_all(
@@ -867,6 +889,33 @@ def _samples(
             except Exception:
                 guard.rollback()
     return out
+
+
+def _column_detail(
+    guard: _ReadOnlyConnectionGuard, cfg: InplaceSourceConfig, dialect: str
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Digits of a decimal and collation of a text, for ``same_meaning``. Optional."""
+    sql = (
+        "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, NUMERIC_PRECISION, NUMERIC_SCALE, "
+        "COLLATION_NAME FROM INFORMATION_SCHEMA.COLUMNS"
+    )
+    try:
+        if dialect == "mysql":
+            _, rows = _exec_fetch_all(guard, f"{sql} WHERE TABLE_SCHEMA = %s", [cfg.database])
+        else:
+            _, rows = _exec_fetch_all(guard, sql)
+        out: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for sch, table, column, digits, scale, collation in rows:
+            found: dict[str, Any] = {}
+            if digits is not None and scale is not None:
+                found = {"precision": int(digits), "scale": int(scale)}
+            if collation:
+                found["collation"] = str(collation)
+            out[(str(sch), str(table), str(column))] = found
+        return out
+    except Exception:
+        guard.rollback()
+        return {}
 
 
 # ------------------------------------------------------------------ catalog introspection
@@ -1020,6 +1069,7 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                     )
         except Exception:
             guard.rollback()  # PostgreSQL refuses every later statement until this
+        detail = _column_detail(guard, cfg, dialect)
         for sch, tname in tables_meta:
             key = f"{sch}.{tname}"
             _, col_rows = _exec_fetch_all(
@@ -1032,7 +1082,12 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 _, col_rows = _exec_fetch_all(guard, PG_MATVIEW_COLUMNS, [sch, tname])
             pks = pk_map.get(key, set())
             cols_by_table[key] = [
-                {"name": str(cname), "type": str(ctype), "pk": str(cname).lower() in pks}
+                {
+                    "name": str(cname),
+                    "type": str(ctype),
+                    "pk": str(cname).lower() in pks,
+                    **detail.get((sch, tname, str(cname)), {}),
+                }
                 for cname, ctype in col_rows
             ]
             fks_by_table[key] = fk_map.get(key, [])
@@ -1864,7 +1919,12 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         )
 
     qualified_tree = tree.transform(_qualify)
-    normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
+    try:
+        # A form DuckDB does not have (``to_char`` with a format) is not run without it.
+        level = ErrorLevel.RAISE if read == SERVING_DIALECT else ErrorLevel.WARN
+        normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT, unsupported_level=level)
+    except UnsupportedError as exc:
+        raise InplaceQueryError("sql_not_analyzable", f"{exc}. Write DuckDB SQL.") from None
 
     rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
     if rep_why:
@@ -2124,18 +2184,84 @@ def _row_counts(
         cfg, secret_resolver=catalog.get("secret_resolver"), tables=needed
     ) as guard:
         dialect = _target_dialect(cfg, guard)
+        exact = _exact(catalog, dialect)
+        server = source_push.settle(guard, dialect)[0] if exact else None
         for text in (
             f"SELECT COUNT(*) AS n FROM ({body}) AS q",
             f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT * FROM ({body}) AS q) AS d",
         ):
             probe = sqlglot.parse_one(text, read=SERVING_DIALECT)
-            pushed, _names = _rewrite_for_single_source(probe, cfg, own, dialect)
+            if server is not None:
+                try:
+                    pushed = source_push.translate(probe, own, server).sql
+                except source_push.NotSame:
+                    found = _run_validated(probe, catalog).rows
+                    out.append(int(next(iter(found[0].values()))))
+                    continue
+            else:
+                pushed, _names = _rewrite_for_single_source(probe, cfg, own, dialect)
             _, rows = _exec_fetch_all(guard, pushed)
             out.append(int(rows[0][0]))
     return out[0], out[1]
 
 
 # ------------------------------------------------------------------ pushdown execution
+def _exact(catalog: Mapping[str, Any], dialect: str) -> bool:
+    """Whether DuckDB's meaning is kept by ``same_meaning``. SQL the model wrote as MySQL
+    (DMS_MYSQL_DIALECT) already has its server's meaning."""
+    return source_push.covers(dialect) and _read_dialect(catalog) != mysql_dialect.MYSQL
+
+
+@dataclass(frozen=True)
+class _Part:
+    """A piece of a statement one source has run."""
+
+    sql: str
+    tables: tuple[str, ...]
+    columns: list[str]
+    rows: list[tuple[Any, ...]]
+
+
+def _push_part(
+    node: exp.Expression,
+    cfg: InplaceSourceConfig,
+    catalog: Mapping[str, Any],
+    needed: Collection[str],
+) -> _Part | None:
+    """Run a CTE or a derived table where its rows are. None: it is computed here instead."""
+    own = {k: v for k, v in catalog["tables"].items() if v.get("source_id") == cfg.source_id}
+    with open_readonly_source(
+        cfg, secret_resolver=catalog.get("secret_resolver"), tables=needed
+    ) as guard:
+        dialect = _target_dialect(cfg, guard)
+        if not _exact(catalog, dialect):
+            sql, names = _rewrite_for_single_source(node, cfg, own, dialect)
+            cols, rows = _exec_fetch_all(guard, sql)
+            if len(rows) > FETCH_CAP:
+                raise _too_many(names)
+            return _Part(sql, tuple(names), cols, rows)
+        server, _zone = source_push.settle(guard, dialect)
+        try:
+            made = source_push.translate(_held(node), own, server)
+        except source_push.NotSame:
+            return None
+        if any(c.name is None for c in made.columns):
+            return None  # the outer query may use the name DuckDB gives it
+        try:
+            _cols, rows = _exec_fetch_all(guard, made.sql)
+        except Exception as exc:
+            raise source_push.plain_error(exc) or exc from None
+        touched = []
+        for table in node.find_all(exp.Table):
+            _key, entry = _resolve_table_entry(catalog, table)
+            if entry is not None and entry["name"] not in touched:
+                touched.append(str(entry["name"]))
+        if len(rows) > FETCH_CAP:
+            raise _too_many(touched)
+        names = [str(c.name) for c in made.columns]
+        return _Part(made.sql, tuple(touched), names, source_push.values(rows, made))
+
+
 def _rewrite_for_single_source(
     sub_tree: exp.Expression,
     cfg: InplaceSourceConfig,
@@ -2208,6 +2334,8 @@ def _infer_duck_type(values: Sequence[Any]) -> str:
         return "DATE"
     if all(isinstance(v, datetime) and v.tzinfo is None for v in seen):
         return "TIMESTAMP"
+    if all(isinstance(v, datetime) and v.tzinfo is not None for v in seen):
+        return "TIMESTAMPTZ"
     return "VARCHAR"
 
 
@@ -2218,7 +2346,7 @@ def _duck_value(value: Any, dtype: str) -> Any:
         return float(value)
     if dtype.startswith("DECIMAL") and isinstance(value, (int, Decimal)):
         return format(Decimal(value), "f")  # text casts exactly, whatever the driver binds
-    if dtype in {"DATE", "TIMESTAMP"} and isinstance(value, date):
+    if dtype in {"DATE", "TIMESTAMP", "TIMESTAMPTZ"} and isinstance(value, date):
         return value
     if dtype == "BIGINT" and isinstance(value, int):
         return value
@@ -2231,9 +2359,15 @@ def _materialize_rows_in_duckdb(
     columns: Sequence[str],
     rows: Sequence[tuple[Any, ...] | Mapping[str, Any]],
     col_types: Mapping[str, str] | None = None,
+    *,
+    zoned: bool = False,
 ) -> None:
     """Rows from a source, held for a join. Decimals and dates stay what they are:
-    every amount used to become a double here, and a total over cents drifted."""
+    every amount used to become a double here, and a total over cents drifted.
+
+    ``zoned``: a zoned time stays one, because all rows are from the one source whose
+    time zone this session took. Else it is text.
+    """
     if not columns:
         con.execute(f'CREATE TEMP TABLE "{temp_name}" (_empty INTEGER)')
         return
@@ -2248,6 +2382,8 @@ def _materialize_rows_in_duckdb(
     types: list[str] = []
     for c, values in zip(columns, by_col, strict=True):
         found = _infer_duck_type(values)
+        if found == "TIMESTAMPTZ" and not zoned:
+            found = "VARCHAR"
         declared = (col_types or {}).get(c, "")
         if found == "VARCHAR" and declared:
             wanted = _duck_type_for(declared)
@@ -2305,6 +2441,11 @@ def _duck_type_for(raw_type: str) -> str:
         return "BIGINT"
     if any(tok in low for tok in ("double", "float", "numeric", "decimal", "real")):
         return "DOUBLE"
+    # Reached only for a column with no value: date functions over it still bind.
+    if low == "date":
+        return "DATE"
+    if low.startswith(("datetime", "smalldatetime", "timestamp")):
+        return "TIMESTAMP"
     return "VARCHAR"
 
 
@@ -2566,43 +2707,53 @@ def _push_flat_remote_table(
     cfg: InplaceSourceConfig,
     mem_con: duckdb.DuckDBPyConnection,
     temp_idx: int,
-    secret_resolver: Callable[[str], tuple[str, str]] | None,
+    catalog: Mapping[str, Any],
+    why: str = "",
 ) -> tuple[str, PushedQueryRecord]:
     """Push distributive pre-aggregation or column/filter/semi-join projection down to ``cfg``."""
+    secret_resolver = catalog.get("secret_resolver")
     alias = (table_node.alias or table_node.name).casefold()
     all_cols = [str(c["name"]) for c in info.get("columns", [])]
     col_lookup = {c.casefold(): c for c in all_cols}
+    joins = select_node.args.get("joins") or []
 
-    # Extract top-level WHERE conjuncts referencing ONLY this alias
+    def _mine(c: exp.Column) -> bool:
+        if c.name.casefold() not in col_lookup:
+            return False
+        return (c.table or "").casefold() == alias or (not c.table and not joins)
+
+    # Extract top-level WHERE conjuncts referencing ONLY this alias. A condition in ON
+    # cuts the same rows from the table being joined, unless its own rows are kept.
     local_filters: list[exp.Expression] = []
+    conditions: list[exp.Expression] = []
     where_node = select_node.args.get("where")
-    may_be_empty = _may_be_unmatched(select_node, table_node)
     if isinstance(where_node, exp.Where):
-        for conj in _conjuncts(where_node.this):
-            cols_in_conj = list(conj.find_all(exp.Column))
-            if not cols_in_conj:
-                continue
-            # A subquery reads other tables, which this source may not hold.
-            if conj.find(exp.Query, exp.Table) is not None:
-                continue
-            # OUTER-FILTER-01: "customers with no cases" is a filter on the rows the join left
-            # empty. Sent to the source first, it removes the cases and every customer matches.
-            if may_be_empty and not _drops_empty_rows(conj):
-                continue
-            if all(
-                (c.table or "").casefold() == alias and c.name.casefold() in col_lookup
-                for c in cols_in_conj
-            ):
-                stripped = conj.copy().transform(
-                    lambda n: (
-                        exp.Column(
-                            this=exp.Identifier(this=col_lookup[n.name.casefold()], quoted=True)
-                        )
-                        if isinstance(n, exp.Column)
-                        else n
-                    )
+        # OUTER-FILTER-01: "customers with no cases" is a filter on the rows the join left
+        # empty. Sent to the source first, it removes the cases and every customer matches.
+        may_be_empty = _may_be_unmatched(select_node, table_node)
+        conditions += [
+            conj
+            for conj in _conjuncts(where_node.this)
+            if not may_be_empty or _drops_empty_rows(conj)
+        ]
+    for join in joins:
+        side = str(join.args.get("side") or "").upper()
+        if join.this is table_node and side in {"", "LEFT"} and not join.args.get("kind"):
+            conditions += _conjuncts(join.args.get("on"))
+    for conj in conditions:
+        cols_in_conj = list(conj.find_all(exp.Column))
+        # A subquery reads other tables, which this source may not hold.
+        if not cols_in_conj or conj.find(exp.Query, exp.Table, exp.Window, exp.AggFunc):
+            continue
+        if all(_mine(c) for c in cols_in_conj):
+            stripped = conj.copy().transform(
+                lambda n: (
+                    exp.Column(this=exp.Identifier(this=col_lookup[n.name.casefold()], quoted=True))
+                    if isinstance(n, exp.Column)
+                    else n
                 )
-                local_filters.append(stripped)
+            )
+            local_filters.append(stripped)
 
     # Check if an INNER JOIN equality links this remote table to an already-local DuckDB table
     for join in select_node.args.get("joins") or []:
@@ -2653,6 +2804,27 @@ def _push_flat_remote_table(
         cfg, secret_resolver=secret_resolver, tables=[str(info["remote_table"])]
     ) as guard:
         dialect = _target_dialect(cfg, guard)
+        server = source_push.settle(guard, dialect)[0] if _exact(catalog, dialect) else None
+
+        def _made(query: exp.Expression) -> source_push.Translated | None:
+            if server is None:
+                return None
+            try:
+                return source_push.translate_flat(query, info, server)
+            except source_push.NotSame:
+                return None
+
+        if server is not None:
+            # DuckDB applies every filter again, so one that cannot be written is left out.
+            # Not after adding up: then the source has to apply them all.
+            wanted = len(local_filters)
+            local_filters = [
+                lf
+                for lf in local_filters
+                if _made(exp.select("1").from_(exp.table_("t")).where(lf.copy()))
+            ]
+            if len(local_filters) != wanted:
+                preagg = None
         sch = str(info["remote_schema"])
         tbl = str(info["remote_table"])
         from_tbl = (
@@ -2663,6 +2835,7 @@ def _push_flat_remote_table(
                 db=exp.Identifier(this=sch, quoted=True),
             )
         )
+        made: source_push.Translated | None = None
         if preagg is not None:
             group_keys, agg_specs, apply_rewrite = preagg
             proj_exprs: list[exp.Expression] = [
@@ -2689,34 +2862,49 @@ def _push_flat_remote_table(
             push_q = push_q.group_by(
                 *[exp.Column(this=exp.Identifier(this=gk, quoted=True)) for gk in group_keys]
             )
-            pushed_sql = _render_for(_capped(push_q), dialect)
-            fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
-            apply_rewrite()
-        else:
+            made = _made(_capped(push_q))
+            if server is not None and made is None:
+                preagg = None
+            else:
+                pushed_sql = made.sql if made else _render_for(_capped(push_q), dialect)
+                fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
+                apply_rewrite()
+        if preagg is None:
             needed_cols: list[str] = []
             seen_needed: set[str] = set()
-            has_star = any(isinstance(s, exp.Star) for s in select_node.find_all(exp.Star))
-            for col in select_node.find_all(exp.Column):
-                c_tbl = (col.table or "").casefold()
-                c_name = col.name.casefold()
-                if c_tbl == alias or (not c_tbl and c_name in col_lookup):
-                    real = col_lookup.get(c_name)
-                    if real and real.casefold() not in seen_needed:
-                        seen_needed.add(real.casefold())
-                        needed_cols.append(real)
-            if has_star or not needed_cols:
+            used = [
+                col.name.casefold()
+                for col in select_node.find_all(exp.Column)
+                if (col.table or "").casefold() in {alias, ""}
+            ]
+            used += [str(u.name).casefold() for j in joins for u in j.args.get("using") or []]
+            for c_name in used:
+                real = col_lookup.get(c_name)
+                if real and real.casefold() not in seen_needed:
+                    seen_needed.add(real.casefold())
+                    needed_cols.append(real)
+            if _wants_all(select_node, alias):
                 needed_cols = list(all_cols)
+            elif not needed_cols:  # COUNT(*) needs the rows, not what is in them
+                keyed = [str(c["name"]) for c in info.get("columns", []) if c.get("pk")]
+                needed_cols = (keyed or all_cols)[:1]
             proj_cols = [exp.Column(this=exp.Identifier(this=c, quoted=True)) for c in needed_cols]
             push_q = exp.select(*proj_cols).from_(from_tbl)
             for lf in local_filters:
                 push_q = push_q.where(lf)
-            pushed_sql = _render_for(_capped(push_q), dialect)
+            made = _made(_capped(push_q))
+            pushed_sql = made.sql if made else _render_for(_capped(push_q), dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
+        if made is not None:
+            fetched_cols = [str(c.name) for c in made.columns]
+            fetched_rows = source_push.values(fetched_rows, made)
 
     if len(fetched_rows) > FETCH_CAP:
-        raise _too_many([str(info["name"])])
+        raise _too_many([str(info["name"])], why)
     temp_name = f"_inplace_rel_{temp_idx}"
-    _materialize_rows_in_duckdb(mem_con, temp_name, fetched_cols, fetched_rows, col_types)
+    _materialize_rows_in_duckdb(
+        mem_con, temp_name, fetched_cols, fetched_rows, col_types, zoned=bool(why)
+    )
 
     store = space_map_store()
     owner_meta = store.source_owner_for_table(cfg.space_id, str(info["name"])) or {}
@@ -2734,6 +2922,17 @@ def _push_flat_remote_table(
         owner_name=str(owner_meta.get("owner_name") or ""),
     )
     return temp_name, rec
+
+
+def _wants_all(select_node: exp.Select, alias: str) -> bool:
+    """``*`` or ``t.*`` in this select list. The star of COUNT(*) asks for no column."""
+    for item in select_node.expressions:
+        if isinstance(item, exp.Star) or (isinstance(item, exp.Columns)):
+            return True
+        if isinstance(item, exp.Column) and isinstance(item.this, exp.Star):
+            if not item.table or item.table.casefold() == alias:
+                return True
+    return any(j.args.get("method") for j in select_node.args.get("joins") or [])
 
 
 def _find_local_duck_relation(select_node: exp.Select, target_alias: str) -> str | None:
@@ -2755,7 +2954,12 @@ def execute_space_sql(
     catalog: Mapping[str, Any],
 ) -> InplaceExecutionResult:
     """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
-    qualified_tree = validate_space_sql(sql, catalog)
+    return _run_validated(validate_space_sql(sql, catalog), catalog)
+
+
+def _run_validated(
+    qualified_tree: exp.Expression, catalog: Mapping[str, Any]
+) -> InplaceExecutionResult:
     normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
     cte_names = {
@@ -2785,6 +2989,8 @@ def execute_space_sql(
     secret_resolver = catalog.get("secret_resolver")
     store = space_map_store()
     space_id = str(catalog["space_id"])
+    # Why one source's statement is computed here, that source's clock, and its zone.
+    why, clock, zone = "", None, ""
 
     # Fast Path 1: Pure single connected in-place database (100% pushed down to source!)
     if len(inplace_ids) == 1 and not uses_lake and not uses_map:
@@ -2795,40 +3001,58 @@ def execute_space_sql(
             cfg, secret_resolver=secret_resolver, tables=needed[src_id]
         ) as guard:
             dialect = _target_dialect(cfg, guard)
-            pushed_sql, touched_names = _rewrite_for_single_source(
-                qualified_tree, cfg, src_tables, dialect
+            if _exact(catalog, dialect):
+                names = source_push.dry_run(normalized_sql, entries_used.values())
+                server, zone = source_push.settle(guard, dialect)
+                touched_names = [str(e["name"]) for e in entries_used.values()]
+                try:
+                    made = source_push.translate(_held(qualified_tree), src_tables, server)
+                except source_push.NotSame as exc:
+                    why = exc.why
+                    clock = source_push.read_clock(qualified_tree, guard, dialect)
+                else:
+                    pushed_sql, cols = made.sql, distinct_names(names)
+                    try:
+                        _shown, raw_rows = _exec_fetch_all(guard, pushed_sql)
+                    except Exception as exc:
+                        raise source_push.plain_error(exc) or exc from None
+                    raw_rows = source_push.values(raw_rows, made)
+            else:
+                pushed_sql, touched_names = _rewrite_for_single_source(
+                    qualified_tree, cfg, src_tables, dialect
+                )
+                cols, raw_rows = _exec_fetch_all(guard, pushed_sql)
+        if not why:
+            if len(raw_rows) > FETCH_CAP:
+                raise _too_many()
+            rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
+            owner_meta = (
+                store.source_owner_for_table(space_id, touched_names[0]) if touched_names else None
+            ) or {}
+            pushed_queries.append(
+                PushedQueryRecord(
+                    source_id=cfg.source_id,
+                    source_name=cfg.name,
+                    alias=cfg.alias,
+                    kind=cfg.kind,
+                    origin_uri=cfg.origin_uri,
+                    tables=tuple(touched_names),
+                    pushed_sql=pushed_sql,
+                    row_count=len(rows),
+                    in_place=True,
+                    owner_person_id=str(owner_meta.get("owner_person_id") or ""),
+                    owner_name=str(owner_meta.get("owner_name") or ""),
+                )
             )
-            cols, raw_rows = _exec_fetch_all(guard, pushed_sql)
-        if len(raw_rows) > FETCH_CAP:
-            raise _too_many()
-        rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
-        owner_meta = (
-            store.source_owner_for_table(space_id, touched_names[0]) if touched_names else None
-        ) or {}
-        pushed_queries.append(
-            PushedQueryRecord(
-                source_id=cfg.source_id,
-                source_name=cfg.name,
-                alias=cfg.alias,
-                kind=cfg.kind,
-                origin_uri=cfg.origin_uri,
-                tables=tuple(touched_names),
-                pushed_sql=pushed_sql,
-                row_count=len(rows),
-                in_place=True,
-                owner_person_id=str(owner_meta.get("owner_person_id") or ""),
-                owner_name=str(owner_meta.get("owner_name") or ""),
+            return _finalize_result(
+                space_id=space_id,
+                sql_used=normalized_sql,
+                columns=cols,
+                rows=rows,
+                entries_used=entries_used,
+                pushed_queries=pushed_queries,
+                dialect=dialect_note,
             )
-        )
-        return _finalize_result(
-            space_id=space_id,
-            sql_used=normalized_sql,
-            columns=cols,
-            rows=rows,
-            entries_used=entries_used,
-            pushed_queries=pushed_queries,
-            dialect=dialect_note,
-        )
 
     # Fast Path 2: Pure local Space lake (no connected DB, no virtual map tables)
     if not inplace_ids and uses_lake and not uses_map:
@@ -2859,13 +3083,15 @@ def execute_space_sql(
     # Path 3: Federated Cross-Source / People-Map Coordinator (:memory: DuckDB)
     mem = duckdb.connect(":memory:")
     try:
+        if zone:
+            mem.execute("SET TimeZone = '" + zone.replace("'", "''") + "'")
         # 3a. Register virtual people-map tables if referenced
         for vname in VIRTUAL_MAP_TABLES:
             if vname in entries_used:
                 _register_virtual_table(mem, vname, catalog["snapshot"])
 
         # 3b. Attach local Space lake READ_ONLY if referenced
-        work_tree = qualified_tree.copy()
+        work_tree = source_push.pin_clock(qualified_tree.copy(), clock)
         if uses_lake:
             wh = catalog.get("warehouse")
             if wh is None or not Path(wh).is_file():
@@ -2971,24 +3197,12 @@ def execute_space_sql(
                 if valid and len(src_set) == 1:
                     target_sid = next(iter(src_set))
                     cfg = catalog["configs_by_id"][target_sid]
-                    src_tables = {
-                        k: v
-                        for k, v in catalog["tables"].items()
-                        if v.get("source_id") == target_sid
-                    }
-                    with open_readonly_source(
-                        cfg, secret_resolver=secret_resolver, tables=needed[target_sid]
-                    ) as guard:
-                        dialect = _target_dialect(cfg, guard)
-                        pushed_sql, touched_names = _rewrite_for_single_source(
-                            cte.this, cfg, src_tables, dialect
-                        )
-                        c_cols, c_rows = _exec_fetch_all(guard, pushed_sql)
-                    if len(c_rows) > FETCH_CAP:
-                        raise _too_many(touched_names)
+                    part = _push_part(cte.this, cfg, catalog, needed[target_sid])
+                    if part is None:
+                        continue
                     temp_counter += 1
                     tname = f"_pushed_cte_{temp_counter}"
-                    _materialize_rows_in_duckdb(mem, tname, c_cols, c_rows)
+                    _materialize_rows_in_duckdb(mem, tname, part.columns, part.rows)
                     cte.set(
                         "this",
                         sqlglot.parse_one(
@@ -2997,8 +3211,8 @@ def execute_space_sql(
                     )
                     pushed_cte_names.add(cte.alias_or_name.casefold())
                     owner_meta = (
-                        store.source_owner_for_table(space_id, touched_names[0])
-                        if touched_names
+                        store.source_owner_for_table(space_id, part.tables[0])
+                        if part.tables
                         else None
                     ) or {}
                     pushed_queries.append(
@@ -3008,9 +3222,9 @@ def execute_space_sql(
                             alias=cfg.alias,
                             kind=cfg.kind,
                             origin_uri=cfg.origin_uri,
-                            tables=tuple(touched_names),
-                            pushed_sql=pushed_sql,
-                            row_count=len(c_rows),
+                            tables=part.tables,
+                            pushed_sql=part.sql,
+                            row_count=len(part.rows),
                             in_place=True,
                             owner_person_id=str(owner_meta.get("owner_person_id") or ""),
                             owner_name=str(owner_meta.get("owner_name") or ""),
@@ -3020,7 +3234,7 @@ def execute_space_sql(
         # 3e. Push single-source derived subqueries `(SELECT ... GROUP BY ...) sub` down
         if remote_ids:
             for sub in list(work_tree.find_all(exp.Subquery)):
-                if not isinstance(sub.this, exp.Query):
+                if not isinstance(sub.this, exp.Query) or sub.root() is not work_tree:
                     continue
                 refs = [
                     r
@@ -3043,24 +3257,12 @@ def execute_space_sql(
                 if valid and len(src_set) == 1:
                     target_sid = next(iter(src_set))
                     cfg = catalog["configs_by_id"][target_sid]
-                    src_tables = {
-                        k: v
-                        for k, v in catalog["tables"].items()
-                        if v.get("source_id") == target_sid
-                    }
-                    with open_readonly_source(
-                        cfg, secret_resolver=secret_resolver, tables=needed[target_sid]
-                    ) as guard:
-                        dialect = _target_dialect(cfg, guard)
-                        pushed_sql, touched_names = _rewrite_for_single_source(
-                            sub.this, cfg, src_tables, dialect
-                        )
-                        s_cols, s_rows = _exec_fetch_all(guard, pushed_sql)
-                    if len(s_rows) > FETCH_CAP:
-                        raise _too_many(touched_names)
+                    part = _push_part(sub.this, cfg, catalog, needed[target_sid])
+                    if part is None:
+                        continue
                     temp_counter += 1
                     tname = f"_pushed_sub_{temp_counter}"
-                    _materialize_rows_in_duckdb(mem, tname, s_cols, s_rows)
+                    _materialize_rows_in_duckdb(mem, tname, part.columns, part.rows)
                     held = exp.Table(this=exp.Identifier(this=tname, quoted=True))
                     if isinstance(sub.parent, (exp.From, exp.Join)):
                         sub_alias = sub.alias or tname
@@ -3069,8 +3271,8 @@ def execute_space_sql(
                     else:  # IN (...) or a single value: it stays a query
                         sub.set("this", exp.select("*").from_(held))
                     owner_meta = (
-                        store.source_owner_for_table(space_id, touched_names[0])
-                        if touched_names
+                        store.source_owner_for_table(space_id, part.tables[0])
+                        if part.tables
                         else None
                     ) or {}
                     pushed_queries.append(
@@ -3080,9 +3282,9 @@ def execute_space_sql(
                             alias=cfg.alias,
                             kind=cfg.kind,
                             origin_uri=cfg.origin_uri,
-                            tables=tuple(touched_names),
-                            pushed_sql=pushed_sql,
-                            row_count=len(s_rows),
+                            tables=part.tables,
+                            pushed_sql=part.sql,
+                            row_count=len(part.rows),
                             in_place=True,
                             owner_person_id=str(owner_meta.get("owner_person_id") or ""),
                             owner_name=str(owner_meta.get("owner_name") or ""),
@@ -3111,7 +3313,8 @@ def execute_space_sql(
                     cfg,
                     mem,
                     temp_counter,
-                    secret_resolver,
+                    catalog,
+                    why,
                 )
                 pushed_queries.append(rec)
                 t_alias = tbl_node.alias or tbl_node.name
@@ -3159,6 +3362,7 @@ def execute_space_sql(
         entries_used=entries_used,
         pushed_queries=resolved_pushed,
         dialect=dialect_note,
+        computed_here=why,
     )
 
 
@@ -3171,6 +3375,7 @@ def _finalize_result(
     entries_used: Mapping[str, dict[str, Any]],
     pushed_queries: list[PushedQueryRecord],
     dialect: dict[str, Any] | None = None,
+    computed_here: str = "",
 ) -> InplaceExecutionResult:
     store = space_map_store()
     sources_by_id: dict[str, dict[str, Any]] = {}
@@ -3239,4 +3444,5 @@ def _finalize_result(
         contributing_sources=contributing,
         drillthrough_token=token,
         dialect=dialect,
+        computed_here=computed_here,
     )

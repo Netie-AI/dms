@@ -208,6 +208,8 @@ class _MysqlCursor:
             self.description = [(col,)]
             self._rows = [(val,) for val in seen[:3]]
             return self
+        picked = text.partition(" FROM ")[0]
+        cols = [col for col in cols if f"`{col}`" in picked] or cols
         self.description = [(col,) for col in cols]
         self._rows = [tuple(row.get(col) for col in cols) for row in rows]
         return self
@@ -217,6 +219,9 @@ class _MysqlCursor:
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return list(self._rows)
+
+    def fetchmany(self, size: int) -> list[tuple[Any, ...]]:
+        return list(self._rows[:size])
 
     def fetchone(self) -> tuple[Any, ...] | None:
         return self._rows[0] if self._rows else None

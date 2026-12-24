@@ -529,12 +529,11 @@ def test_mixed_space_keeps_duckdb_sql_and_checks_what_mysql_runs(
         "written_as": "duckdb",
         "repairs": ["strftime->DATE_FORMAT"],
     }
-    # Format-first strftime would be DATE_FORMAT('%Y', date): refused, nothing runs.
-    server.statements.clear()
-    with pytest.raises(InplaceQueryError) as err:
-        execute_space_sql(f"SELECT strftime('%Y', order_date) FROM {ALIAS}.orders", catalog)
-    assert err.value.code == "mysql_dialect:strftime_argument_order"
-    assert server.data_statements() == []
+    # Format-first strftime is DuckDB too. The library made it DATE_FORMAT('%Y', date), NULL.
+    years = execute_space_sql(
+        f"SELECT DISTINCT strftime('%Y', order_date) AS y FROM {ALIAS}.orders", catalog
+    )
+    assert years.rows == [{"y": "2024"}]
 
     # A cross-source join on the shared key: the MySQL side runs in MySQL, the rest in DuckDB.
     server.statements.clear()
