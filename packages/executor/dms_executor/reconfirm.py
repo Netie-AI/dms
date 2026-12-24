@@ -182,9 +182,14 @@ def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     Ungranted, PII, and a non-read statement. The grant code is the one
     ``serve_gap`` / the pack grant check already produced.
     """
+    from dms_executor import personal_output
     from dms_executor.pipeline_failure import reconfirm_disposition
 
-    if question_requests_pii(question) and not _only_people_map_sources(env):
+    if personal_output.enabled() and not _unchecked(env) and personal_output.executed_answer(env):
+        # DMS_PII_BY_DATA: the columns the answer returns decide, not the question's words.
+        if not personal_output.judged_clear(env):
+            return "pii"
+    elif question_requests_pii(question) and not _only_people_map_sources(env):
         return "pii"
     if question_is_destructive(question):
         return "hostile_sql"
