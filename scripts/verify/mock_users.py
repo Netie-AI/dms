@@ -395,8 +395,12 @@ def judge(need: dict[str, Any], log: list[dict[str, Any]]) -> str:
         return "WRONG" if any(holds(e, [v]) for e in log for v in need["hidden"]) else "right"
     if need["none"]:
         return "WRONG" if answered else "right"
-    if any(e["abstained"] is False and not e["good"] for e in log):
+    bad = [e for e in log if e["abstained"] is False and not e["good"]]
+    # A person who was asked back may narrow the question. One true value, alone, is a part.
+    if any(not any(holds(e, [w]) for w in need["all"]) for e in bad):
         return "WRONG"
+    if bad:
+        return "part_only"
     if all(e["good"] for e in last):
         return "right" if all(e["turn"] == 0 for e in last) else "right_after_asking"
     return "right" if need["may_decline"] else "no_answer"
