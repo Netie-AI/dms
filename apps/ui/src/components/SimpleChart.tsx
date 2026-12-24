@@ -168,6 +168,9 @@ function BarLineChart({ chart, rows }: Props) {
       neg,
     };
   });
+  // Every ranked row has the same columns: the values get the width of the longest one.
+  const longest = Math.max(...points.map((p) => p.shown.length));
+  const rowColumns = `${isLg ? "10rem" : "7rem"} 1fr max(4.5rem, ${longest}ch)`;
   const picked = selected != null && selected < count ? selected : null;
   const toggle = (i: number) => setSelected((s) => (s === i ? null : i));
   const current = picked != null ? points[picked] : null;
@@ -192,7 +195,8 @@ function BarLineChart({ chart, rows }: Props) {
                   aria-label={p.aria}
                   aria-pressed={on}
                   onClick={() => toggle(i)}
-                  className={`grid w-full grid-cols-[7rem_1fr_4.5rem] items-center gap-2 text-left max-lg:min-h-11 ${FOCUS} ${
+                  style={{ gridTemplateColumns: rowColumns }}
+                  className={`grid w-full items-center gap-2 text-left max-lg:min-h-11 ${FOCUS} ${
                     on ? "bg-[var(--color-accent-soft)]" : ""
                   }`}
                 >
