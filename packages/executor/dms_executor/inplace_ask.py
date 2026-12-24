@@ -49,10 +49,10 @@ from dms_executor.plain_path import (
     _learned_examples,
     _Loop,
     _mask_cell,
-    _mask_row,
     _note_model,
     _note_plain_stage,
     _ontology_text,
+    _owners,
     _restore,
     _retry_e4_from_rows,
     _served_rows,
@@ -67,6 +67,7 @@ from dms_executor.plain_path import (
     _unmask_granted,
     _xml,
     join_fanout_reason,
+    mask_result,
     model_call_s,
     skip_compose_enabled,
 )
@@ -739,7 +740,11 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
             if col_name.casefold() in _DIRECTORY_UNMASK_COLS:
                 state.unmask_columns.add(col_name.casefold())
 
-    masked = [_mask_row(state.mapped["masker"], row) for row in rows]
+    def count(probe: str) -> list[list[Any]]:
+        return [list(dict(row).values()) for row in execute_space_sql(probe, state.catalog).rows]
+
+    rows, masked, lineage = mask_result(state, res.sql_used, rows, count)
+    state.owners = {key: _owners(key, lineage) for key in res.columns}
     state.sql = res.sql_used
     state.rows = rows
     state.rows_masked = masked

@@ -61,6 +61,7 @@ from typing import Any
 
 from dms_executor import onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
+from dms_executor.pay_totals import pay_totals
 from dms_executor.plain_askback import join_help, suggest_question
 
 logger = logging.getLogger(__name__)
@@ -1469,8 +1470,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "empty_result"
         empty = {"columns": result["columns"], "rows": [], "row_count": 0}
         return json.dumps(empty), True, True
-    lineage = _output_lineage(state, statement)
-    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
+    rows, masked, lineage = mask_result(state, statement, rows)
     if not rows:
         state.sql_failures += 1
         state.sql = statement
@@ -1491,6 +1491,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             True,
             stop,
         )
+    if UNMASK_ALL in state.unmask_columns and result.get("result") and rows != result["rows"]:
+        # The result handle must not give back what the answer withheld.
+        from dms_executor.result_store import store_rows
+
+        again = store_rows(list(result["columns"]), rows, sql=statement)
+        result = {**result, "result": again.public()}
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
@@ -3964,6 +3970,32 @@ def _note_ungranted(state: _Loop, table: str) -> None:
         state.ungranted.append(table)
 
 
+def mask_result(
+    state: _Loop,
+    sql: str,
+    rows: list[dict[str, Any]],
+    run: Callable[[str], list[list[Any]]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], _Lineage]:
+    """The one door an executed result passes, on an upload or a connected database.
+
+    Returns the rows the answer may be built from, the rows the model may see,
+    and the lineage. ``run`` executes a counting probe where the data is.
+    """
+    lineage = _output_lineage(state, sql, run)
+    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
+    if UNMASK_ALL in state.unmask_columns:
+        # Nothing later may write one person's pay: not the recovery sentence,
+        # not the row narrative, not the served rows.
+        rows = [
+            {
+                key: cover[key] if str(cover.get(key, "")).startswith(_PAY_TOKEN) else value
+                for key, value in row.items()
+            }
+            for row, cover in zip(rows, masked, strict=True)
+        ]
+    return rows, masked, lineage
+
+
 def _mask_cell(
     masker: Any,
     table: str,
@@ -4000,6 +4032,8 @@ def _mask_cell(
                     # that column's value, so it is not its personal data.
                     continue
                 kind = classify_column(src_col, [value], table=src_table or None)
+                if kind == "pay" and (output or str(column)).casefold() in lineage.totals:
+                    kind = None
             if not kind and not sources and lineage.reads_pii and isinstance(value, str):
                 kind = "unknown"
     except Exception:
@@ -4041,10 +4075,13 @@ class _Lineage:
         sources: Mapping[str, frozenset[str]],
         reads_pii: bool,
         text_columns: Collection[str] = (),
+        totals: frozenset[str] = frozenset(),
     ) -> None:
         self.sources = dict(sources)
         self.reads_pii = reads_pii
         self.text_columns = frozenset(str(name).casefold() for name in text_columns)
+        #: Outputs proven to be pay totals over several people (``pay_totals``).
+        self.totals = totals
 
     def can_carry(self, source: str, value: Any) -> bool:
         """Whether ``value`` could be a value of the source column.
@@ -4062,7 +4099,9 @@ class _Lineage:
 _UNTRACED = "\x00untraced"
 
 
-def _output_lineage(state: _Loop, sql: str) -> _Lineage:
+def _output_lineage(
+    state: _Loop, sql: str, run: Callable[[str], list[list[Any]]] | None = None
+) -> _Lineage:
     """Source columns per output, from ``sql_currency.served_column_sources``."""
     from dms_core.pii import classify_column
 
@@ -4118,7 +4157,19 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
     text_columns = {
         name for name, types in declared.items() if types and all(map(_text_type, types))
     }
-    return _Lineage(sources, reads_pii, text_columns)
+    path, dialect = state.mapped.get("path"), str(state.mapped.get("dialect") or "")
+
+    def run_here(probe: str) -> list[list[Any]]:
+        result, _ = _execute(Path(str(path)), dialect, probe, store=False)
+        return [list(dict(row).values()) for row in (result or {}).get("rows") or []]
+
+    probe_with = run or (run_here if path else None)
+    totals = (
+        pay_totals(sql, {t: list(c) for t, c in schema.items()}, probe_with, dialect=dialect)
+        if probe_with and dialect
+        else frozenset()
+    )
+    return _Lineage(sources, reads_pii, text_columns, totals)
 
 
 def _owners(column: str, lineage: _Lineage | None) -> frozenset[str]:
@@ -4145,7 +4196,7 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
     if not isinstance(text, str) or "DMSMASK_" not in text or not allowed:
         return text
     if UNMASK_ALL in allowed:
-        return str(masker.unmask(text))
+        return _unmask_all_but_pay(masker, text)
     raw_by = getattr(masker, "_raw_by_token", None)
     owners = getattr(masker, "token_columns", None)
     if not isinstance(raw_by, dict) or not isinstance(owners, dict):
@@ -4159,6 +4210,22 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
         return text
     ordered = sorted(keep, key=len, reverse=True)
     pattern = re.compile("|".join(re.escape(token) for token in ordered))
+    return pattern.sub(lambda match: str(raw_by[match.group(0)]), text)
+
+
+#: One person's pay is shown only under a grant that names its column.
+_PAY_TOKEN = "DMSMASK_pay_"
+
+
+def _unmask_all_but_pay(masker: Any, text: str) -> str:
+    """No column grant is configured: the asker reads every value but a person's pay."""
+    raw_by = getattr(masker, "_raw_by_token", None)
+    if not isinstance(raw_by, dict):
+        return text
+    keep = sorted((t for t in raw_by if not t.startswith(_PAY_TOKEN)), key=len, reverse=True)
+    if not keep:
+        return text
+    pattern = re.compile("|".join(re.escape(token) for token in keep))
     return pattern.sub(lambda match: str(raw_by[match.group(0)]), text)
 
 
@@ -4179,7 +4246,7 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
     if UNMASK_ALL in allowed:
         return [
             {
-                str(key): str(masker.unmask(value))
+                str(key): _unmask_all_but_pay(masker, value)
                 if isinstance(value, str) and "DMSMASK_" in value
                 else value
                 for key, value in row.items()

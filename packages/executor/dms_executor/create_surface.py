@@ -1014,6 +1014,8 @@ def _catalog(session: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
+    from dms_core.pii import classify_column
+
     from dms_executor.sql_loop import run_readonly
 
     name = str(row.get("name") or "")
@@ -1027,6 +1029,9 @@ def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
         col_name = col.get("name")
         typ = col.get("type")
         if not isinstance(col_name, str) or not _IDENT.fullmatch(col_name):
+            continue
+        # Min, max and sum of a pay column are single people's pay.
+        if classify_column(col_name, [], table=name) == "pay":
             continue
         quoted = _q(col_name)
         if isinstance(typ, str) and _numeric_type(typ):

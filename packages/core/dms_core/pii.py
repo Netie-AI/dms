@@ -41,13 +41,24 @@ from typing import Any
 
 Kind = str
 KINDS = frozenset(
-    {"name", "nric", "phone", "email", "account", "dob", "passport", "address", "unknown"}
+    {
+        "name",
+        "nric",
+        "phone",
+        "email",
+        "account",
+        "dob",
+        "passport",
+        "address",
+        "pay",
+        "unknown",
+    }
 )
 
 # Stable, non-PII-shaped. No '@', no 6-2-4 IC, no +60 / 01x / NANP phone, no 10-16 digit run.
 # passport/address added in dms#318. Old kinds still match (widen-only).
 MASK_TOKEN_RE = re.compile(
-    r"DMSMASK_(?:name|nric|phone|email|account|dob|passport|address|unknown)_\d{2,}"
+    r"DMSMASK_(?:name|nric|phone|email|account|dob|passport|address|pay|unknown)_\d{2,}"
 )
 
 _METRIC_SKIP = re.compile(
@@ -93,6 +104,28 @@ _DOB_COL = re.compile(
     r"(?:^|_)(?:dob|date_of_birth|birth_?dates?|birthdays?)$"
     r"|(?:^|_)(?:date_?of_?births?|born_on|born|birth|yob|year_of_birth|dob)(?:_|$)"
     r")"
+)
+# Pay, by column name and by the table holding it. It needs a table: an output
+# alias such as ``total_gross_pay`` is not a source column, its lineage decides.
+_PAY_COL = re.compile(
+    r"(?i)(?:^|_)(?:basic_?sal|salary|salaries|wages?|gaji|gross_?pay|net_?pay|"
+    r"take_?home(?:_?pay)?|remuneration|ctc)(?:_(?:amt|amount|rm|myr|annual|monthly|mth|pa))?$"
+)
+# Other parts of pay. These words also name prices and ledger lines, so they count
+# only in a table about people or their pay.
+_PAY_EXTRA = re.compile(
+    r"(?i)(?:^|_)(?:commission|hourly_?rate|hourly_?pay|daily_?rate|allowance|bonus|"
+    r"overtime_?pay|ot_pay|epf|socso|eis|pcb|cpf)s?"
+    r"(?:_(?:e[er]|amt|amount|rm|myr|pay|annual|monthly|mth|pa))*$"
+)
+_PAY_CONTEXT = re.compile(
+    r"(?i)(?:^|_)(?:emp|employee|staff|personnel|hr|payroll|payslip|salary|salaries|"
+    r"remuneration|compensation|commission)s?(?:_|$)"
+)
+_PAY_TABLE = re.compile(r"(?i)payroll|payslip|salar|remuneration|compensation")
+_PAY_PART = re.compile(
+    r"(?i)^(?:basic|gross|net|amount|amt|total|bonus|allowance|overtime|"
+    r"(?:epf|socso|eis|pcb|cpf)(?:_?e[er])?|deductions?)(?:_(?:pay|amt|amount|rm|myr))?$"
 )
 # A date is a DOB only with a birth cue nearby, same idea as Presidio context
 # words. No Presidio dependency: that comparison is a separate dms#318 spike.
@@ -483,6 +516,13 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
         return None
     if _DOB_COL.search(col):
         return "dob"
+    bare = str(table or "").replace('"', "").replace("`", "").split(".")[-1]
+    if bare and (
+        _PAY_COL.search(col)
+        or (_PAY_TABLE.search(bare) and _PAY_PART.match(col))
+        or (_PAY_CONTEXT.search(bare) and _PAY_EXTRA.search(col))
+    ):
+        return "pay"
     if _METRIC_SKIP.search(col):
         return None
     if _PLACE_COL.search(col):
