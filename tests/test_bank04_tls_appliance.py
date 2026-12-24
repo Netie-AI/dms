@@ -321,18 +321,19 @@ def published_ports(doc: dict[str, Any]) -> list[tuple[str, str, str]]:
 def test_only_caddy_publishes_a_port_on_every_interface(tmp_path):
     base = load_compose(BASE_COMPOSE)
     open_ports = [p for p in published_ports(base) if p[1] not in LOOPBACK]
-    assert [(s, c) for s, _, c in open_ports] == [("ui", "8080")], (
-        f"ports published on every interface: {open_ports}; T6 allows only Caddy's "
+    assert open_ports == [], (
+        f"ports published beyond this machine by default: {open_ports} "
         "(profile-gated services included: a dev profile that binds 0.0.0.0 hands "
         "the unauthenticated API to the LAN)"
     )
     assert base["services"]["ui"]["image"].startswith("caddy:")
     (site,) = [b for b in caddy_blocks() if b.is_site]
-    assert site_port(site.header) == open_ports[0][2], (
+    assert [(s, c) for s, _, c in published_ports(base) if s != "api_dev"] == [("ui", "8080")]
+    assert site_port(site.header) == "8080", (
         "the published container port is not the port Caddy's TLS site listens on"
     )
-    # The bind address is an install-time key; unset it is every interface, as before.
-    assert base["services"]["ui"]["ports"] == ["${DMS_BIND_ADDR:-0.0.0.0}:8080:8080"]
+    # The bind address is an install-time key; unset it is this machine only.
+    assert base["services"]["ui"]["ports"] == ["${DMS_BIND_ADDR:-127.0.0.1}:8080:8080"]
 
     # Every other compose file in the directory (the host-bind overlay, a local
     # override) may publish loopback only, and none may use host networking.
