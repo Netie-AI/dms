@@ -5240,6 +5240,20 @@ class _Lineage:
 _UNTRACED = "\x00untraced"
 
 
+def _without_exists_columns(sql: str, dialect: str | None) -> str:
+    """``EXISTS(SELECT * ...)`` never reads its own columns: trace it as ``SELECT 1``."""
+    import sqlglot
+    from sqlglot import exp
+
+    tree = sqlglot.parse_one(sql, read=dialect)
+    found = [e.this for e in tree.find_all(exp.Exists) if isinstance(e.this, exp.Select)]
+    if not found:
+        return sql
+    for inner in found:
+        inner.set("expressions", [exp.Literal.number(1)])
+    return str(tree.sql(dialect=dialect))
+
+
 def _output_lineage(
     state: _Loop,
     sql: str,
@@ -5271,7 +5285,8 @@ def _output_lineage(
                         str(col.get("type") or "").upper()
                     )
     try:
-        sources = served_column_sources(sql, schema=schema or None)
+        traced = _without_exists_columns(sql, state.mapped.get("dialect") or None)
+        sources = served_column_sources(traced, schema=schema or None)
     except Exception:  # noqa: BLE001 - untraced outputs fail closed below
         sources = {}
     reads_pii = True

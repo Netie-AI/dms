@@ -99,12 +99,13 @@ _PAY_STRONG = frozenset(
 )
 _PAY_QUALIFIED = re.compile(
     r"(?:^|_)(?:(?:basic|base|gross|net|take_home|monthly|annual|hourly|daily|weekly|"
-    r"overtime|ot)_?(?:pay|sal)|takehome(?:pay)?|pay_?rate)(?:_|$)"
+    r"overtime|ot)_?(?:pay|sal)|takehome(?:pay)?|pay_?rate|monthly_?income|"
+    r"total_?comp(?:ensation)?)(?:_|$)"
 )
 # Words that also name prices and ledger lines, so they count only where the
 # table or the column is about people or their pay.
 _PAY_WEAK = frozenset(
-    {"pay", "sal", "earnings", "commission", "commissions", "bonus", "bonuses",
+    {"pay", "sal", "income", "earnings", "commission", "commissions", "bonus", "bonuses",
      "allowance", "allowances", "epf", "socso", "eis", "pcb", "cpf"}
 )
 # A name ending in one of these says when, how or which, not how much.
@@ -656,6 +657,8 @@ def _free_text_has_name(column: str, values: Sequence[object]) -> bool:
 def _pay_name(column: str, table: str) -> bool:
     """Whether a column's name says it holds pay."""
     words = [word.lower() for word in _NAME_WORD.findall(column)]
+    if len(words) > 2 and words[-2] == "per":  # salary_per_month is a salary
+        words = words[:-2]
     if not words or words[-1] in _PAY_NOT_AMOUNT:
         return False
     joined = "_".join(words)
@@ -664,6 +667,24 @@ def _pay_name(column: str, table: str) -> bool:
     if not _PAY_WEAK & set(words) and not re.search(r"(?:hourly|daily)_?rate", joined):
         return False
     return bool(_PAY_CONTEXT.search(table) or _PAY_CONTEXT.search(joined))
+
+
+_PERSON_COL = re.compile(r"(?i)(?:^|_)(?:emp|employee|staff|worker|person)(?:_|$)")
+
+
+def pay_columns(table: str, columns: Sequence[str]) -> set[str]:
+    """The columns of one table that hold pay.
+
+    ``package`` is pay only beside a column about a person: elsewhere it is a box.
+    """
+    person = any(_PERSON_COL.search(str(column)) for column in columns)
+    found: set[str] = set()
+    for column in columns:
+        words = [word.lower() for word in _NAME_WORD.findall(str(column))]
+        boxed = person and "package" in words and words[-1] not in _PAY_NOT_AMOUNT
+        if boxed or classify_column(str(column), [], table=table) == "pay":
+            found.add(str(column))
+    return found
 
 
 def classify_column(

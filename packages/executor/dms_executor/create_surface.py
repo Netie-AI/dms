@@ -1014,7 +1014,7 @@ def _catalog(session: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
-    from dms_core.pii import column_is_pii
+    from dms_core.pii import column_is_pii, pay_columns
 
     from dms_executor.sql_loop import run_readonly
 
@@ -1023,6 +1023,9 @@ def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
     table = _q(name)
     stats: list[dict[str, Any]] = []
     groups: list[dict[str, Any]] = []
+    pay = pay_columns(
+        name, [str(c.get("name")) for c in row.get("columns") or [] if isinstance(c, Mapping)]
+    )
     for col in row.get("columns") or []:
         if not isinstance(col, Mapping):
             continue
@@ -1031,7 +1034,7 @@ def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(col_name, str) or not _IDENT.fullmatch(col_name):
             continue
         # Min, max and common values of a personal column are single people's values.
-        if column_is_pii(col_name, table=name):
+        if col_name in pay or column_is_pii(col_name, table=name):
             continue
         quoted = _q(col_name)
         if isinstance(typ, str) and _numeric_type(typ):

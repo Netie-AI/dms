@@ -14,7 +14,8 @@ from typing import Any
 
 import duckdb
 import pytest
-from dms_core.pii import Masker
+from dms_core.pii import Masker, pay_columns
+from dms_executor.pay_totals import is_withheld, pay_withheld
 from dms_executor.plain_path import _Loop, mask_result, reset_cache, schema_map
 
 GRANTS = {"emp_mst", "payroll"}
@@ -135,6 +136,8 @@ REPRODUCTIONS = [
     "SELECT string_agg(gross_pay::varchar, ',') AS s FROM payroll",
     "SELECT (SELECT max(gross_pay) FROM payroll) AS top FROM emp_mst LIMIT 1",
     "SELECT sum(gross_pay * (emp_no='E4')::int) AS v FROM payroll",
+    "SELECT #2 FROM payroll WHERE emp_no='E4'",
+    "SELECT (SELECT gross_pay FROM payroll WHERE emp_no='E4') AS v",
 ]
 
 
@@ -223,3 +226,64 @@ def test_no_random_statement_serves_one_persons_pay(
         ran += 1
         assert not _leaks(rows), (sql, rows)
     assert ran > 50
+
+
+@pytest.mark.parametrize("failure", ["raises", "empty", "short"])
+@pytest.mark.parametrize("inplace", [False, True])
+def test_a_probe_that_proves_nothing_shows_no_total(failure: str, inplace: bool) -> None:
+    cols = {"payroll": ["emp_no", "gross_pay"], "emp_mst": ["emp_no", "dept_cd"]}
+
+    def run(probe: str) -> list[list[Any]]:
+        if failure == "raises":
+            raise TimeoutError("probe timed out")
+        return [] if failure == "empty" else [[11, 3]]
+
+    held = pay_withheld(BY_DEPT, cols, ["dept_cd", "total"], run, dialect="duckdb")
+
+    assert is_withheld(held["total"], 4111 + 5227 + 6389)
+    assert is_withheld(held["total"], 7459)
+
+
+@pytest.mark.parametrize(
+    ("table", "columns", "found"),
+    [
+        ("t", ["salary_per_month"], {"salary_per_month"}),
+        ("t", ["basic_salary_per_month"], {"basic_salary_per_month"}),
+        ("t", ["wage_per_day"], {"wage_per_day"}),
+        ("t", ["monthly_income"], {"monthly_income"}),
+        ("t", ["total_comp"], {"total_comp"}),
+        ("t", ["employee_name", "package"], {"package"}),
+        ("t", ["item_code", "package", "package_type"], set()),
+    ],
+)
+def test_more_names_for_pay(table: str, columns: list[str], found: set[str]) -> None:
+    assert pay_columns(table, columns) == found
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT EXISTS(SELECT 1 FROM payroll WHERE emp_no = 'E4') AS flag",
+        "SELECT EXISTS(SELECT * FROM payroll WHERE emp_no = 'E4') AS flag",
+        "SELECT dept_cd, count(*) * 100.0 / (SELECT count(*) FROM emp_mst) AS share "
+        "FROM emp_mst GROUP BY dept_cd",
+        "SELECT (SELECT count(*) FROM payroll) AS n",
+    ],
+)
+def test_a_flag_or_a_share_that_reads_no_pay_is_shown(
+    lake: Path, state_of: Any, sql: str
+) -> None:
+    rows = _shown(lake, state_of, sql, False)
+
+    assert "DMSMASK_" not in str(rows), rows
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT EXISTS(SELECT 1 FROM payroll WHERE emp_no='E4' AND gross_pay > 7000) AS flag",
+        "SELECT (SELECT count(*) FROM payroll WHERE gross_pay > 7000) AS n",
+    ],
+)
+def test_a_flag_that_compares_pay_is_withheld(lake: Path, state_of: Any, sql: str) -> None:
+    assert "DMSMASK_pay_" in str(_shown(lake, state_of, sql, False))

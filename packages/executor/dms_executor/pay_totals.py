@@ -10,7 +10,8 @@ output.
 The one exception is a pay total: SUM or AVG of pay and constants alone, no
 filter or grouping that names a person, and for each group at least
 ``MIN_PEOPLE`` different people contributing a non-zero amount, counted from the
-data. A smaller group's total is withheld; the others are shown.
+data. Only a figure the counting probe proves is shown: a smaller group's total,
+and every total when the probe fails or returns nothing, is withheld.
 
 Ceiling: two totals over overlapping groups can still be subtracted (all staff,
 then all staff outside a one-person department). Closing that needs query
@@ -24,7 +25,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from dms_core.pii import classify_column
+from dms_core.pii import classify_column, pay_columns
 from sqlglot import exp, parse_one
 from sqlglot.optimizer.merge_subqueries import merge_subqueries
 from sqlglot.optimizer.qualify import qualify
@@ -55,8 +56,8 @@ _PLAIN_AMOUNT = (
 )
 _DEFAULT_DB = "main"
 
-#: Output name (casefolded) to the values withheld from it. ``None`` withholds
-#: every value. A list is a proven pay total: only those group values are withheld.
+#: Output name (casefolded) to what it may still show. ``None`` withholds every
+#: value. A list is a proven pay total: only those group values are shown.
 Withheld = dict[str, "list[Any] | None"]
 Run = Callable[[str], Sequence[Sequence[Any]]]
 
@@ -76,9 +77,7 @@ def pay_withheld(
     """What each output of ``sql`` may not show. ``outputs`` are the result columns."""
     pay = {
         str(table).casefold(): {
-            str(c).casefold()
-            for c in columns
-            if classify_column(str(c), [], table=str(table)) == "pay"
+            c.casefold() for c in pay_columns(str(table), [str(c) for c in columns])
         }
         for table, columns in columns_of.items()
     }
@@ -115,18 +114,18 @@ def pay_withheld(
     return held
 
 
-def is_withheld(held: list[Any] | None, value: Any) -> bool:
-    """Whether ``value`` is one an output may not show."""
-    if held is None:
-        return True
-    for other in held:
-        try:
-            if math.isclose(float(value), float(other), rel_tol=1e-9, abs_tol=1e-9):
-                return True
-        except (TypeError, ValueError):
-            if str(value) == str(other):
-                return True
-    return False
+def is_withheld(shown: list[Any] | None, value: Any) -> bool:
+    """Whether ``value`` may not be shown; ``shown`` is what the output may show."""
+    if value is None:
+        return False
+    return not any(_same(value, other) for other in shown or [])
+
+
+def _same(value: Any, other: Any) -> bool:
+    try:
+        return math.isclose(float(value), float(other), rel_tol=1e-9, abs_tol=1e-9)
+    except (TypeError, ValueError):
+        return str(value) == str(other)
 
 
 def _full(table: exp.Table) -> str:
@@ -142,7 +141,7 @@ def _qualified(
     tree = parse_one(sql, read=dialect)
     if not isinstance(tree, exp.Select | exp.SetOperation):
         raise _Unread("not a query")
-    for node in (exp.Pivot, exp.Lateral, exp.Unnest, exp.Columns):
+    for node in (exp.Pivot, exp.Lateral, exp.Unnest, exp.Columns, exp.PositionalColumn):
         if tree.find(node):
             raise _Unread(node.__name__)
     if any(union.args.get("by_name") for union in tree.find_all(exp.SetOperation)):
@@ -182,25 +181,64 @@ def _tainted(
             at = at.parent
         return None
 
+    def reads_pay(query: exp.Expression, *, selects: bool) -> bool:
+        """Does any column of a subquery resolve to pay, or to nothing known?
+
+        ``selects`` is False for EXISTS, whose own projection is never read.
+        """
+        if isinstance(query, exp.Subquery):
+            query = query.this
+        inner = next((s for s in scope.subquery_scopes if s.expression is query), None)
+        if inner is None:
+            return True
+        read_back = [] if selects else list(getattr(query, "selects", []))
+        skipped = {id(n) for p in read_back for n in p.walk()}
+        sources: dict[str, list[Any]] = {}
+        at: Scope | None = scope
+        while at is not None:
+            for alias, source in at.sources.items():
+                sources.setdefault(alias, []).append(source)
+            at = at.parent
+        for part in inner.traverse():
+            for alias, source in part.sources.items():
+                sources.setdefault(alias, []).append(source)
+        for node in query.walk():
+            if id(node) in skipped:
+                continue
+            if isinstance(node, exp.Star) and not isinstance(node.parent, exp.Count):
+                return True
+            if not isinstance(node, exp.Column):
+                continue
+            found = sources.get(node.table)
+            if not found or any(column_of(s, node.name.casefold()) for s in found):
+                return True
+        return False
+
+    def column_of(source: Any, name: str) -> bool:
+        """Whether ``name`` read from ``source`` may carry pay."""
+        if isinstance(source, exp.Table):
+            table = _full(source)
+            if name not in known.get(table, set()):
+                return True
+            return name in pay.get(table, set())
+        if isinstance(source, Scope):
+            names = [str(n).casefold() for n in _names(source)]
+            if names.count(name) != 1:
+                return True
+            return _tainted(source, columns_of, pay, seen)[names.index(name)]
+        return True
+
     def dirty(node: exp.Expression) -> bool:
         if isinstance(node, exp.Count):
             return False
-        if isinstance(node, exp.Query | exp.Star | exp.Struct):
+        if isinstance(node, exp.Exists):
+            return reads_pay(node.this, selects=False)
+        if isinstance(node, exp.Query):
+            return reads_pay(node, selects=True)
+        if isinstance(node, exp.Star | exp.Struct):
             return True
         if isinstance(node, exp.Column):
-            source = source_of(node.table)
-            name = node.name.casefold()
-            if isinstance(source, exp.Table):
-                table = _full(source)
-                if name not in known.get(table, set()):
-                    return True
-                return name in pay.get(table, set())
-            if isinstance(source, Scope):
-                names = [str(n).casefold() for n in _names(source)]
-                if names.count(name) != 1:
-                    return True
-                return _tainted(source, columns_of, pay, seen)[names.index(name)]
-            return True
+            return column_of(source_of(node.table), node.name.casefold())
         return any(dirty(child) for child in node.iter_expressions())
 
     out = [dirty(projection) for projection in scope.expression.selects]
@@ -353,15 +391,21 @@ def _totals(
     probe.set("expressions", [*values, *counted])
     for clause in ("order", "limit", "offset", "having", "distinct"):
         probe.set(clause, None)
-    low: dict[int, list[Any]] = {position: [] for position in safe}
+    proven: dict[int, list[Any]] = {position: [] for position in safe}
+    small: dict[int, list[Any]] = {position: [] for position in safe}
     for row in run(probe.sql(dialect=dialect)):
         offset = len(safe)
         for at, position in enumerate(safe):
             counts = row[offset : offset + widths[at]]
             offset += widths[at]
-            if any(n is None or int(n) < MIN_PEOPLE for n in counts) and row[at] is not None:
-                low[position].append(row[at])
-    return low
+            enough = all(n is not None and int(n) >= MIN_PEOPLE for n in counts)
+            if row[at] is not None:
+                (proven if enough else small)[position].append(row[at])
+    # A figure a small group also has could be that group's: not shown.
+    return {
+        position: [v for v in values if not any(_same(v, o) for o in small[position])]
+        for position, values in proven.items()
+    }
 
 
 def _passthrough(tree: exp.Expression) -> tuple[exp.Expression, list[int]] | None:
