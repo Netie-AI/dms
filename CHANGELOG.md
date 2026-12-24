@@ -8,6 +8,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Migration `0020_sign_space`.** Two text columns on `dms.sign_documents`.
 - **Changed.** With `DMS_CREATE_STORE` set, document and deck runs are kept there and outlive a restart.
 
+## 2026-12-24 - #1090: privacy judged by the data an answer returns (`DMS_PII_BY_DATA`, off)
+
+- **What.** Exact digit 1 turns it on; the owner has not decided. On, the question's words no longer refuse an answer that ran SQL. Every output is traced to its stored columns; a personal one is withheld in the rows, text, chart, download and drill-through, and the answer names it. A statement that picks, compares or splits rows by a personal column is refused.
+- **Grant.** `DMS_PII_COLUMN_GRANTS` = `{"<person id>": ["table.column"]}` lets one person see one column. With SSO off every asker is the same person. Pay keeps its own rule.
+- **Ceiling.** A person's name in a column whose name and values do not look personal (`buyer`) is shown until a steward approves a `pii` mark on it.
+
 ## 2026-12-24 - SPACE-ACCESS-01: a signed-in person reaches only their own Spaces (dms#268, dms#287)
 
 - **Changed, with `DMS_SSO=1`.** Every route checks membership (`dms.space_members`, by sign-in email). A route with no stated rule is closed to people. Nobody is a member of an existing Space after an upgrade: an admin adds people with `POST /v1/space-members`. Login off is unchanged.

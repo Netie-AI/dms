@@ -30,6 +30,12 @@ It checks the machine, fetches Cortex and OpenVault, writes secrets to mode-600 
 | What is missing (vault sealed, no provider key, no AI answer, port taken, daily limit used up) | `$N doctor` (sends one very small test message to the model) |
 | Stop | `$N stop` |
 | Remove everything it created | `$N uninstall` |
+| Back up (stops the services) | `$N backup /safe/place/dms-backup.tar.gz` then `$N start` |
+| Restore on another machine or folder | `$N --data ~/netie restore dms-backup.tar.gz` then `$N install` |
+| Upgrade | back up, `git pull` (or check out the release commit), `$N stop`, `$N install`, `$N doctor` |
+| Roll back | `$N stop`, `git checkout <previous commit>`, `$N install`, `$N doctor` |
+
+The backup file holds passwords, provider keys (sealed with your vault passphrase) and customer data: keep it encrypted and off the machine. Restore needs the same PostgreSQL major version. Cortex and OpenVault are fetched at the commits this release names in `scripts/install/netie.py`, never from a moving branch.
 
 API sign-in: `admin@netie.local`, password in `~/netie/secrets/admin_password`. Studio is served by `vite preview` on this machine only; for other people to reach it, use the host install with nginx. Questions need a model provider key in OpenVault. It sets `DMS_HARNESS_SEC=1`, so model calls are limited to 200 a day (`install --calls-per-day N`, then `stop` and `start`; see "Keys and OpenVault").
 
@@ -47,7 +53,8 @@ Install-time configuration, in `deploy/compose/.env` (gitignored; template `depl
 | `DMS_TLS_MODE` | Exactly `internal` (default) or `files`. The ui service's entry command refuses every other value, a glob such as `*` included, and exits before Caddy runs (the value is spliced into the Caddyfile's `import tls_<mode>`, and Caddy alone only warns about a glob that matches nothing). The Caddyfile also sets `local_certs`, so a site can never fall back to a public ACME CA. |
 | `DMS_TLS_DIR` | `files` mode: host directory holding `tls.crt` (leaf plus chain, PEM) and `tls.key` (PEM). Mounted read-only at `/etc/caddy/tls`. A missing or unreadable pair makes Caddy refuse to load. Keep it outside the repository; `.gitignore` also ignores `.p12 .pfx .jks .cer .cert` under `deploy/`, and everything in `deploy/compose/tls/`. |
 | `DMS_TLS_HOST` | The DNS name or IPv4 address clients use (default `localhost`). The certificate must carry it. Letters, digits, hyphens and dots only; any other value stops the `ui` service before Caddy starts. |
-| `DMS_BIND_ADDR` | Host address the one published port binds to. Default `0.0.0.0` (every interface, as before). Set `127.0.0.1` when a load balancer or IAP on the same host fronts the appliance, or one NIC's address to keep it off the others. |
+| `DMS_BIND_ADDR` | Host address the one published port binds to. Default `127.0.0.1` (this machine only). To serve other computers set `0.0.0.0` or one NIC's address, with `DMS_TLS_HOST` set. |
+| `DMS_USERS_FILE` | **Required.** The sign-in users file (see "Studio sign-in"). Compose refuses to start without it and the API refuses a file with no `user` line. Make it: `printf 'tenant aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <company>\n' > users.txt; chmod 600 users.txt`, then hash each password with `docker compose run --rm --no-deps -T --entrypoint python api scripts/ops/hash_sso_password.py` and append `user <email> steward aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <hash>`. Sign-in needs Cortex to be up. |
 
 Why each key exists (hard rule 6: a new key needs a stated swap scenario). None is one of the five ports.
 
@@ -56,7 +63,7 @@ Why each key exists (hard rule 6: a new key needs a stated swap scenario). None 
 | `DMS_DB_PASSWORD` | The database credential: one per install, chosen by the installer, replacing a value that was committed to the repository. |
 | `DMS_TLS_MODE`, `DMS_TLS_DIR` | The certificate source: Caddy's internal CA for a sandbox pilot, a bank or internal CA certificate for a bank install. Same appliance, one install-time choice. |
 | `DMS_TLS_HOST` | The name the certificate is issued for or must match: `localhost` in a sandbox, the bank's DNS name in production. |
-| `DMS_BIND_ADDR` | The interface the appliance listens on: every interface by default, loopback behind a same-host load balancer or IAP (the prove-host pattern in `docs/DEMO_RUNBOOK.md`), or one NIC. The compose smoke uses it to stay on `127.0.0.1` while verifying the shipped file. |
+| `DMS_BIND_ADDR` | The interface the appliance listens on: loopback by default, wider for other computers; loopback behind a same-host load balancer or IAP (the prove-host pattern in `docs/DEMO_RUNBOOK.md`), or one NIC. The compose smoke uses it to stay on `127.0.0.1` while verifying the shipped file. |
 
 The `api` image installs `cortex-contract`, which is on no package index (its source is `packages/cortex_contract` in `Netie-AI/Cortex`), so **first** put exactly one wheel that satisfies the pin `>=1.2.0,<2` in `deploy/wheelhouse/` (Cortex main builds 1.12.0; CI builds it into place; a clean-server install has to be handed it until it is published). The image build installs that wheel first, by exact path with no index, and fails if the directory holds zero or more than one; the later install is then constrained to that version, so a `cortex-contract` published to a public index cannot replace it.
 
@@ -75,7 +82,7 @@ Then:
 
 ```bash
 cd deploy/compose
-cp .env.example .env            # set DMS_DB_PASSWORD; for a bank certificate set DMS_TLS_MODE=files and DMS_TLS_DIR
+cp .env.example .env            # set DMS_DB_PASSWORD and DMS_USERS_FILE; for a bank certificate set DMS_TLS_MODE=files and DMS_TLS_DIR
 (cd ../../apps/ui && npm ci && npm run build)    # Caddy serves apps/ui/dist
 docker compose up -d --build
 ```
@@ -221,7 +228,33 @@ python3 /opt/netie/dms/tools/cli_shim/act_as_user.py --api http://127.0.0.1:8090
 
 Postgres, OpenVault, Cortex and DMS on one clean Ubuntu 24.04 VM, all on loopback, with nginx in front for TLS and login. Use it when the customer will not run Docker. An FDE runs it with the `/fde-deploy` skill. The units, launchers and nginx site are shipped in `deploy/systemd/` and `deploy/nginx/`; the commands below render and install them.
 
-**Status: not yet proven on a clean VM (VM-PROVE-01 pending).** The steps were written from the hand-built live stack and checked against the code of DMS, Cortex and OpenVault; the shipped files are checked in CI only for shape (`tests/test_vm_prove_01.py`). A step marked *(run)* was executed as a repro. Nothing else was. The acceptance checklist at the end is the proof; fix this page from what breaks.
+### One command
+
+```bash
+sudo apt-get install -y postgresql nginx openssl git     # then Node 22 and uv as in step 1
+git clone https://github.com/Netie-AI/dms.git && cd dms
+sudo python3 scripts/install/server.py install --host studio.customer.example \
+     --cert fullchain.pem --key privkey.pem
+sudo python3 scripts/install/server.py unseal            # a person chooses the passphrase
+sudo python3 scripts/install/server.py install           # finishes
+```
+
+It does steps 1 to 7 below, turns sign-in on, starts everything at boot and schedules a daily backup. The certificate is the customer's (from their CA or a public one such as Let's Encrypt): pass the full chain and the key, and repeat the command with new files when it is renewed. Without `--cert` it makes a self-signed certificate, for a trial only.
+
+After a restart the services come back by themselves and the vault stays locked until a person runs `server.py unseal`. Until then `/health` says `degraded` and answers say the vault is locked.
+
+| Backup | Command |
+|------|------|
+| Daily, 02:30, newest 7 kept, restore-checked | set by `install` (`--backup-dir`, `--keep`); `systemctl list-timers netie-backup.timer` |
+| Now | `sudo python3 scripts/install/server.py backup --check` |
+| Prove a file restores | `sudo python3 scripts/install/server.py restore-check FILE` |
+| Restore | `sudo python3 scripts/install/server.py restore FILE --yes`, then `unseal` with that backup's passphrase |
+
+A backup holds passwords, keys and customer data: copy it off the machine, encrypted. On a new server run `install` first, then `restore`. Restore keeps what was there in `/var/lib/netie/before-restore-<time>`; delete it when you are satisfied.
+
+Run from start to finish on a clean Ubuntu 24.04 system container with systemd (2026-12-24, self-signed certificate, stand-in model). Not run on a physical or cloud server.
+
+**Status of the manual steps below: not yet proven on a clean VM (VM-PROVE-01 pending).** The steps were written from the hand-built live stack and checked against the code of DMS, Cortex and OpenVault; the shipped files are checked in CI only for shape (`tests/test_vm_prove_01.py`). A step marked *(run)* was executed as a repro. Nothing else was. The acceptance checklist at the end is the proof; fix this page from what breaks.
 
 | Service | Listens on | Health | Started by |
 |---------|-----------|--------|------------|
@@ -440,12 +473,10 @@ sed -e 's|@STUDIO_HOST@|studio.customer.example|g' /opt/netie/dms/deploy/nginx/n
 sudo ln -sf /etc/nginx/sites-available/netie-studio /etc/nginx/sites-enabled/netie-studio
 sudo rm -f /etc/nginx/sites-enabled/default                     # the stock site would answer on :80 too
 sudo install -d -m 750 /etc/ssl/netie                           # put the customer's tls.crt (leaf plus chain) and tls.key here
-sudo htpasswd -c /etc/nginx/netie.htpasswd '<user>'             # prompts for the password; never use -b
-sudo chown root:www-data /etc/nginx/netie.htpasswd && sudo chmod 640 /etc/nginx/netie.htpasswd
 sudo nginx -t
 ```
 
-Basic auth is one shared login, fine for a pilot behind a VPN. Per-user login is `DMS_SSO=1` (OIDC for Google, Microsoft Entra and Okta, `apps/api/dms_api/auth_sso.py`); it fails closed when Cortex is down. Do not stack nginx basic auth and DMS SSO on one path: the browser sends one `Authorization` header. The site config listens on `:443` and `:80` (a redirect) and nothing else.
+Sign-in is DMS's own: set `DMS_SSO=1` and `DMS_SSO_BOOTSTRAP_FILE` in `dms.env` (see "Studio sign-in" above; OIDC for Google, Microsoft Entra and Okta is in `apps/api/dms_api/auth_sso.py`). `start-dms.sh` refuses to start without it. For a login at the proxy instead, add `auth_basic` to the site and set `DMS_SIGNIN_AT_PROXY=1`; never both, the browser sends one `Authorization` header. The site config listens on `:443` and `:80` (a redirect) and nothing else.
 
 ### 7. First start and tenant
 

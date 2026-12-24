@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -934,6 +935,60 @@ def compared_numbers(sql: str) -> frozenset[float]:
             if isinstance(side, exp.Literal) and not side.is_string:
                 found.add(float(side.this))
     return frozenset(found)
+
+
+def bounded_years(sql: str) -> frozenset[int]:
+    """Whole years a column is held to by a lower and an upper date bound.
+
+    ``d >= '1996-01-01' AND d < '1998-01-01'`` reads 1996 and 1997, though 1997 is
+    written nowhere. Bounds under OR or NOT, or a part of a year, give nothing.
+    """
+    try:
+        tree = _one(sql, _DIALECT)
+    except Exception:  # noqa: BLE001 - an unread statement vouches for no year
+        return frozenset()
+    years: set[int] = set()
+    for where in tree.find_all(exp.Where):
+        low: dict[str, date] = {}
+        high: dict[str, date] = {}  # exclusive
+        for part in where.this.flatten() if isinstance(where.this, exp.And) else [where.this]:
+            if isinstance(part, exp.Between):
+                found = [(exp.GTE, part.args["low"]), (exp.LTE, part.args["high"])]
+                column = part.this
+            elif isinstance(part, (exp.GT, exp.GTE, exp.LT, exp.LTE)):
+                found, column = [(type(part), part.expression)], part.this
+            else:
+                continue
+            if not isinstance(column, exp.Column):
+                continue
+            name = column.sql().casefold()
+            for kind, side in found:
+                day = _plain_date(side)
+                if day is None:
+                    continue
+                if kind is exp.GTE:
+                    low[name] = max(low.get(name, day), day)
+                elif kind in (exp.LT, exp.LTE):
+                    end = day + timedelta(days=1) if kind is exp.LTE else day
+                    high[name] = min(high.get(name, end), end)
+        for name in low.keys() & high.keys():
+            start, end = low[name], high[name]
+            if (start.month, start.day) == (end.month, end.day) == (1, 1):
+                years.update(range(start.year, end.year))
+    return frozenset(years)
+
+
+def _plain_date(node: exp.Expression) -> date | None:
+    """The day a literal names, when it is midnight of a day."""
+    while isinstance(node, (exp.Cast, exp.Paren)):
+        node = node.this
+    if not isinstance(node, exp.Literal) or not node.is_string:
+        return None
+    try:
+        at = datetime.fromisoformat(str(node.this))
+    except ValueError:
+        return None
+    return at.date() if at.time() == time.min else None
 
 
 def served_column_sources(

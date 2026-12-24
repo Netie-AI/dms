@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -1185,10 +1186,20 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
     if not _executed_query(sql):
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
-    for year in asked_calendar_years(question):
+    asked = asked_calendar_years(question)
+    for year in asked:
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
+            if _years_in_range(stripped, asked):
+                continue
             return year
     return None
+
+
+def _years_in_range(sql: str, asked: Iterable[str]) -> bool:
+    """The statement is bounded to exactly the years the asker named, no more."""
+    from dms_executor.sql_currency import bounded_years
+
+    return bounded_years(sql) == {int(y) for y in asked}
 
 
 def _forecast_history_pad(question: str | None, sql: str | None) -> bool:

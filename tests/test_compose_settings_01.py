@@ -29,8 +29,6 @@ LAKE = ROOT / "scripts" / "ops" / "preflight_engine_lake.py"
     [
         "DMS_CONNECT_AUTH",
         "DMS_HARNESS_SEC",
-        "DMS_PLAIN_REASONS",
-        "DMS_PARSE_COVERAGE",
         "DMS_SOURCES_PAGE",
         "DMS_WAREHOUSE_DB",
         "CORTEX_WAREHOUSE_DB",
@@ -41,6 +39,28 @@ def test_a_line_in_dot_env_reaches_the_api(name: str) -> None:
     default = "" if name.endswith("_DB") else "0"
     assert API["environment"][name] == f"${{{name}:-{default}}}"
     assert re.search(rf"^{name}=$", EXAMPLE, re.M), "listed in .env.example with no value"
+
+
+def _as_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The api's environment with an untouched .env: every setting at compose's default."""
+    for name in [n for n in os.environ if n.startswith("DMS_")]:
+        monkeypatch.delenv(name)  # the suite pins some of these
+    for name, raw in API["environment"].items():
+        found = re.fullmatch(r"\$\{" + name + r":-(.*)\}", str(raw))
+        if found:
+            monkeypatch.setenv(name, found.group(1))
+
+
+def test_an_untouched_install_keeps_the_checks_that_are_on_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 0 turns these off, so a compose default of 0 would drop them without a word.
+    from dms_executor import parse_coverage, plain_path, plain_reasons
+
+    _as_installed(monkeypatch)
+    assert parse_coverage.enabled()
+    assert plain_reasons.enabled()
+    assert plain_path.enabled()
 
 
 def test_the_lake_folder_has_one_path_inside_and_out() -> None:

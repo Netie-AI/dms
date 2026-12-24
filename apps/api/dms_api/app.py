@@ -6,6 +6,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import psycopg
 from cortex_client import CortexClient
 from cortex_client.compute import log_effective_insights_timeout
 from cortex_client.runtime_check import log_runtime_selfcheck
@@ -317,6 +318,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.add_middleware(RejectIdentityHeadersMiddleware)
+
+    @app.exception_handler(psycopg.OperationalError)
+    async def database_down(_request: Request, exc: psycopg.OperationalError) -> JSONResponse:
+        logger.error("database_unavailable %s", type(exc).__name__)
+        return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_handler(

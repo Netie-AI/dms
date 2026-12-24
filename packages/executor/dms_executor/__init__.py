@@ -27,6 +27,7 @@ from dms_executor import context_lens as context_lens  # CONTEXT-LENS-01, for wi
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import (
     executed_trace,
+    personal_output,
     source_book,  # noqa: F401 - the API reaches it through wiring
 )
 from dms_executor import feedback_loop as feedback_loop
@@ -2713,6 +2714,15 @@ class Executor:
             schema_text,
         )
         from dms_executor.reply_hygiene import reason_completion
+
+        if personal_output.enabled():
+            env = personal_output.judge_envelope(
+                env,
+                warehouse=self._ask_lake,
+                grantable=lambda: self.grantable_tables(space_id=space_id),
+                dialect=self.dialect,
+                space_id=space_id,
+            )
 
         def _next_rung(prompt: str, hint: str | None) -> str:
             return reason_completion(cortex, prompt, route_hint=hint)
