@@ -6,8 +6,7 @@ from typing import Any
 
 import pytest
 from dms_executor import inplace_query
-from dms_executor.drivers.limits import STATEMENT_TIMEOUT_S
-from dms_executor.inplace_query import InplaceQueryError
+from dms_executor.inplace_query import STATEMENT_TIMEOUT_S, InplaceQueryError
 
 
 class Cursor:

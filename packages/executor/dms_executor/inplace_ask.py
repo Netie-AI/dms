@@ -25,6 +25,7 @@ from dms_executor import (
     join_measured,
     parse_coverage,
     personal_output,
+    source_push,
 )
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
@@ -307,6 +308,9 @@ def _format_prefix(
         if dialect_text:
             # DMS text, not data: no escaping, so the SQL examples read as SQL.
             head.append("<sql_dialect>\n" + dialect_text + "\n</sql_dialect>")
+    elif any(source_push.covers(str(t.get("dialect") or "")) for t in catalog["tables"].values()):
+        # The schema names the engine, and a model then writes that engine's own functions.
+        head.append(source_push.WRITE_DUCKDB)
     prefix = "\n\n".join(
         [
             *head,
