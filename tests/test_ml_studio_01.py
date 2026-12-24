@@ -762,18 +762,17 @@ def test_pay_is_planned_over_only_as_a_total_over_several_people(
 
 
 def test_a_column_wildcard_is_read_as_the_columns_it_expands_to() -> None:
-    from dms_executor.pay_totals import unsafe_pay_read
+    from dms_executor.pay_totals import pay_withheld
 
     cols = {"payroll": ["emp_no", "pay_mth", "gross_pay"]}
-    for sql in (
-        "SELECT emp_no, MAX(COLUMNS('gross.*')) FROM payroll GROUP BY emp_no",
-        "SELECT MAX(COLUMNS(*)) FROM payroll",
-        "SELECT * FROM payroll",
+
+    def held(sql: str, outputs: list[str]) -> set[str]:
+        return set(pay_withheld(sql, cols, outputs, lambda _s: [], dialect="duckdb"))
+
+    for sql, outputs in (
+        ("SELECT emp_no, MAX(COLUMNS('gross.*')) FROM payroll GROUP BY emp_no", ["emp_no", "m"]),
+        ("SELECT MAX(COLUMNS(*)) FROM payroll", ["a", "b", "c"]),
+        ("SELECT * FROM payroll", ["emp_no", "pay_mth", "gross_pay"]),
     ):
-        assert unsafe_pay_read(sql, cols, lambda _s: [[9]], dialect="duckdb"), sql
-    assert not unsafe_pay_read(
-        "SELECT pay_mth, COUNT(*) AS n FROM payroll GROUP BY pay_mth",
-        cols,
-        lambda _s: [[9]],
-        dialect="duckdb",
-    )
+        assert held(sql, outputs) - {"emp_no", "pay_mth"}, sql
+    assert not held("SELECT pay_mth, COUNT(*) AS n FROM payroll GROUP BY pay_mth", ["pay_mth", "n"])

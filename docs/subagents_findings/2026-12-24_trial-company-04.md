@@ -7,12 +7,14 @@ Kelopak and the demo are not blind: earlier runs informed the fixes.
 
 | Outcome, after reading the differs by hand | Blind first pass (f4295ed3) | Sample 1 | Sample 2 |
 |---|---|---|---|
-| Right, or right after asking | 26 | 29 | pending |
-| Currency or unit kept apart and said so | | 2 | pending |
-| Asked well | 1 | 1 | pending |
-| Refused rightly | 4 | 4 | pending |
-| Refused wrongly | 7 | 3 | pending |
-| Wrong | 2 | 1 | pending |
+| Right, or right after asking | 26 | 29 | 28 |
+| Currency or unit kept apart and said so | | 2 | 2 |
+| Asked well | 1 | 1 | 1 |
+| Refused rightly | 4 | 4 | 4 |
+| Refused wrongly | 7 | 3 | 4 |
+| Wrong | 2 | 1 | 1 |
 
 Sample 1: refused wrongly b2, f1, o6. Wrong s4: quantity sold left credit notes in (the answer
 said which documents it summed).
+
+Sample 2: refused wrongly b2, f9, o6 and s6 (s6 ran past the serving deadline). Wrong s4 again (credit notes left in the quantity sold).

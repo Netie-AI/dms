@@ -155,7 +155,7 @@ def test_the_ask_path_masks_the_same_way(lake: Path, sql: str, shown: object) ->
     )
     value = duckdb.connect(str(lake), read_only=True).execute(sql).fetchone()
 
-    row = _mask_row(Masker(), {"total": value[0] if value else None}, _output_lineage(state, sql))
+    row = _mask_row(Masker(), {"total": value[0] if value else None}, _output_lineage(state, sql, outputs=["total"]))  # noqa: E501
 
     assert row == {"total": shown}
 
@@ -224,3 +224,34 @@ def test_other_parts_of_pay_are_pay(table: str, column: str) -> None:
 )
 def test_a_price_is_not_pay(table: str, column: str) -> None:
     assert classify_column(column, [], table=table) is None
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("hr.payroll", "basic_pay"),
+        ("hr.payroll", "base_pay"),
+        ("hr.payroll", "basicPay"),
+        ("hr.x", "gaji_pokok"),
+        ("hr.x", "gaji"),
+        ("hr.x", "monthly_pay"),
+        ("hr.x", "pay_rate"),
+        ("hr.x", "wage_rate"),
+        ("hr.x", "upah"),
+        ("hr.x_staff", "total_earnings"),
+        ("hr.payroll", "total_earnings"),
+        ("hr.payroll", "allowance"),
+    ],
+)
+def test_pay_is_named_by_its_words(table: str, column: str) -> None:
+    assert classify_column(column, [], table=table) == "pay"
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["payment", "payable", "paid_date", "payment_terms", "payment_amount", "pay_date",
+     "accounts_payable", "payroll_id", "salary_grade", "wage_type", "pay_period",
+     "amount_to_pay", "retained_earnings"],
+)
+def test_a_word_that_is_not_pay(column: str) -> None:
+    assert classify_column(column, [], table="bronze.erp_ap_inv") != "pay"
