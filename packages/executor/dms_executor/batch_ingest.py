@@ -31,7 +31,7 @@ from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse, war
 from dms_executor.document_chunks import index_unstructured_upload
 from dms_executor.lake_registry import IngestWaitTimeout
 from dms_executor.lake_schema import ensure_lake_schemas
-from dms_executor.triage import classify_path, parse_csv_grid
+from dms_executor.triage import MIXED_TYPES, classify_path, parse_csv_grid
 from dms_executor.warehouse_identity import maybe_sync_bronze_to_serving, sync_receipt_state
 
 logger = logging.getLogger(__name__)
@@ -816,13 +816,16 @@ def ingest_batch(
                                         "landed",
                                     )
                                 ]
+                            whole = tr.reason == MIXED_TYPES
                             for note in receipt.reasons or ():
                                 text = str(note.get("reason") or "")
                                 if text.startswith("name ") and text.endswith(
                                     COLLISION_NOTE_SUFFIX
                                 ):
                                     tr.reason = f"{tr.reason}+{text}"
-                            if tr.classification in (
+                            # A postcode column holds numbers and text. The rows are all
+                            # there, so there is nothing to attend to.
+                            if not whole and tr.classification in (
                                 SheetClass.TABULAR_DIRTY,
                                 SheetClass.MULTI_TABLE,
                             ):
