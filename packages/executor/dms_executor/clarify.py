@@ -64,8 +64,9 @@ class Pick:
     reading: dict[str, Any] | None = None
     #: NL61: a connect or define pick. The plan is already stored. No re-ask.
     choice: dict[str, Any] | None = None
-    #: A plain-path reading: its text and checked statement, for the re-ask.
-    picked: tuple[str, str] | None = None
+    #: A plain-path reading: its text and checked statement, for the re-ask, and whether
+    #: the card told the person which cells the figure leaves out (dms#947).
+    picked: tuple[str, str, bool] | None = None
 
 
 def clarify_before_sql(
@@ -325,7 +326,11 @@ def resolve_pick(
                 space_id=_str_or_none(snapshot.get("space_id")),
                 session_id=_str_or_none(snapshot.get("session_id")),
                 tables=_tables(snapshot.get("tables")),
-                picked=(str(chosen.get("text") or ""), str(chosen.get("sql") or "")),
+                picked=(
+                    str(chosen.get("text") or ""),
+                    str(chosen.get("sql") or ""),
+                    chosen.get("leaves_out") is True,
+                ),
             )
         # ASKBACK-CARDS-01: an action card names its own question and tables.
         return Pick(

@@ -150,6 +150,7 @@ test.describe("Studio sell walk", () => {
     await expect(page.getByText("Stock for RS622KK is 12.5.").first()).toBeVisible();
     await page.getByTestId("answer-chart-button").click();
     await expect(page.getByText("Stock").first()).toBeVisible();
+    await page.getByTestId("answer-more").click();
     await page.getByTestId("answer-insights-button").click();
     await expect(page.getByText("The row is the only figure.").first()).toBeVisible();
     await expect(page).toHaveURL(/\/$/);

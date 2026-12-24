@@ -2,7 +2,8 @@
 # BANK-04 (#271): compose TLS smoke. Brings the appliance stack up with a
 # throwaway database password and asserts, against the live containers:
 #
-#   A  compose refuses to start without DMS_DB_PASSWORD (unset, and empty)
+#   A  compose refuses to start without DMS_DB_PASSWORD (unset, and empty) or
+#      DMS_USERS_FILE, and the API refuses a users file with no user
 #   B  HTTPS answers /health, Studio and /v1/* on the appliance port, with a
 #      certificate that verifies against Caddy's internal CA, and the API bound
 #      Postgres with the supplied password (/health backend == postgres)
@@ -33,7 +34,7 @@
 #     so /health never probes a Cortex or OpenVault running on the workstation;
 #   * the one published port is bound to 127.0.0.1 through DMS_BIND_ADDR, the
 #     install-time key compose already honours. The file verified is the shipped
-#     docker-compose.yml; only the bind address differs from its 0.0.0.0 default;
+#     docker-compose.yml, on its own 127.0.0.1 bind default;
 #   * cleanup is `down -v --rmi local`: containers, network, volumes and the
 #     image this run built are removed (images named by `image:` are left).
 #
@@ -89,6 +90,11 @@ EMPTY_ENV="${NTMP}/empty.env"
 : > "${TMP_DIR}/empty.env"
 DISCARD="${NTMP}/discard.out"
 
+# A users file with a throwaway hash. Its first line set is a placeholder until the
+# image that can hash is built.
+printf 'tenant aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa Smoke\n' > "${TMP_DIR}/users.txt"
+export DMS_USERS_FILE="${NTMP}/users.txt"
+
 STUB_DIST=0
 if [ ! -d "${UI_DIST}" ]; then
   # The SPA bundle is not built in this job. Caddy still has to serve a real
@@ -137,6 +143,15 @@ for case_name in unset empty; do
   fi
 done
 
+# ---- A2: no users file, or no user in it, is no start -------------------------
+out="$(env -u DMS_USERS_FILE DMS_DB_PASSWORD=unused bash -c "cd '${COMPOSE_DIR}' && docker compose --env-file '${EMPTY_ENV}' -f docker-compose.yml up -d" 2>&1)"
+rc=$?
+if [ "${rc}" -ne 0 ] && printf '%s' "${out}" | grep -q 'DMS_USERS_FILE' && [ -z "$(project_containers)" ]; then
+  pass "A2 compose refuses to start without DMS_USERS_FILE (exit ${rc}, no container created)"
+else
+  fail "A2 compose started without DMS_USERS_FILE (exit ${rc}): $(printf '%s' "${out}" | tail -3)"
+fi
+
 # ---- bring the stack up with a throwaway password ---------------------------
 DMS_DB_PASSWORD="$(openssl rand -hex 16)"
 export DMS_DB_PASSWORD
@@ -144,6 +159,17 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::add-mask::${DMS_DB_PASSWORD}"; fi
 
 BUILD_FLAG="--build"
 if [ "${DMS_SMOKE_REUSE_IMAGE:-0}" = 1 ]; then BUILD_FLAG="--no-build"; fi
+if [ "${BUILD_FLAG}" = "--build" ]; then dc build api || die "the API image did not build"; fi
+open_run="$(dc run --rm --no-deps -T api true 2>&1)"
+if printf '%s' "${open_run}" | grep -q 'refusing to start open'; then
+  pass "A3 the API refuses to start with a users file that names no user"
+else
+  fail "A3 the API did not refuse an empty users file: $(printf '%s' "${open_run}" | tail -3)"
+fi
+HASH="$(openssl rand -hex 16 | tr -d '\n' | dc run --rm --no-deps -T --entrypoint python api scripts/ops/hash_sso_password.py 2>/dev/null | tr -d '\r' | tail -1)"
+[ -n "${HASH}" ] || die "could not hash a throwaway password"
+printf 'user smoke@example.invalid steward aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa %s\n' "${HASH}" >> "${TMP_DIR}/users.txt"
+
 echo "== docker compose up -d ${BUILD_FLAG} (project ${COMPOSE_PROJECT_NAME}) =="
 if ! dc up -d ${BUILD_FLAG}; then
   fail "stack did not come up"
@@ -200,10 +226,10 @@ else
 fi
 
 code="$(curl -sS -m 15 ${NOREVOKE} --resolve "${RESOLVE}" --cacert "${ROOT_CRT}" -o "${NTMP}/spaces.json" -w '%{http_code}' "${BASE}/v1/spaces" 2>/dev/null || true)"
-if [ "${code}" = 200 ] && grep -q '"spaces"' "${TMP_DIR}/spaces.json"; then
-  pass "B4 HTTPS /v1/spaces answers 200 with data (the route exists, so C proves refusal, not absence)"
+if [ "${code}" = 401 ] && ! grep -q '"spaces"' "${TMP_DIR}/spaces.json"; then
+  pass "B4 HTTPS /v1/spaces answers 401 to a caller who has not signed in"
 else
-  fail "B4 HTTPS /v1/spaces did not answer with data (code ${code})"
+  fail "B4 HTTPS /v1/spaces is not closed to an anonymous caller (code ${code})"
 fi
 
 # ---- C: plain HTTP does not serve data -----------------------------------

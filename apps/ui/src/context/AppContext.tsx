@@ -306,7 +306,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const ingestSpaces = useCallback((body: SpacesListBody, replace: boolean) => {
     const list = body.spaces;
-    if (!list.length && !replace) return;
+    // A real database with no Space yet is an empty list, never the built-in examples.
+    const real = body.persisted === true;
+    if (!list.length && !replace && !real) return;
     setSpaces((prev) => {
       const next = applyFetchedSpaces(prev, list, {
         replace: replace || !spacesAdoptedRef.current,
@@ -321,13 +323,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     if (body.hint) setSpacesStorageHint(body.hint);
     setActiveSpaceIdState((prev) => {
-      // null is Company (default ACL), a real choice. Do not treat it as
+      // null is Company-wide, a real choice. Do not treat it as
       // uninitialized or the first Space fetch snaps the switcher back.
       if (prev === null) return prev;
       if (list.some((s) => s.id === prev) || createdSpaceIdsRef.current.includes(prev)) {
         return prev;
       }
-      const next = list[0]?.id ?? prev;
+      const next = list[0]?.id ?? (real ? null : prev);
       activeSpaceIdRef.current = next;
       return next;
     });

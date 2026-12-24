@@ -42,11 +42,11 @@ export function AdminPage() {
       {role !== "admin" && (
         <DependencyNotice
           title={`Viewing as ${role}`}
-          hint="Switch the role selector in the top bar to admin to see this the way an administrator does."
+          hint="You see this page as your current role does. An administrator can see and check more."
         />
       )}
       {data?.configured === false && (
-        <DependencyNotice title="No saved database" hint={data.hint} />
+        <DependencyNotice title="No saved database" hint="People, roles and access are not saved on this server yet. Your administrator can turn on a saved database." />
       )}
 
       <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -85,7 +85,7 @@ export function AdminPage() {
             </div>
           ) : (
             <p className="border border-[var(--color-line)] px-3 py-5 text-sm text-[var(--color-ink-muted)]">
-              No memberships for tenant {data?.tenant_id ?? "—"}.
+              No people have been added yet.
             </p>
           )}
         </Section>
@@ -93,15 +93,15 @@ export function AdminPage() {
         <Section
           title="Roles"
           count={data?.roles?.length}
-          description="Three, deliberately. A viewer reads, a steward proposes and confirms, an admin administers the tenant."
+          description="Three, deliberately. A viewer reads, a steward proposes and confirms, an admin manages people and access."
         >
           <ul className="divide-y divide-[var(--color-line)] border border-[var(--color-line)] bg-[var(--color-surface)]/60 text-sm">
             {(data?.roles?.length
               ? data.roles
               : [
-                  { name: "viewer", description: "Read-only within tenant" },
-                  { name: "steward", description: "Propose and confirm amends" },
-                  { name: "admin", description: "Tenant administration" },
+                  { name: "viewer", description: "Can read and ask" },
+                  { name: "steward", description: "Can propose and confirm changes" },
+                  { name: "admin", description: "Manages people and access" },
                 ]
             ).map((r) => (
               <li key={r.name} className="flex flex-wrap justify-between gap-2 px-3 py-2">
@@ -115,7 +115,7 @@ export function AdminPage() {
         <Section
           title="Who can see this"
           count={data?.grants?.length}
-          description="Every grant is a principal, a resource, and one of read / write / admin. The manifest each question runs under is derived from exactly this."
+          description="Each line says who can use which data, and how. A question can only read what is listed here."
         >
           {data?.grants?.length ? (
             <div className="overflow-x-auto border border-[var(--color-line)] bg-[var(--color-surface)]/60">

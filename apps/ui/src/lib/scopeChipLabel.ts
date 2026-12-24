@@ -5,7 +5,7 @@ export function scopeChipLabel(
   sourceCount: number | null | undefined,
 ): string {
   if (!spaceName) {
-    return "Asking: Company (default ACL)";
+    return "Asking: Company-wide";
   }
   if (sourceCount == null) {
     return `Asking: ${spaceName} · … sources`;

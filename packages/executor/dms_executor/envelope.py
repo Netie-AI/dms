@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from dms_core.pii import fail_closed_mask_payload, mask_unknown_keys
@@ -803,6 +804,34 @@ def _is_time_series(sql: str) -> bool:
     return True
 
 
+def _is_one_total_per_currency(rows: list[dict[str, Any]]) -> bool:
+    """True when the rows are the same figures once per currency, and nothing else.
+
+    RM and SGD cannot be added, so this is the whole answer to "what is the total".
+    Read from the returned rows only: one column names a different currency on every
+    row, and every other cell is a number.
+    """
+    from dms_executor.sql_currency import _iso_from_value
+
+    def number(value: Any) -> bool:
+        if isinstance(value, bool) or value is None:
+            return False
+        try:
+            return Decimal(str(value).replace(",", "")).is_finite()
+        except InvalidOperation:
+            return False
+
+    names = [
+        name
+        for name in rows[0]
+        if all(isinstance(r.get(name), str) and _iso_from_value(r[name]) for r in rows)
+    ]
+    if len(names) != 1 or len({_iso_from_value(r[names[0]]) for r in rows}) != len(rows):
+        return False
+    others = [c for c in rows[0] if c != names[0]]
+    return bool(others) and all(number(r.get(c)) for r in rows for c in others)
+
+
 def _should_demote_scalar_ask_got_ranking(
     *,
     question: str | None,
@@ -1185,10 +1214,20 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
     if not _executed_query(sql):
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
-    for year in asked_calendar_years(question):
+    asked = asked_calendar_years(question)
+    for year in asked:
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
+            if _years_in_range(stripped, asked):
+                continue
             return year
     return None
+
+
+def _years_in_range(sql: str, asked: Iterable[str]) -> bool:
+    """The statement is bounded to exactly the years the asker named, no more."""
+    from dms_executor.sql_currency import bounded_years
+
+    return bounded_years(sql) == {int(y) for y in asked}
 
 
 def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
@@ -1645,6 +1684,54 @@ def _grounded_prose_figures(
     return out
 
 
+#: ``values[]`` label of a number the asker typed and the statement filtered on.
+ASKED_LIMIT = "asked_limit"
+
+
+def _asked_limits(
+    text: str,
+    question: str | None,
+    sql_used: str | None,
+    values: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The asker's own limit, repeated beside a result figure.
+
+    "10 orders were worth more than 10,000" states one figure, and 10,000 is the
+    question's. It counts only when the question holds it, the executed statement
+    compares with it, and the text also states a number the query returned, so a
+    limit can never stand in for the answer.
+    """
+    orphans = orphan_money_figures(text, values, rows)
+    if not orphans or not question or not _executed_query(sql_used):
+        return []
+    from dms_executor.sql_currency import compared_numbers
+
+    asked = _all_numbers(question)
+    limits = [n for n in compared_numbers(str(sql_used)) if n in asked]
+    if not limits or not all(n in limits for n in orphans):
+        return []
+    cells = [c for row in rows for c in (_cell_float(v) for v in row.values()) if c is not None]
+    stated = [n for n in _all_numbers(text) if n not in limits]
+    if not any(_close(n, c) for n in stated for c in cells):
+        return []
+    start = len(values)
+    return [
+        {"id": f"v{start + i}", "value": n, "label": ASKED_LIMIT}
+        for i, n in enumerate(sorted(set(orphans)))
+    ]
+
+
+def _all_numbers(text: str) -> list[float]:
+    out: list[float] = []
+    for m in _NUMBER_IN_TEXT.finditer(text or ""):
+        try:
+            out.append(float(m.group(1).replace(",", "")))
+        except ValueError:
+            continue
+    return out
+
+
 def _cited_figures(
     text: str,
     sources: list[dict[str, Any]],
@@ -1826,7 +1913,7 @@ def invented_totals(
     for v in values or []:
         if not isinstance(v, dict):
             continue
-        if str(v.get("label") or "") == "row_count":
+        if str(v.get("label") or "") in {"row_count", ASKED_LIMIT}:
             continue
         raw = v.get("value")
         if not isinstance(raw, (int, float)) or isinstance(raw, bool):
@@ -2433,7 +2520,11 @@ def build_answer_envelope(
     # ranking. Same class as Cortex ANS-02: adjacent answer, green badge.
     # TRIAL-01: a period-by-period answer the model wrote for this question is
     # what its SQL says it is, so the question's words do not refuse it.
-    series = badge_out == "AI_SQL_RAN" and _is_time_series(str(sql_used or ""))
+    # CURRENCY-TOTALS-01: one total per currency is the total, since they cannot be added.
+    series = badge_out == "AI_SQL_RAN" and (
+        _is_time_series(str(sql_used or ""))
+        or (len(rows_out) > 1 and _is_one_total_per_currency(rows_out))
+    )
     if (
         not abstained
         and not series
@@ -2603,6 +2694,9 @@ def build_answer_envelope(
     if not abstained:
         values_out = values_out + _grounded_prose_figures(
             text or "", values_out, rows_out
+        )
+        values_out = values_out + _asked_limits(
+            text or "", question, sql_used, values_out, rows_out
         )
         orphans = orphan_money_figures(text or "", values_out, rows_out)
         if orphans:

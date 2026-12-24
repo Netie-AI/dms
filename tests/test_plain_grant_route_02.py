@@ -71,7 +71,7 @@ class _Prober:
         return _answer("I could not answer that from the data.")
 
 
-@pytest.mark.parametrize("reasons", [None, "1"], ids=["reasons_off", "reasons_on"])
+@pytest.mark.parametrize("reasons", ["0", None], ids=["reasons_off", "reasons_on"])
 def test_other_schema_table_with_a_granted_bare_name_never_reaches_model_or_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reasons: str | None
 ) -> None:

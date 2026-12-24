@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import psycopg
 from cortex_client import CortexClient
 from cortex_client.compute import log_effective_insights_timeout
 from cortex_client.runtime_check import log_runtime_selfcheck
@@ -18,12 +20,18 @@ from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
 from dms_core.skills.runner import enabled as skill_runner_enabled
 from dms_core.skills.web_insight import enabled as web_insight_enabled
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from dms_api.auth_sso import AuthRequiredMiddleware, load_bootstrap, set_secret_loader
+from dms_api.auth_sso import (
+    NO_LOGIN_WARNING,
+    AuthRequiredMiddleware,
+    load_bootstrap,
+    open_to_the_network,
+    set_secret_loader,
+)
 from dms_api.auth_sso import enabled as sso_enabled
 from dms_api.build_info import build_info
 from dms_api.middleware_actor import RejectIdentityHeadersMiddleware
@@ -63,6 +71,7 @@ from dms_api.routes import (
     skills,
     sources,
     space_bench,
+    space_members,
     space_ops,
     space_period,
     spaces,
@@ -79,6 +88,7 @@ from dms_api.routes import (
     webhooks,
 )
 from dms_api.settings import get_settings
+from dms_api.space_access import require_space_access
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
@@ -165,6 +175,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # HEALTH-SHA-01: resolve the running commit once, here, not on a request.
     build_info()
     settings = get_settings()
+    if open_to_the_network(sys.argv):
+        # dms#268: a local run without login stays as it was; this one is not local.
+        logger.warning(NO_LOGIN_WARNING)
     # R1-RUNTIME-01. Always log the effective insights timeout. The self-check
     # warning runs only when DMS_RUNTIME_SELFCHECK is on. Neither prints a key.
     log_effective_insights_timeout()
@@ -277,6 +290,9 @@ def create_app() -> FastAPI:
         version="0.1.0",
         description="DMS consumer app — Cortex via HTTP only (cortex-contract major 1)",
         lifespan=lifespan,
+        # SPACE-ACCESS-01: one check in front of every route, those mounted by a
+        # flag included. Login off adds nothing.
+        dependencies=[Depends(require_space_access)] if sso_enabled() else [],
     )
     app.state.space_store = DemoSpaceStore.seeded()
     _rehydrate_saved_demo_spaces(app.state.space_store)
@@ -302,6 +318,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.add_middleware(RejectIdentityHeadersMiddleware)
+
+    @app.exception_handler(psycopg.OperationalError)
+    async def database_down(_request: Request, exc: psycopg.OperationalError) -> JSONResponse:
+        logger.error("database_unavailable %s", type(exc).__name__)
+        return JSONResponse(status_code=503, content={"detail": "database_unavailable"})
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_handler(
@@ -330,6 +351,7 @@ def create_app() -> FastAPI:
     app.include_router(features.router)
     if sso_enabled():
         app.include_router(auth_sso.router)
+        app.include_router(space_members.router)
     app.include_router(ping.router, tags=["skeleton"])
     app.include_router(spaces.router)
     app.include_router(space_ops.router)

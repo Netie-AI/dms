@@ -76,7 +76,7 @@ export function CreateNotice({
       <button
         type="button"
         onClick={onStudio}
-        className="mt-2 border border-[var(--color-accent)] px-2.5 py-1 text-xs hover:bg-[var(--color-accent-soft)]/30"
+        className="mt-2 border border-[var(--color-accent)] px-2.5 py-1 text-sm hover:bg-[var(--color-accent-soft)]/30"
       >
         Go to Studio
       </button>
@@ -137,12 +137,9 @@ export function SpaceRows({
                   {space.name}
                   {active && (
                     <span className="ml-2 text-xs font-normal text-[var(--color-accent)]">
-                      active scope
+                      in use
                     </span>
                   )}
-                </p>
-                <p className="mt-0.5 font-mono text-[11px] text-[var(--color-ink-muted)]">
-                  {space.id}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -155,39 +152,40 @@ export function SpaceRows({
                       : `${space.source_count} sources`}
                 </Pill>
                 <Pill>{space.member_count} members</Pill>
-                <button
-                  type="button"
-                  onClick={() => onSelect(space.id)}
-                  disabled={active}
-                  className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)] disabled:opacity-40"
-                >
-                  {active ? "In scope" : "Ask in this Space"}
-                </button>
+                {!active && (
+                  <button
+                    type="button"
+                    onClick={() => onSelect(space.id)}
+                    className="border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
+                  >
+                    Ask here
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onShare(space)}
-                  className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+                  className="border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
                 >
                   {shareFlash === space.id
                     ? "Copied"
                     : shareFlash === `fail:${space.id}`
                       ? "Copy failed"
-                      : "Share Space"}
+                      : "Share"}
                 </button>
                 {space.id === MOCK_WAREHOUSE_OPS_ID && (
                   <button
                     type="button"
                     onClick={() => onMockStock(space.id)}
-                    className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+                    className="border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
                     title={MOCK_STOCK_ASK}
                   >
-                    Mock stock ask
+                    Try a sample question
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onOpenChat(space.id)}
-                  className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-2.5 py-1 text-xs text-[var(--color-on-accent)]"
+                  className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-2.5 py-1 text-sm text-[var(--color-on-accent)]"
                 >
                   Open chat
                 </button>
@@ -242,7 +240,6 @@ export function SpacesPage() {
     spacesFromApi,
     databaseConfigured,
     spacesPersisted,
-    spacesStorageHint,
     productMode,
     ask,
   } = useApp();
@@ -351,10 +348,7 @@ export function SpacesPage() {
         <DependencyNotice
           tone="danger"
           title="Spaces are not saved. They disappear when the server restarts."
-          hint={
-            spacesStorageHint ??
-            "Nothing you create here is kept after the server restarts."
-          }
+          hint="Your administrator can turn on a saved database."
           data-testid="spaces-memory-banner"
         />
       )}
@@ -368,7 +362,7 @@ export function SpacesPage() {
       <div className="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4">
         <StatTile label="Spaces" value={spaces.length} />
         <StatTile
-          label="Scoped sources"
+          label="Sources"
           value={
             anySourcesLoading ? "—" : scopedSourceTotal
           }
@@ -377,7 +371,7 @@ export function SpacesPage() {
           <StatTile label="Company-wide sources" value={companyScoped.length} />
         )}
         <StatTile
-          label="Active scope"
+          label="Space in use"
           value={spaces.find((s) => s.id === activeSpaceId)?.name ?? "Company"}
         />
       </div>
@@ -420,7 +414,7 @@ export function SpacesPage() {
             data-testid="spaces-refresh"
             onClick={() => void refreshList()}
             disabled={refreshing}
-            className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)] disabled:opacity-50"
+            className="border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)] disabled:opacity-50"
           >
             {refreshing ? "Refreshing…" : "Refresh list"}
           </button>

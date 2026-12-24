@@ -69,7 +69,10 @@ def vet(
     why = repeated_input_reason(sql, dialect, once=once)
     if why:
         return Vetted(sql, why)
-    norm = normalise_filter_values(sql, warehouse, grantable=set(grantable), dialect=dialect)
+    # PARSE-COVERAGE-02 (dms#947) is the caller's: it offers the person the choices.
+    norm = normalise_filter_values(
+        sql, warehouse, grantable=set(grantable), dialect=dialect, coverage=False
+    )
     if norm.refusal:
         return Vetted(sql, norm.refusal)
     if not norm.reads:

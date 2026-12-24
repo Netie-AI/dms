@@ -17,7 +17,8 @@ from pydantic import BaseModel, Field
 from dms_api.deps import AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
 from dms_api.persona_actor import persona_switch_allowed, resolve_space_caller
-from dms_api.wiring import inplace_direct_query, inplace_introspect_source
+from dms_api.space_access import person_role
+from dms_api.wiring import inplace_direct_query, inplace_introspect_source, source_file_allowed
 
 router = APIRouter(prefix="/v1/spaces/{space_id}", tags=["space-ops"])
 
@@ -220,6 +221,20 @@ def register_space_inplace_source(
         client=cortex,
     )
     enforce(decision)
+    if person_role() is not None and body.kind in {"sqlite", "duckdb"}:
+        # SPACE-ACCESS-01: this names a file on the server, and DMS keeps every
+        # Space's rows in one. A person may name files in the operator's folder.
+        if not source_file_allowed(ask, body.database.strip()):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "source_file_not_allowed",
+                    "message": (
+                        "Put the file in the folder DMS_SQLITE_SOURCE_ROOT names, "
+                        "and give its full path."
+                    ),
+                },
+            )
     source_id = (body.source_id or f"src_{body.alias}_{uuid4().hex[:6]}").strip()
     try:
         cfg = InplaceSourceConfig(

@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { NavIcon } from "@/components/NavIcon";
 import { useSession } from "@/components/SignInGate";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
-import { downloadDocx, downloadPptx } from "@/lib/officeExport";
 import { ceoSafeHref, type ProductMode } from "@/lib/productMode";
 import { phoneNavTarget, useFocusHandoff } from "@/lib/useFocusHandoff";
 import type { AppRole } from "@/lib/types";
 
 const ROLES: AppRole[] = ["viewer", "steward", "admin"];
+const MENU_ITEM =
+  "block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)] max-lg:min-h-11";
 
 /** The connector panel lives only on Studio, which Ask (cream) mode hides, so no item there. */
 export function connectMenuItem(mode: ProductMode): { label: string; to: string } | null {
@@ -26,7 +28,6 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
     apiOnline,
     productMode,
     setProductMode,
-    latestAnswer,
   } = useApp();
   const session = useSession();
   const navCollapsed = useNavCollapsed();
@@ -80,7 +81,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         }
         className="h-11 min-w-[8rem] flex-1 lg:h-8 border border-[var(--color-line)] bg-transparent px-2 text-sm lg:max-w-[12rem] lg:flex-none"
       >
-        <option value="">Company (default ACL)</option>
+        <option value="">Company-wide</option>
         {spaces.map((s) => (
           <option key={s.id} value={s.id}>
             Space: {s.name}
@@ -91,6 +92,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       <div ref={newMenu} className="relative shrink-0">
         <button
           type="button"
+          data-testid="topbar-new"
           onClick={() => setNewOpen((o) => !o)}
           className="h-11 shrink-0 border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 lg:h-8 text-sm font-medium text-[var(--color-on-accent)]"
           aria-expanded={newOpen}
@@ -102,11 +104,11 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         {newOpen && (
           <div
             data-testid="topbar-new-menu"
-            className="absolute top-full z-50 mt-1 min-w-[11rem] border border-[var(--color-line)] bg-[var(--color-panel)] py-1 shadow-sm max-lg:right-0 max-lg:left-auto lg:left-0"
+            className="absolute top-full z-50 mt-1 w-max min-w-[13rem] max-w-[calc(100vw-1rem)] border border-[var(--color-line)] bg-[var(--color-panel)] py-1 shadow-sm max-lg:right-0 max-lg:left-auto lg:left-0"
           >
             <button
               type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)] max-lg:min-h-11"
+              className={MENU_ITEM}
               onClick={() => {
                 setNewOpen(false);
                 navigate(ceoSafeHref(productMode, "/studio"));
@@ -117,7 +119,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             {productMode === "graphite" && (
               <button
                 type="button"
-                className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)] max-lg:min-h-11"
+                className={MENU_ITEM}
                 onClick={() => {
                   setNewOpen(false);
                   navigate("/amend");
@@ -128,7 +130,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             )}
             <button
               type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)] max-lg:min-h-11"
+              className={MENU_ITEM}
               onClick={() => {
                 setNewOpen(false);
                 navigate("/spaces");
@@ -138,7 +140,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             </button>
             <button
               type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
+              className={MENU_ITEM}
               onClick={() => {
                 setNewOpen(false);
                 navigate("/", { state: { deliverable: "app" } });
@@ -148,34 +150,20 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             </button>
             <button
               type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
+              className={MENU_ITEM}
               onClick={() => {
                 setNewOpen(false);
-                if (latestAnswer) downloadDocx(latestAnswer);
-                navigate("/", {
-                  state: {
-                    deliverableNote: latestAnswer
-                      ? "Word file saved from this answer."
-                      : "Ask a question first. A document uses that answer and adds no figure.",
-                  },
-                });
+                navigate("/", { state: { deliverable: "doc" } });
               }}
             >
               Create doc
             </button>
             <button
               type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
+              className={MENU_ITEM}
               onClick={() => {
                 setNewOpen(false);
-                if (latestAnswer) downloadPptx(latestAnswer);
-                navigate("/", {
-                  state: {
-                    deliverableNote: latestAnswer
-                      ? "Slides saved from this answer."
-                      : "Ask a question first. Slides use that answer and add no figure.",
-                  },
-                });
+                navigate("/", { state: { deliverable: "slides" } });
               }}
             >
               Create slides
@@ -183,7 +171,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             {connectItem && (
               <button
                 type="button"
-                className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
+                className={MENU_ITEM}
                 onClick={() => {
                   setNewOpen(false);
                   navigate(connectItem.to);
@@ -194,7 +182,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             )}
             <button
               type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
+              className={MENU_ITEM}
               onClick={() => {
                 setNewOpen(false);
                 navigate("/admin");
@@ -209,7 +197,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       <Link
         to="/spaces"
         className="hidden h-8 shrink-0 items-center border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] lg:flex"
-        title="Manage Spaces -- scope, sources, members"
+        title="Manage Spaces: sources and members"
         aria-label="Manage Spaces"
       >
         <span className="lg:hidden">Spaces</span>
@@ -219,12 +207,10 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       <Link
         to="/library"
         className="hidden h-8 shrink-0 items-center gap-1.5 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] lg:flex"
-        title="Data Map — warehouse & bronze browser"
+        title="Every source and what is in it"
         aria-label="Open Database Library"
       >
-        <span className="font-mono text-[11px] leading-none" aria-hidden>
-          DB
-        </span>
+        <NavIcon id="library" size={16} />
         <span className="hidden sm:inline">Library</span>
       </Link>
 
@@ -239,7 +225,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
               : "text-[var(--color-ink-muted)]"
         }`}
       >
-        {apiOnline === true ? "API · ok" : apiOnline === false ? "API · offline" : "API · …"}
+        {apiOnline === true ? "Connected" : apiOnline === false ? "Offline" : "Connecting…"}
       </span>
 
       <span className="hidden text-[10px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)] lg:inline">
@@ -259,7 +245,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             type="button"
             data-testid="sign-out"
             onClick={session.signOut}
-            className="h-8 shrink-0 border border-[var(--color-line)] px-2.5 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+            className="h-8 shrink-0 border border-[var(--color-line)] px-2.5 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
           >
             Sign out
           </button>
@@ -269,14 +255,14 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       <button
         type="button"
         onClick={() => setProductMode(nextMode)}
-        className="h-11 shrink-0 border border-[var(--color-accent)] px-2.5 text-xs lg:h-8 font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]"
+        className="h-11 shrink-0 border border-[var(--color-accent)] px-2.5 text-sm lg:h-8 font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]"
         aria-label={
           productMode === "cream" ? "Switch to operator mode" : "Switch to ask mode"
         }
         title={
           productMode === "cream"
-            ? "Ask mode (Claude-white). Switch to operator chrome."
-            : "Operator mode. Switch to ask / Claude-white."
+            ? "You are in Ask mode. Switch to manage data and access."
+            : "You are in Operate mode. Switch to asking questions."
         }
       >
         {productMode === "cream" ? (

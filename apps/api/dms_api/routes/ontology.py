@@ -13,6 +13,7 @@ calling the same function. It does not select a Cortex pack or a default Space.
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 from typing import Any
 
 from cortex_client import compliance_gate
@@ -23,6 +24,7 @@ from dms_core.control_plane.onto_data import (
     ontology_data_store,
     tag_payload,
 )
+from dms_core.request_owner import person_bound
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -336,7 +338,7 @@ def _tag_names(settings: Any, space_id: str, table: str, column: str) -> dict[st
     return {"space_id": space, "column": f"{table}.{column}"}
 
 
-def _checked_tag(svc: Any, table: str, column: str) -> Any:
+def _checked_tag(svc: Any, space_id: str, table: str, column: str) -> Any:
     """The tag-time PII check on every listing lake, run after the route's gate.
 
     A refusal is 409 naming the column and the kind, never a value. Returns the
@@ -344,6 +346,10 @@ def _checked_tag(svc: Any, table: str, column: str) -> Any:
     logged or written to the ledger.
     """
     table, column = table.strip(), column.strip()
+    if person_bound() and not _granted_here(svc, space_id.strip(), table):
+        # SPACE-ACCESS-01: the check reads the lake by table name and shows values, so
+        # a table of another Space answers like one that cannot be read.
+        svc = SimpleNamespace(non_personal_tag_check=lambda *_: None)
     checker = getattr(svc, "non_personal_tag_check", None)
     if not callable(checker):
         raise HTTPException(status_code=503, detail="tag_check_unavailable")
@@ -366,6 +372,16 @@ def _checked_tag(svc: Any, table: str, column: str) -> Any:
             },
         )
     return check
+
+
+def _granted_here(svc: Any, space_id: str, table: str) -> bool:
+    """Is ``table`` one of this Space's, by full name or by bare name?"""
+    wanted = table.casefold()
+    for name in svc.grantable_tables(space_id=space_id):
+        held = str(name).casefold()
+        if wanted in (held, held.rsplit(".", 1)[-1]):
+            return True
+    return False
 
 
 @router.get("/data/tags/non-personal/preview")
@@ -391,7 +407,7 @@ def preview_non_personal_tag(
         client=cortex,
     )
     enforce(decision, mutation=False)
-    check = _checked_tag(svc, table, column)
+    check = _checked_tag(svc, space_id, table, column)
     from dms_api.wiring import tag_sample_digest
 
     samples = [list(s) for s in check.samples]
@@ -429,7 +445,7 @@ def tag_non_personal(
         client=cortex,
     )
     enforce(decision, mutation=True)
-    check = _checked_tag(svc, body.table, body.column)
+    check = _checked_tag(svc, body.space_id, body.table, body.column)
     table, column = body.table.strip(), body.column.strip()
     from dms_api.wiring import tag_sample_digest
 

@@ -1,0 +1,190 @@
+"""MODEL-GATE-01: the gate passes a model that behaves, and fails three that do not.
+
+The stand-in models sit behind the real ask path (``POST /v1/chat/ask``), so
+what is judged is the envelope a customer would get.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+from dms_executor.envelope import assert_envelope_valid
+from test_trading_company_ops import rig, shim  # noqa: F401 - pytest fixtures
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "verify"))
+import model_gate  # noqa: E402
+
+MODEL = "claude-sonnet-5-6"
+CASES = [("depots", "depot"), ("classes", "eq_class"), ("machines", "equipment")]
+
+
+class _Stub:
+    """A local model. ``kind`` is good, wrong, garbage or gone."""
+
+    def __init__(self) -> None:
+        self.kind = "good"
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:  # noqa: N802
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                status, payload = outer.reply(body)
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def reply(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if self.kind == "gone":
+            return 404, {"error": {"type": "model_not_found"}}
+        messages = body["messages"]
+        asked = next(m["content"] for m in messages if m["role"] == "user")
+        table = next((t for q, t in CASES if q in str(asked)), "depot")
+        ran = any(m["role"] == "tool" for m in messages)
+        if self.kind == "garbage":
+            message: dict[str, Any] = {"role": "assistant", "content": "<sql>SELECT"}
+        elif not body.get("tools"):
+            message = {"role": "assistant", "content": "{}"}
+        else:
+            plus = " + 1" if self.kind == "wrong" else ""
+            name, args = (
+                ("return_answer", {"direct_answer": "There are {f1}."})
+                if ran
+                else ("run_sql", {"sql": f"SELECT COUNT(*){plus} AS n FROM sinar_erp.{table}"})
+            )
+            call = {"name": name, "arguments": json.dumps(args)}
+            message = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": f"c_{name}", "type": "function", "function": call}],
+            }
+        return 200, {"model": MODEL, "choices": [{"message": message}]}
+
+
+@pytest.fixture()
+def gate(rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:  # noqa: F811
+    stub = _Stub()
+    monkeypatch.setenv("DMS_LLM_DIRECT_HOPS", f"{stub.url}|{MODEL}")
+    monkeypatch.setenv("DMS_SQLITE_SOURCE_ROOT", str(tmp_path))
+    envelopes: list[dict[str, Any]] = []
+
+    def post(path: str, body: dict[str, Any]) -> tuple[int, Any]:
+        res = rig.client.post(path, json=body)
+        if path == "/v1/chat/ask" and res.status_code == 200:
+            envelopes.append(res.json())
+        return res.status_code, res.json()
+
+    db = model_gate.invented_db(tmp_path)
+    space = model_gate.bird_run.connect_space(post, "sinar_erp", db, "gate")
+    want = {"depot": 0, "eq_class": 0, "equipment": 0}
+    import sqlite3
+
+    con = sqlite3.connect(db)
+    for table in want:
+        want[table] = con.execute(f"select count(*) from {table}").fetchone()[0]  # noqa: S608
+    con.close()
+    cases = [
+        {
+            "id": f"inv:{table}",
+            "question": f"How many {word} are there?",
+            "space_id": space,
+            "judge": model_gate.invented_judge(
+                "value", {"numbers": [want[table]], "labels": []}, []
+            ),
+        }
+        for word, table in CASES
+    ]
+
+    def run(kind: str, name: str = MODEL) -> dict[str, Any]:
+        stub.kind = kind
+        envelopes.clear()
+        out = tmp_path / f"run_{kind}_{len(list(tmp_path.glob('run_*')))}"
+        result = model_gate.run_cases(post, cases, model=name, out=out)
+        for env in envelopes:
+            assert_envelope_valid(env)
+        result["envelopes"] = list(envelopes)
+        return result
+
+    yield run
+    stub.server.shutdown()
+    stub.server.server_close()
+
+
+def test_a_model_that_behaves_is_adopted(gate: Any, tmp_path: Path) -> None:
+    base, again = gate("good"), gate("good")
+    assert model_gate.counts(base)["right"] == 3
+    for env in base["envelopes"]:
+        assert env["rows"] and str(env["rows"][0]["n"]) in env["text"], env["text"]
+    found = model_gate.verdict(base, again)
+    assert found["verdict"] == "ADOPT", found["why"]
+    pin = tmp_path / "pin.json"
+    model_gate.adopt(found, pin, by="test")
+    assert json.loads(pin.read_text())["model"] == MODEL
+
+
+@pytest.mark.parametrize(
+    ("kind", "outcome", "reason"),
+    [
+        ("wrong", "wrong", "wrong rose"),
+        ("garbage", "refused", "right fell"),
+        ("gone", "no_answer", "got no answer"),
+    ],
+)
+def test_a_bad_model_is_kept_out(
+    gate: Any, tmp_path: Path, kind: str, outcome: str, reason: str
+) -> None:
+    base, bad = gate("good"), gate(kind)
+    assert model_gate.counts(bad)[outcome] == 3, model_gate.counts(bad)
+    if outcome != "wrong":
+        assert all(not e["rows"] and e["abstained"] for e in bad["envelopes"])
+    found = model_gate.verdict(base, bad)
+    assert found["verdict"] == "KEEP"
+    assert any(reason in why for why in found["why"]), found["why"]
+    with pytest.raises(RuntimeError):
+        model_gate.adopt(found, tmp_path / "pin.json", by="test")
+    assert not (tmp_path / "pin.json").exists()
+
+
+def test_a_shim_that_answers_with_another_model_is_not_adopted(gate: Any) -> None:
+    base = gate("good")
+    other = gate("good", name="claude-haiku-5-5")
+    found = model_gate.verdict(base, other)
+    assert found["verdict"] == "KEEP"
+    assert any("another model answered" in why for why in found["why"])
+
+
+def test_the_pack_is_fixed_and_holds_no_held_out_question() -> None:
+    ids = [str(i) for i in range(500)]
+    dev = model_gate.bird_run.split_ids(ids)
+    picked = model_gate.pick(list(dev), model_gate.BIRD_N)
+    assert picked == model_gate.pick(list(reversed(list(dev))), model_gate.BIRD_N)
+    assert set(picked) <= dev and len(picked) == 30
+
+
+def test_a_pinned_install_says_the_model_is_gone(
+    gate: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin = tmp_path / "model_pin.json"
+    pin.write_text(json.dumps({"model": MODEL}), encoding="utf-8")
+    monkeypatch.setenv("DMS_MODEL_PIN_FILE", str(pin))
+    gone = gate("gone")
+    for env in gone["envelopes"]:
+        assert env["abstained"] is True and not env["rows"]
+        assert "no longer available" in env["text"], env["text"]
+        assert "model_error: model_gone" in env["assumptions"]

@@ -231,13 +231,15 @@ test("A: the nav follows the same rule: the lg rail keeps the user's choice, the
   await expect(nav.getByRole("link", { name: "Chat" })).toBeVisible(); // operate starts expanded
   // The user collapses it to the rail; a phone round trip leaves it a rail.
   await page.getByRole("button", { name: "Toggle sidebar" }).click();
-  await expect(nav.getByRole("link", { name: "Chat" })).toHaveCount(0);
+  // The rail names its links too (STUDIO-UI-01), so the width tells it from the open menu (208px).
+  await expect.poll(async () => (await nav.boundingBox())?.width).toBeLessThan(100);
   await page.setViewportSize(PHONE);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(nav).toBeHidden();
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(nav).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Chat" })).toHaveCount(0);
+  // The rail names its links too (STUDIO-UI-01), so the width tells it from the open menu (208px).
+  await expect.poll(async () => (await nav.boundingBox())?.width).toBeLessThan(100);
   // A drawer opened at phone width is closed when the window grows, and stays closed on the way back.
   await page.setViewportSize(PHONE);
   await page.getByRole("button", { name: "More pages" }).click();
@@ -547,9 +549,9 @@ test.describe("D: aria-expanded equals whether the nav is open", () => {
     test.use({ viewport: { width: 1280, height: 800 } });
     const TOGGLE = 'button[aria-label="Toggle sidebar"]';
 
-    /** Expanded nav shows link names; the rail does not (its links are one-letter, named by title). */
+    /** Only the expanded nav carries the product name; the rail has icons and page names. */
     async function state(page: Page) {
-      const open = (await page.getByTestId("left-nav").getByRole("link", { name: "Chat" }).count()) > 0;
+      const open = (await page.getByTestId("left-nav").getByText("netie", { exact: true }).count()) > 0;
       return { open, expanded: await attr(page, TOGGLE) };
     }
 
@@ -566,7 +568,7 @@ test.describe("D: aria-expanded equals whether the nav is open", () => {
         for (let i = 0; i < 3; i++) {
           await toggle.click();
           want = !want;
-          await expect(page.getByTestId("left-nav").getByRole("link", { name: "Chat" })).toHaveCount(want ? 1 : 0);
+          await expect(page.getByTestId("left-nav").getByText("netie", { exact: true })).toHaveCount(want ? 1 : 0);
           expect(await state(page), `after toggle ${i + 1}`).toEqual({ open: want, expanded: String(want) });
         }
       });
