@@ -24,7 +24,7 @@ too [6]. A salary total is shown only for three or more people [7].
 
 ## Writing and deleting
 
-Questions run as read-only SELECTs on granted tables [8]. Give DMS a read-only database login
+Uploaded and copied data is opened read-only and questions run as SELECTs on granted tables [8]. Give DMS a read-only database login
 as well.
 
 ## Where data sits
@@ -69,7 +69,7 @@ without it. **Off by default** [13].
 | 5 | `packages/core/dms_core/pii.py:43` |
 | 6 | `packages/executor/dms_executor/plain_path.py:5490` |
 | 7 | `packages/executor/dms_executor/pay_totals.py:34` |
-| 8 | `packages/executor/dms_executor/plain_path.py:391` |
+| 8 | `packages/executor/dms_executor/demo_warehouse.py:241` (opened read-only, external access off) |
 | 9 | `apps/api/dms_api/ask_audit.py:134` |
 | 10 | `packages/executor/dms_executor/result_store.py:100` |
 | 11 | `apps/api/dms_api/auth_sso.py:139` |
