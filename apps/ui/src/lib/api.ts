@@ -211,7 +211,7 @@ export function askRequestBody(payload: AskPayload): Record<string, unknown> {
 
 /** A refusal a person can act on is said as its sentence, not as a status and JSON. */
 export function askFailure(what: string, status: number, body: string): string {
-  if (/"(too_busy|space_members_unavailable)"/.test(body)) {
+  if (/"(too_busy|space_members_unavailable|sign_in_check_unavailable)"/.test(body)) {
     return describeApiError(body).replace(/^\w+: /, "");
   }
   return `${what} ${status}: ${body}`;

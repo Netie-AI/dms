@@ -200,9 +200,10 @@ def _kept_session(digest: str) -> _Session | None:
         return None
     try:
         kept = _session_store.get(digest)
-    except Exception as exc:  # noqa: BLE001 - unreadable means signed out, not in
+    except Exception as exc:
+        # Not "signed out": the page keeps the token and the person tries again.
         logger.warning("kept session unreadable: %s", type(exc).__name__)
-        return None
+        raise AuthError("sign_in_check_unavailable", 503) from None
     if kept is None:
         return None
     email, tenant_id, mark, expires = kept
@@ -905,6 +906,12 @@ def me() -> dict[str, str]:
     }
 
 
+SIGN_IN_CHECK_DOWN = (
+    "We cannot check your sign-in because the database is not answering. "
+    "You are not signed out. Please try again in a minute."
+)
+
+
 class AuthRequiredMiddleware(BaseHTTPMiddleware):
     """401 unless the request is on the allowlist or carries a verified bearer."""
 
@@ -915,7 +922,11 @@ class AuthRequiredMiddleware(BaseHTTPMiddleware):
         method = request.method.upper()
         if anonymous_allowed(method, path):
             return await call_next(request)
-        principal = resolve_bearer(request.headers)
+        try:
+            principal = resolve_bearer(request.headers)
+        except AuthError as exc:
+            detail = {"code": exc.code, "message": SIGN_IN_CHECK_DOWN}
+            return JSONResponse(status_code=exc.status, content={"detail": detail})
         if principal is None:
             return JSONResponse(
                 status_code=401,

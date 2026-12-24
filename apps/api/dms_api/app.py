@@ -201,11 +201,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     migrate_error: str | None = None
     make_room()
+    # Before the migration, so an API that starts while the database is down still
+    # finds the kept sessions once it is back.
+    if settings.database_url and sso_enabled():
+        set_session_store(PgSessionStore(settings.database_url))
     if settings.database_url:
         try:
             run_migrations(settings.database_url)
-            if sso_enabled():
-                set_session_store(PgSessionStore(settings.database_url))
             from dms_core.control_plane.seed import seed_demo_tenant
 
             seed_demo_tenant(settings.database_url)

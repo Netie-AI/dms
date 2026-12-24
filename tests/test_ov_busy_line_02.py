@@ -221,9 +221,24 @@ def test_an_expired_kept_session_is_refused():
 
 
 def test_the_app_with_sign_in_starts_and_answers_health():
-    from fastapi.testclient import TestClient
-
     from dms_api.app import create_app
+    from fastapi.testclient import TestClient
 
     with TestClient(create_app()) as client:
         assert client.get("/health").status_code == 200
+
+
+class Down(Kept):
+    def get(self, digest):
+        raise OSError("connection refused")
+
+
+def test_a_database_outage_is_said_plainly_and_signs_nobody_out():
+    from fastapi.testclient import TestClient
+
+    _start(Down(), password_hash=auth_sso.hash_password(PASSWORD))
+    app = FastAPI()
+    app.add_middleware(auth_sso.AuthRequiredMiddleware)
+    got = TestClient(app).get("/v1/spaces", headers={"authorization": "Bearer from-before"})
+    assert got.status_code == 503
+    assert "database is not answering" in got.json()["detail"]["message"]
