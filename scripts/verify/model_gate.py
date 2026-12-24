@@ -65,13 +65,17 @@ def pack_id(ids: list[str]) -> str:
 
 
 def model_failed(env: dict[str, Any]) -> bool:
-    """True when the model or its reply failed, not when the question was refused."""
+    """True when the reply itself was unusable: an unreadable format or a pin refusal.
+
+    A timeout or an unreachable model is not one. It is ``no_answer``, asked
+    again on a rerun, as in ``bird_run``.
+    """
     if not env.get("abstained"):
         return False
     said = [str(a) for a in env.get("assumptions") or []]
-    if any(a.startswith("model_error:") for a in said):
+    if any(a.startswith("model_error: model_") or "ov_reply_unreadable" in a for a in said):
         return True
-    return bird_run.abstain_tag(env) in {"OvCallError", "OvModelPin", "ov_reply_unreadable"}
+    return bird_run.abstain_tag(env) == "OvModelPin"
 
 
 def served_of(env: dict[str, Any]) -> str:
@@ -82,10 +86,10 @@ def served_of(env: dict[str, Any]) -> str:
 
 
 def outcome(status: int, env: Any, judge: Callable[[dict[str, Any]], str]) -> str:
-    if status != 200 or not isinstance(env, dict):
-        return "no_answer"
-    if model_failed(env):
+    if isinstance(env, dict) and status == 200 and model_failed(env):
         return "model_error"
+    if bird_run.no_answer(status, env):
+        return "no_answer"
     return judge(env)
 
 

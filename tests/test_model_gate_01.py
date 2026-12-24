@@ -143,7 +143,7 @@ def test_a_model_that_behaves_is_adopted(gate: Any, tmp_path: Path) -> None:
     [
         ("wrong", "wrong", "wrong rose"),
         ("garbage", "refused", "right fell"),
-        ("gone", "model_error", "model errors rose"),
+        ("gone", "no_answer", "got no answer"),
     ],
 )
 def test_a_bad_model_is_kept_out(
