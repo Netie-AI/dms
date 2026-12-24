@@ -174,6 +174,12 @@ def _ask(fn, otherwise):
         return otherwise
 
 
+def free_gb(data: Path) -> float:
+    """The fullest of the disks this install writes to; each may be its own mount."""
+    places = (data, data / "warehouse", Path("/var/lib/postgresql"), BACKUPS)
+    return min(shutil.disk_usage(p).free for p in places if p.is_dir()) / 1e9
+
+
 def status(server) -> int:
     health = server.url("dms") + "/health"
     code, body = _ask(lambda: netie.call("GET", health), (0, {}))
@@ -187,7 +193,7 @@ def status(server) -> int:
         "vault": _ask(server.vault_state, "unknown") if server.alive("openvault") else "unknown",
         "health": body.get("status", f"not answering ({code})"),
         "hint": str(body.get("hint") or body.get("hints") or "see journalctl -u netie-dms"),
-        "free_gb": shutil.disk_usage(server.data).free / 1e9,
+        "free_gb": free_gb(server.data),
         "backup_hours": None if newest is None else (time.time() - newest) / 3600,
         "backup_result": result.stdout.strip(),
         "cert_days_ok": _ok(

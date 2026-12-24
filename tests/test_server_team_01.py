@@ -122,3 +122,14 @@ def test_status_reports_a_service_that_is_down_instead_of_stopping(monkeypatch, 
     )()
     assert server_people.status(box) == 1
     assert "health is not answering" in capsys.readouterr().out
+
+
+def test_a_full_data_mount_counts_even_when_the_root_disk_has_room(tmp_path, monkeypatch):
+    (tmp_path / "warehouse").mkdir()
+    free = {tmp_path: 30e9, tmp_path / "warehouse": 0}
+    monkeypatch.setattr(
+        server_people.shutil,
+        "disk_usage",
+        lambda p: type("U", (), {"free": free.get(Path(p), 30e9)})(),
+    )
+    assert server_people.free_gb(tmp_path) == 0
