@@ -1,4 +1,4 @@
-"""TARGETS-01: targets in an uploaded sheet against sales in a live system.
+"""TARGETS-01 and KEYS-FIRST-01: targets in an uploaded sheet against sales in a live system.
 
 Each side is added up on its own and the two are joined on the branch name, which no key
 declares. The sales side reaches the branch through three joins. Worked by hand: Penang sold
@@ -13,7 +13,7 @@ from typing import Any
 
 import duckdb
 import pytest
-from dms_executor import join_measured
+from dms_executor import inplace_query, join_measured
 from dms_executor.inplace_query import (
     InplaceQueryError,
     build_space_catalog,
@@ -40,6 +40,8 @@ create schema if not exists bronze;
 create table bronze.targets as select * from (values ('Penang','Jan-26','RM 1,000'),
   ('Penang','Feb-26','RM 90'),('Ipoh','Jan-26','RM 50'),('Kuching','Jan-26','RM 5'))
   t(branch, month, target_rm);
+create table bronze.returns as select * from (values (1, 'Late'), (4, 'Late'), (5, 'Damaged'))
+  t(order_no, reason);
 """
 AMOUNT = "CAST(REPLACE(REPLACE(target_rm, 'RM', ''), ',', '') AS DECIMAL(18,2))"
 SOLD = (
@@ -87,7 +89,7 @@ def catalog(
     return build_space_catalog(
         space_id=fx.space_id,
         warehouse=rig.lake,
-        lake_grantable={"bronze.targets"},
+        lake_grantable={"bronze.targets", "bronze.returns"},
         caller_person_id="mei_sg",
     )
 
@@ -126,6 +128,78 @@ def test_sales_repeated_per_month_of_target_are_not_added_up(catalog: Any) -> No
     sql = (
         f"WITH {SOLD} SELECT SUM(a.sold) AS s FROM bronze.targets t "
         "JOIN actual a ON a.branch = t.branch"
+    )
+    with pytest.raises(InplaceQueryError):
+        _run(catalog, sql)
+
+
+ORDER_BRANCH = (
+    "FROM erp.orders o JOIN erp.salespeople s ON s.sp_code = o.sp_code "
+    "JOIN erp.branches b ON b.branch_code = s.branch_code"
+)
+ONLY_RETURNED = "WHERE o.order_no IN (SELECT order_no FROM bronze.returns)"
+RETURNS = {
+    "one_row_per_order_and_branch": (
+        f"WITH o AS (SELECT o.order_no, b.branch_name {ORDER_BRANCH} {ONLY_RETURNED} "
+        "GROUP BY o.order_no, b.branch_name), "
+        "r AS (SELECT order_no, COUNT(*) AS n FROM bronze.returns GROUP BY order_no) "
+        "SELECT o.branch_name, SUM(r.n) AS returns FROM r JOIN o ON o.order_no = r.order_no "
+        "GROUP BY o.branch_name ORDER BY 1"
+    ),
+    "keys_from_a_named_step": (
+        "WITH r AS (SELECT order_no, COUNT(*) AS n FROM bronze.returns GROUP BY order_no), "
+        f"o AS (SELECT o.order_no, MIN(b.branch_name) AS branch_name {ORDER_BRANCH} "
+        "WHERE o.order_no IN (SELECT order_no FROM r) GROUP BY o.order_no) "
+        "SELECT o.branch_name, SUM(r.n) AS returns FROM r JOIN o ON o.order_no = r.order_no "
+        "GROUP BY o.branch_name ORDER BY 1"
+    ),
+    "plain_joins": (
+        "SELECT b.branch_name, COUNT(*) AS returns FROM bronze.returns r "
+        "JOIN erp.orders o ON o.order_no = r.order_no "
+        "JOIN erp.salespeople s ON s.sp_code = o.sp_code "
+        "JOIN erp.branches b ON b.branch_code = s.branch_code GROUP BY b.branch_name ORDER BY 1"
+    ),
+    "left_joins": (
+        "SELECT b.branch_name, COUNT(*) AS returns FROM bronze.returns r "
+        "LEFT JOIN erp.orders o ON o.order_no = r.order_no "
+        "LEFT JOIN erp.salespeople s ON s.sp_code = o.sp_code "
+        "LEFT JOIN erp.branches b ON b.branch_code = s.branch_code "
+        "GROUP BY b.branch_name ORDER BY 1"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(RETURNS))
+def test_a_small_sheet_reads_only_its_own_orders(
+    catalog: Any, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three returned orders of five: the big table is read for those three."""
+    monkeypatch.setattr(inplace_query, "FETCH_CAP", 4)
+    result = execute_space_sql(RETURNS[name], catalog)
+    assert [tuple(r.values()) for r in result.rows] == [("Kuching", 1), ("Penang", 2)]
+    sent = [q.pushed_sql for q in result.pushed_queries if "orders" in q.pushed_sql]
+    assert sent and all(" IN (" in sql for sql in sent), sent
+
+
+def test_a_list_too_long_to_send_reads_the_table_or_refuses(
+    catalog: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inplace_query, "_SEMIJOIN_KEY_LIMIT", 2)
+    sql = RETURNS["keys_from_a_named_step"]
+    assert _run(catalog, sql) == [("Kuching", 1), ("Penang", 2)]
+    monkeypatch.setattr(inplace_query, "FETCH_CAP", 4)
+    with pytest.raises(InplaceQueryError) as stopped:
+        _run(catalog, sql)
+    assert stopped.value.code == "too_many_rows_to_join"
+    assert "key IN (SELECT key" in stopped.value.detail
+
+
+def test_a_group_that_repeats_the_key_is_still_refused(catalog: Any) -> None:
+    """One row for each branch and order: the branch's target would be added per order."""
+    sql = (
+        f"WITH g AS (SELECT b.branch_name, o.order_no {ORDER_BRANCH} "
+        f"GROUP BY b.branch_name, o.order_no), {GOAL} "
+        "SELECT SUM(t.goal) AS s FROM target t JOIN g ON g.branch_name = t.branch"
     )
     with pytest.raises(InplaceQueryError):
         _run(catalog, sql)
