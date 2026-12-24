@@ -54,6 +54,9 @@ harness or prompt in a ticket, and run the gate again.
 
 - Run the baseline twice and compare the two first. If the gate says KEEP for the
   same model, the pack is noisy at that size and the verdict needs a second run.
+  Measured 2026-12-24, the same model twice over the 60 questions: ADOPT, right
+  29 and 27, wrong 4 and 4, 8 outcomes changed. A timeout is `no_answer`; run
+  `run` again with the same `--out` to ask only those.
 - The pin checks the name the reply carries. It cannot check that the server told
   the truth about which model ran.
 - With OpenVault, DMS sends no model name. Routing must be changed in OpenVault;
