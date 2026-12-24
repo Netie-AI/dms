@@ -105,3 +105,20 @@ def test_crew_asking_for_sign_in_counts_as_up(monkeypatch):
     monkeypatch.setattr(server.netie._HTTP, "open", refuse)
     monkeypatch.setattr(server.time, "sleep", lambda s: pytest.fail("kept waiting"))
     server.wait_for("http://127.0.0.1:8020/health", "netie-crew")
+
+
+def test_status_reports_a_service_that_is_down_instead_of_stopping(monkeypatch, capsys):
+    def down(*a, **k):
+        raise netie.Stop("Could not reach it")
+
+    monkeypatch.setattr(netie, "call", down)
+    monkeypatch.setattr(server_people, "_ok", lambda *c: type("R", (), {"returncode": 1,
+                                                                    "stdout": ""})())
+    box = type(
+        "Box",
+        (),
+        {"url": lambda s, n: "u", "alive": lambda s, n: None, "data": ROOT,
+         "vault_state": lambda s: down()},
+    )()
+    assert server_people.status(box) == 1
+    assert "health is not answering" in capsys.readouterr().out

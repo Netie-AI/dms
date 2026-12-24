@@ -166,8 +166,17 @@ def _ok(*cmd: str) -> subprocess.CompletedProcess:
     return subprocess.run(list(cmd), capture_output=True, text=True, check=False, timeout=30)
 
 
+def _ask(fn, otherwise):
+    """A service that is down is an alert line, not the end of the report."""
+    try:
+        return fn()
+    except netie.Stop:
+        return otherwise
+
+
 def status(server) -> int:
-    code, body = netie.call("GET", server.url("dms") + "/health")
+    health = server.url("dms") + "/health"
+    code, body = _ask(lambda: netie.call("GET", health), (0, {}))
     body = body if isinstance(body, dict) else {}
     newest = max((p.stat().st_mtime for p in BACKUPS.glob("netie-backup-*.tar.gz")), default=None)
     result = _ok("systemctl", "show", "netie-backup.service", "-p", "Result", "--value")
@@ -175,7 +184,7 @@ def status(server) -> int:
     facts = {
         "units": {f"netie-{n}": bool(server.alive(n)) for n in names}
         | {"nginx": _ok("systemctl", "is-active", "-q", "nginx").returncode == 0},
-        "vault": server.vault_state() if server.alive("openvault") else "unknown",
+        "vault": _ask(server.vault_state, "unknown") if server.alive("openvault") else "unknown",
         "health": body.get("status", f"not answering ({code})"),
         "hint": str(body.get("hint") or body.get("hints") or "see journalctl -u netie-dms"),
         "free_gb": shutil.disk_usage(server.data).free / 1e9,
