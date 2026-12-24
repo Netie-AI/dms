@@ -294,6 +294,9 @@ def events() -> None:
     note("definition_add", http=code, id=note_id, out=str(out)[:200])
     code, out = steward.p.call("POST", f"/v1/studio/knowledge/{note_id}/approve", json={})
     note("definition_approve", http=code)
+    if code == 403:
+        note("definition_approve_by_operator", http=c.operator().call(
+            "POST", f"/v1/studio/knowledge/{note_id}/approve", json={})[0])
     month = BANK[next(k for k, v in BANK.items() if v["ask"].startswith("total invoiced amount") and "2026-03" in v["ask"])]
     row = clerk.ask(month, "Berapa jualan bulan Mac 2026?", "ask")
     note("ask_after_definition", outcome=row["outcome"], answer=row["answer"][:200])
@@ -311,6 +314,8 @@ def events() -> None:
         t.start()
     for t in both:
         t.join()
+    note("two_editors_operator", results=[c.operator().call(
+        "POST", f"/v1/studio/knowledge/{note_id}/revise", json={"body": "Sales means invoiced amount excluding void invoices."})[0]])
     note("two_editors", results=[(code, str(out)[:200]) for code, out in got])
     code, out = steward.p.call("GET", "/v1/studio/knowledge", params={"space_id": spaces["rimbun"]})
     note("definitions_now", http=code, out=str(out)[:600])
