@@ -92,6 +92,13 @@ class Person:
             return res.status_code, res.text[:500]
 
 
+def operator() -> Person:
+    """The deployment's service bearer. Signed-in people cannot grant or approve."""
+    p = Person("operator")
+    p.http.headers["Authorization"] = f"Bearer {os.environ['OPENVAULT_API_KEY']}"
+    return p
+
+
 def guard() -> None:
     path = Path("/guard/usage.txt")
     while path.exists() and float(path.read_text().split()[0]) >= 0.97:

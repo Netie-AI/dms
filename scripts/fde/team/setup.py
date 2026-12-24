@@ -128,8 +128,12 @@ def company() -> None:
             }
             got = _ok("connect " + key, *maker.call("POST", "/v1/studio/sources/sql", json=body))
             names = [t["bronze_table"] for t in got.get("tables", [])]
-            _ok("grant", *maker.call("POST", f"/v1/studio/sources/{got.get('source_id')}/grants",
-                                     json={"tables": names}))
+            code, _out = maker.call("POST", f"/v1/studio/sources/{got.get('source_id')}/grants",
+                                    json={"tables": names})
+            state["setup"].append({"space": key, "steward_grant_http": code})
+            _ok("operator grant", *c.operator().call(
+                "POST", f"/v1/studio/sources/{got.get('source_id')}/grants", json={"tables": names}))
+            state.setdefault("sources", {})[key] = got.get("source_id")
             state.setdefault("tables", {})[key] = names
         approve(maker, sid, key, state)
         state["setup"].append({"space": key, "seconds": round(time.time() - t)})
@@ -145,6 +149,7 @@ def approve(maker: c.Person, sid: str, key: str, state: dict[str, Any]) -> None:
     items: list[dict[str, Any]] = []
     for step in ("compile", "propose"):
         out = _ok(step, *maker.call("POST", f"/v1/ontology/data/{step}", params={"space_id": sid}, timeout=900))
+        print(step, key, "status", out.get("status"), str(out.get("reason") or "")[:100], "items", len(out.get("items") or []))
         items.extend(out.get("items") or [])
     items = items[:48]
     approved = 0
@@ -163,7 +168,7 @@ def approve(maker: c.Person, sid: str, key: str, state: dict[str, Any]) -> None:
         )
         for d in c.json_in(said, "[", "]") or []:
             if d.get("approve") and 0 <= int(d.get("n", -1)) < len(batch):
-                code, _ = maker.call("POST", f"/v1/ontology/data/items/{batch[int(d['n'])]['id']}/approve")
+                code, _ = c.operator().call("POST", f"/v1/ontology/data/items/{batch[int(d['n'])]['id']}/approve")
                 approved += code == 200
     print("ontology", key, "items", len(items), "approved", approved)
     _ok("derive", *maker.call("POST", f"/v1/spaces/{sid}/ontology/derive", json={}))

@@ -57,6 +57,10 @@ down() { docker rm -f $ALL >/dev/null 2>&1 || true; }
 
 up() {
   down
+  if [ -e "$DATA/pg" ]; then
+    old="$DATA/previous-$(date +%H%M%S)"; mkdir -p "$old"
+    for d in pg erp lake work results sock; do [ ! -e "$DATA/$d" ] || mv "$DATA/$d" "$old/"; done
+  fi
   mkdir -p "$DATA/work" "$DATA/lake" "$DATA/sock" "$DATA/results" "$DATA/pg" "$DATA/erp"
   secrets; envfile; build
   docker run -d --name team-dms-net $LIMITS --network none registry.k8s.io/pause:3.10 >/dev/null
