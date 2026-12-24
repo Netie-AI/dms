@@ -195,3 +195,22 @@ def test_limits_follow_the_number_of_people_and_keep_other_settings(tmp_path):
     env.write_text("DMS_SSO=1\n")
     server.set_limits(env, None)
     assert "DMS_BUDGET_CALLS_PER_DAY=1800" in env.read_text()
+
+
+def test_dms_is_stopped_before_its_code_is_replaced(tmp_path, monkeypatch):
+    """A running DMS writes __pycache__ into the tree while it is being removed."""
+    import server
+
+    ran: list[str] = []
+    (tmp_path / "dms").mkdir()
+    monkeypatch.setattr(server, "DMS", tmp_path / "dms")
+    monkeypatch.setattr(server, "PREFIX", tmp_path)
+    monkeypatch.setattr(server, "folder", lambda *a: None)
+    monkeypatch.setattr(server.server_backup, "units", lambda *n: list(n))
+    monkeypatch.setattr(server.netie, "REPOS", {})
+    monkeypatch.setattr(server.netie, "pinned_head_as", lambda *a: "old")
+    monkeypatch.setattr(server.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(server, "run", lambda cmd, *a, **k: ran.append(" ".join(cmd)) or "new\n")
+    monkeypatch.setattr(server.shutil, "rmtree", lambda p: ran.append("rmtree"))
+    server.code()
+    assert ran.index("systemctl stop netie-dms") < ran.index("rmtree")

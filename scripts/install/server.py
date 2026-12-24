@@ -140,6 +140,9 @@ def code() -> set[str]:
     if netie.pinned_head_as(USER, DMS) != head.strip():
         netie.say("  DMS code")
         if DMS.exists():
+            # A running DMS writes into its own tree while it is being removed.
+            for unit in server_backup.units("netie-dms"):
+                run(["systemctl", "stop", unit])
             shutil.rmtree(DMS)
         run(["git", "-c", "safe.directory=*", "clone", "-q", "--no-hardlinks",
              str(SOURCE), str(DMS)])  # fmt: skip
