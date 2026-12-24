@@ -863,7 +863,7 @@ NEWLY_ABSTAIN: dict[str, tuple[str, str, Any, str]] = {
 OPEN: dict[str, tuple[str, int]] = {
     "sum_plus_the_same_sum": (f"SELECT SUM({N}) + SUM({N}) AS total FROM {T}", 214),
     "sum_times_two": (f"SELECT SUM({N}) * 2 AS total FROM {T}", 214),
-    "sum_of_a_value_added_to_itself": (f"SELECT SUM({N} + {N}) AS total FROM {T}", 214),
+    "two_names_for_one_value_added": (f"SELECT SUM(a + b) AS total FROM {_TWO}", 214),
     "one_column_projected_twice_and_added": (f"SELECT SUM(a) + SUM(b) AS total FROM {_TWO}", 214),
     "aggregate_alias_added_to_itself": (
         f"SELECT s + s AS total FROM (SELECT SUM({N}) AS s FROM {T})",
@@ -886,6 +886,12 @@ PROOF_CLOSED: dict[str, tuple[str, int]] = {
         "GROUP BY ROLLUP(school_id)) ORDER BY t LIMIT 1",
         12,
     ),
+}
+#: An open row the text check closed (dms#947): ``students`` is text, so the check sees that
+#: the statement adds each cell to itself. Served as 214 before (strict xfail), abstains now.
+#: name -> (sql, wrong figure).
+TEXT_CLOSED: dict[str, tuple[str, int]] = {
+    "sum_of_a_value_added_to_itself": (f"SELECT SUM({N} + {N}) AS total FROM {T}", 214),
 }
 OPEN_REASON = (
     "open by name (dms#531 clause 5): scalar arithmetic the statement wrote. No operator "
@@ -1455,6 +1461,24 @@ def test_open_scalar_arithmetic_is_still_served(
     rig, env = _ask(door, sql, tmp_path, monkeypatch, minter)
     assert od._oracle(rig.lake, sql) == [{"total": wrong}] and wrong != TRUE
     _assert_abstain_named(env, rig, (wrong, TRUE))
+
+
+@pytest.mark.parametrize("door", DOORS)
+@pytest.mark.parametrize("name", sorted(TEXT_CLOSED))
+def test_a_cell_added_to_itself_is_refused_and_named(
+    name: str,
+    door: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minter: ManifestMinter,  # noqa: F811
+    store: OntologyStore,  # noqa: F811
+) -> None:
+    """Every cell is counted twice, so the figure is 2 x 107. The refusal says that."""
+    sql, wrong = TEXT_CLOSED[name]
+    rig, env = _ask(door, sql, tmp_path, monkeypatch, minter)
+    assert od._oracle(rig.lake, sql) == [{"total": wrong}] and wrong != TRUE
+    _assert_abstain_named(env, rig, (wrong, TRUE))
+    assert "each cell there is added to itself" in env["text"], env["text"]
 
 
 @pytest.mark.parametrize("door", DOORS)

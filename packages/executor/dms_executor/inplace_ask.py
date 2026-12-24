@@ -37,6 +37,7 @@ from dms_executor.inplace_query import (
     build_space_catalog,
     execute_space_sql,
     replace_drillthrough_rows,
+    several_sources,
     validate_space_sql,
 )
 from dms_executor.plain_askback import join_help, suggest_question
@@ -86,6 +87,7 @@ from dms_executor.plain_path import (
     _unread_envelope,
     _with_earlier,
     _xml,
+    database_error,
     join_fanout_reason,
     mask_result,
     model_call_s,
@@ -127,6 +129,14 @@ _DIRECTORY_UNMASK_COLS = frozenset(
         "allowed_query_people",
         "source_name",
     }
+)
+
+#: The one source help says "one flat SELECT". Over two sources that reads whole tables.
+_SPLIT_HELP = (
+    "The query did not run, because its joins could not be checked. It reads more than one "
+    "source. Give each source one CTE that filters, joins on declared keys and adds up only "
+    "its own tables, with GROUP BY the key it shares with the other source. Then join those "
+    "CTEs on that key, and add nothing up after the join."
 )
 
 _SYSTEM_INSTRUCTIONS = "\n\n".join(
@@ -785,6 +795,8 @@ def _handle_run_sql(
         state.sql_failures += 1
         state.failed = f"{exc.code}: {exc.detail}" if exc.detail != exc.code else exc.code
         fix = join_help(state.failed)
+        if fix and several_sources(statement, state.catalog):
+            fix = _SPLIT_HELP
         if fix:
             # One more turn: the refusal is about the statement's shape.
             told = {"error": state.failed, "how_to_fix": fix}
@@ -792,7 +804,7 @@ def _handle_run_sql(
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1
     except Exception as exc:  # noqa: BLE001
         state.sql_failures += 1
-        state.failed = f"{type(exc).__name__}: {str(exc)[:300]}"
+        state.failed = database_error(exc, statement, SERVING_DIALECT, width=300)
         if by_data:
             state.failed = personal_output.error_text(state, read_as, state.failed, count)
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1
