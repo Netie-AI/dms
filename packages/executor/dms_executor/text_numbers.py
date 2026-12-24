@@ -80,6 +80,10 @@ class Reading:
     decimal_comma: bool | None = None
     #: ``cr`` or ``dr`` when the cell says which side of the account it is on.
     side: str | None = None
+    #: A size word with one meaning (``500K``): the column writes sizes.
+    sized: bool = False
+    #: ``1.2M`` with nothing in the column to say whether M is a size.
+    undecided: bool = False
 
     @property
     def money(self) -> bool:
@@ -125,7 +129,8 @@ def _minus(before: str) -> bool:
 def read_cell(text: str, *, money: bool = False) -> Reading | None:
     """The number ``text`` states, or None when it states none.
 
-    ``money``: other cells of the column carry a currency mark, so ``1.2M`` is a size.
+    ``money``: other cells of the column carry a currency mark or a plain size (``500K``),
+    so ``1.2M`` is a size.
     """
     raw = unicodedata.normalize("NFKC", str(text)).replace("\u2212", "-").strip()
     found = _CORE.search(raw)
@@ -149,6 +154,7 @@ def read_cell(text: str, *, money: bool = False) -> Reading | None:
     side: str | None = None
     unknown: list[str] = []
     sizes: tuple[float, ...] = (1.0,)
+    capital = False
     for part, last in ((before, False), (tail, True)):
         said = re.sub(r"[()+\-]", " ", part).strip(" .:")
         # ``US DOLLARS`` is one mark; ``M MYR`` is a size and a mark.
@@ -158,7 +164,7 @@ def read_cell(text: str, *, money: bool = False) -> Reading | None:
             if code is not None:
                 mark = code
             elif last and low in _SIZES:
-                sizes = _SIZES[low]
+                sizes, capital = _SIZES[low], word.isupper()
             elif low in _SIDES:
                 side = low
             elif low:
@@ -173,7 +179,8 @@ def read_cell(text: str, *, money: bool = False) -> Reading | None:
         values += tuple(v / 100 for v in values)
     if side is not None:
         values += tuple(-v for v in values)  # which side is the negative one is the SQL's to say
-    return Reading(values, mark, known, comma, side)
+    sized = len(sizes) == 1 and sizes != (1.0,)
+    return Reading(values, mark, known, comma, side, sized, capital and len(sizes) > 1)
 
 
 def dot_thousands(text: str) -> float | None:
