@@ -121,3 +121,23 @@ def json_in(text: str, open_: str = "{", close: str = "}") -> Any:
         return json.loads(text[text.index(open_) : text.rindex(close) + 1])
     except ValueError:
         return None
+
+
+def smoke() -> None:
+    """One ask per Space, to see the install answers before the team arrives."""
+    state = json.loads((WORK / "state.json").read_text())
+    for who, key, q in (("owner", "rimbun", "How many customers do we have?"),
+                        ("owner", "seri", "How many outlets do we have?"),
+                        ("owner", "anchor", "How many shipments are there?"),
+                        ("rep1", "rep_aisyah", "How many customers do I have?"),
+                        ("hr", "payroll", "How many staff are there?")):
+        p = Person(who)
+        p.login()
+        t = time.time()
+        code, env = p.call("POST", "/v1/chat/ask", json={"question": q, "space_id": state["spaces"][key]})
+        env = env if isinstance(env, dict) else {}
+        print("SMOKE", key, code, round(time.time() - t), str(env.get("rows"))[:80], str(env.get("answer") or env.get("text") or env.get("detail"))[:160])
+
+
+if __name__ == "__main__":
+    smoke()
