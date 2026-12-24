@@ -5,6 +5,7 @@ import {
   postSqlSource,
   type SqlSourceKind,
   type SqlSourceReceipt,
+  postSourceGrants,
 } from "@/lib/api";
 import {
   cardinalitySentence,
@@ -268,12 +269,8 @@ export function SqlSourceReceiptView({ receipt }: { receipt: SqlSourceReceipt })
     e.preventDefault();
     if (!proposal) return;
     setGrantMsg(null);
-    const res = await fetch(`/api/v1/ready/sources/${proposal.source_id}/grants`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tables: picked }),
-    });
-    setGrantMsg(res.ok ? "Read-only grant saved." : "Could not confirm the tables.");
+    const saved = await postSourceGrants(proposal.source_id, picked);
+    setGrantMsg(saved ? "Read-only grant saved." : "Could not confirm the tables.");
   };
 
   return (
