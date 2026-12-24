@@ -1804,20 +1804,6 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     qualified_tree = tree.transform(_qualify)
     normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
-    from dms_executor.plain_path import _normalize_left_join_sql
-
-    rewritten_left_sql, _ = _normalize_left_join_sql(
-        normalized_sql, {"dialect": SERVING_DIALECT, "tables": catalog["tables"]}
-    )
-    if rewritten_left_sql != normalized_sql:
-        try:
-            reparsed = sqlglot.parse_one(rewritten_left_sql, read=SERVING_DIALECT)
-            if isinstance(reparsed, exp.Query):
-                qualified_tree = reparsed
-                normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
-        except Exception:
-            pass
-
     rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
     if rep_why:
         raise InplaceQueryError(rep_why, rep_why)
@@ -2211,7 +2197,22 @@ def _materialize_rows_in_duckdb(
     defs = [
         f'"{c.replace(chr(34), chr(34) * 2)}" {t}' for c, t in zip(columns, types, strict=True)
     ]
-    con.execute(f'CREATE TEMP TABLE "{temp_name}" ({", ".join(defs)})')
+    # A column without one value has no type of its own. As VARCHAR it could not be compared
+    # with a number, so it is read as a bare NULL, which compares with anything.
+    bare = [
+        all(v is None for v in values) and not (col_types or {}).get(c)
+        for c, values in zip(columns, by_col, strict=True)
+    ]
+    stored = f"{temp_name}_rows" if any(bare) else temp_name
+    con.execute(f'CREATE TEMP TABLE "{stored}" ({", ".join(defs)})')
+    if any(bare):
+        picks = ", ".join(
+            f"NULL AS {_quote_ident(SERVING_DIALECT, c)}"
+            if empty
+            else _quote_ident(SERVING_DIALECT, c)
+            for c, empty in zip(columns, bare, strict=True)
+        )
+        con.execute(f'CREATE TEMP VIEW "{temp_name}" AS SELECT {picks} FROM "{stored}"')
     if not rows:
         return
     import pyarrow as pa
@@ -2229,7 +2230,7 @@ def _materialize_rows_in_duckdb(
     con.register("_dms_rows", held)
     try:
         picks = ", ".join(f"CAST(c{i} AS {t})" for i, t in enumerate(types))
-        con.execute(f'INSERT INTO "{temp_name}" SELECT {picks} FROM _dms_rows')
+        con.execute(f'INSERT INTO "{stored}" SELECT {picks} FROM _dms_rows')
     finally:
         con.unregister("_dms_rows")
 
@@ -2298,6 +2299,7 @@ def _try_build_preagg_plan(
 
     group_keys: list[str] = []
     seen_keys: set[str] = set()
+    pushed_filters: list[exp.Expression] = []
 
     def _add_key(cname: str) -> bool:
         real = col_lookup.get(cname.casefold())
@@ -2333,6 +2335,8 @@ def _try_build_preagg_plan(
                 for mc in mine:
                     if not _add_key(mc.name):
                         return None
+            elif mine and conj.find(exp.Query, exp.Table) is None:
+                pushed_filters.append(conj)  # the source applies it before it adds up
 
     grp = select_node.args.get("group")
     if isinstance(grp, exp.Group):
@@ -2376,6 +2380,15 @@ def _try_build_preagg_plan(
 
     if not agg_specs:
         return None
+    # Anything else that reads this table needs a column the added up rows no longer have.
+    left = {id(c) for f in pushed_filters for c in f.find_all(exp.Column)}
+    left |= {id(c) for clause in clauses for c in clause.find_all(exp.Column)}
+    for c in select_node.find_all(exp.Column):
+        name = c.name.casefold()
+        if not c.table and name in col_lookup:
+            return None
+        if id(c) not in left and c.table.casefold() == alias and name not in seen_keys:
+            return None
     # The pushed query returns one row per key, not one row per source row. COUNT(*), and
     # a total over the OTHER table, would then count keys, so they are left to the join.
     pushed = {id(spec[1]) for spec in agg_specs}
@@ -2385,6 +2398,10 @@ def _try_build_preagg_plan(
                 return None
 
     def _apply_rewrite() -> None:
+        if pushed_filters and where_node is not None:
+            gone = {id(f) for f in pushed_filters}
+            keep = [c for c in _conjuncts(where_node.this) if id(c) not in gone]
+            select_node.set("where", exp.Where(this=exp.and_(*keep, copy=False)) if keep else None)
         for orig_agg, agg_col, kind in replacements:
             col_ref = exp.Column(
                 this=exp.Identifier(this=agg_col, quoted=True),
@@ -2406,6 +2423,66 @@ def _try_build_preagg_plan(
     return group_keys, agg_specs, _apply_rewrite
 
 
+def _reads_outside(
+    query: exp.Expression, tables: Sequence[exp.Table], catalog: Mapping[str, Any]
+) -> bool:
+    """Whether a subquery reads a column of the statement around it, so it cannot run alone."""
+    inside = {str(t.alias_or_name).casefold() for t in tables}
+    inside |= {str(q.alias_or_name).casefold() for q in query.find_all(exp.Subquery, exp.CTE)}
+    known: set[str] = {str(a.alias).casefold() for a in query.find_all(exp.Alias)}
+    for table in tables:
+        _k, ent = _resolve_table_entry(catalog, table)
+        known |= {str(c["name"]).casefold() for c in (ent or {}).get("columns", [])}
+    return any(
+        c.table.casefold() not in inside if c.table else c.name.casefold() not in known
+        for c in query.find_all(exp.Column)
+    )
+
+
+def _may_be_unmatched(select_node: exp.Select, table_node: exp.Table) -> bool:
+    """Whether an outer join can put an empty row in place of this table's."""
+    found = False
+    empty = False
+    first = select_node.args.get("from_") or select_node.args.get("from")
+    if first is not None and any(t is table_node for t in first.find_all(exp.Table)):
+        found = True
+    for join in select_node.args.get("joins") or []:
+        side = str(join.args.get("side") or "").upper()
+        if found and side in {"RIGHT", "FULL"}:
+            empty = True
+        if any(t is table_node for t in join.this.find_all(exp.Table)):
+            found = True
+            empty = side in {"LEFT", "FULL"}
+    return empty or not found
+
+
+#: Built only from these, a comparison with an empty cell is never true.
+_EMPTY_IS_NOT_TRUE = (
+    exp.EQ,
+    exp.NEQ,
+    exp.GT,
+    exp.GTE,
+    exp.LT,
+    exp.LTE,
+    exp.In,
+    exp.Between,
+    exp.Like,
+    exp.Column,
+    exp.Identifier,
+    exp.Literal,
+    exp.Cast,
+    exp.DataType,
+    exp.Neg,
+    exp.Paren,
+)
+
+
+def _drops_empty_rows(conj: exp.Expression) -> bool:
+    return isinstance(conj, exp.Predicate) and all(
+        isinstance(node, _EMPTY_IS_NOT_TRUE) for node in conj.walk()
+    )
+
+
 def _push_flat_remote_table(
     select_node: exp.Select,
     table_node: exp.Table,
@@ -2423,10 +2500,18 @@ def _push_flat_remote_table(
     # Extract top-level WHERE conjuncts referencing ONLY this alias
     local_filters: list[exp.Expression] = []
     where_node = select_node.args.get("where")
+    may_be_empty = _may_be_unmatched(select_node, table_node)
     if isinstance(where_node, exp.Where):
         for conj in _conjuncts(where_node.this):
             cols_in_conj = list(conj.find_all(exp.Column))
             if not cols_in_conj:
+                continue
+            # A subquery reads other tables, which this source may not hold.
+            if conj.find(exp.Query, exp.Table) is not None:
+                continue
+            # OUTER-FILTER-01: "customers with no cases" is a filter on the rows the join left
+            # empty. Sent to the source first, it removes the cases and every customer matches.
+            if may_be_empty and not _drops_empty_rows(conj):
                 continue
             if all(
                 (c.table or "").casefold() == alias and c.name.casefold() in col_lookup
@@ -2858,7 +2943,7 @@ def execute_space_sql(
                     for r in sub.this.find_all(exp.Table)
                     if r.db or r.name.casefold() not in cte_names
                 ]
-                if not refs:
+                if not refs or _reads_outside(sub.this, refs, catalog):
                     continue
                 src_set = set()
                 valid = True
@@ -2890,13 +2975,13 @@ def execute_space_sql(
                     temp_counter += 1
                     tname = f"_pushed_sub_{temp_counter}"
                     _materialize_rows_in_duckdb(mem, tname, s_cols, s_rows)
-                    sub_alias = sub.alias or tname
-                    sub.replace(
-                        exp.Table(
-                            this=exp.Identifier(this=tname, quoted=True),
-                            alias=exp.TableAlias(this=exp.to_identifier(sub_alias)),
-                        )
-                    )
+                    held = exp.Table(this=exp.Identifier(this=tname, quoted=True))
+                    if isinstance(sub.parent, (exp.From, exp.Join)):
+                        sub_alias = sub.alias or tname
+                        held.set("alias", exp.TableAlias(this=exp.to_identifier(sub_alias)))
+                        sub.replace(held)
+                    else:  # IN (...) or a single value: it stays a query
+                        sub.set("this", exp.select("*").from_(held))
                     owner_meta = (
                         store.source_owner_for_table(space_id, touched_names[0])
                         if touched_names
