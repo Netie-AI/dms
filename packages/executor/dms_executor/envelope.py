@@ -517,8 +517,10 @@ def _should_demote_ambiguous_ranking(
         # warehouse_inventory / warehouse_suppliers share a token prefix. They
         # are Cortex lake aliases, not workbook sheets (live leftover text).
         labels = [lab for lab in labels if not _is_demo_lake_relation(lab)]
+        landed = _landing_files(cited)
         for lab in cited:
-            if _is_demo_lake_relation(lab):
+            # A table of a connected database is not a sheet: no rival to invent.
+            if _is_demo_lake_relation(lab) or landed.get(lab) == _SQL_LANDING:
                 continue
             sib = _paired_sheet_sibling(lab)
             if sib:
