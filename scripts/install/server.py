@@ -344,7 +344,7 @@ def install(args: argparse.Namespace) -> int:
     settings(server, host, args.company)
     certificate(host, args.cert, args.key)
     netie.say("3/4 services")
-    run([str(DMS / "deploy/systemd/render.sh"), str(PREFIX), USER])
+    run(["bash", str(DMS / "deploy/systemd/render.sh"), str(PREFIX), USER])
     nginx(host)
     if not start_all(server):
         return 3
