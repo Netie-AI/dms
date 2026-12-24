@@ -49,7 +49,7 @@ from dms_executor.demo_warehouse import (
 from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
 from dms_executor.grant_struct import serve_gap
 from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
-from dms_executor.pay_totals import pay_totals
+from dms_executor.pay_totals import is_withheld, pay_withheld
 from dms_executor.row_listing import found_rows_text
 from dms_executor.skills_quarantine import (
     canonical_pack_hash,
@@ -1349,17 +1349,22 @@ def _source_kinds(
             finally:
                 con.close()
 
-        totals = pay_totals(sql, tables, run, dialect=dialect or SERVING_DIALECT)
+        held = pay_withheld(sql, tables, keys, run, dialect=dialect or SERVING_DIALECT)
     except Exception:
         logger.warning("adjust_sql_source_kinds_unavailable")
         kinds = None
     if kinds is None or len(kinds) != len(keys):
         return {key: "unknown" for key in keys}
-    return {
+    out = {
         key: kind
         for key, kind in zip(keys, kinds, strict=True)
-        if kind and not (kind == "pay" and key.casefold() in totals)
+        if kind and not (kind == "pay" and key.casefold() in held)
     }
+    for key in keys:
+        name = key.casefold()
+        if name in held and any(is_withheld(held[name], row.get(key)) for row in rows):
+            out[key] = "pay"
+    return out
 
 
 def _mask_adjust_rows(

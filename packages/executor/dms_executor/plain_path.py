@@ -61,7 +61,7 @@ from typing import Any
 
 from dms_executor import onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
-from dms_executor.pay_totals import pay_totals
+from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
 from dms_executor.plain_askback import join_help, suggest_question
 
 logger = logging.getLogger(__name__)
@@ -3981,7 +3981,7 @@ def mask_result(
     Returns the rows the answer may be built from, the rows the model may see,
     and the lineage. ``run`` executes a counting probe where the data is.
     """
-    lineage = _output_lineage(state, sql, run)
+    lineage = _output_lineage(state, sql, run, list(rows[0]) if rows else [])
     masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
     if UNMASK_ALL in state.unmask_columns:
         # Nothing later may write one person's pay: not the recovery sentence,
@@ -4018,6 +4018,7 @@ def _mask_cell(
         return None
     sources: frozenset[str] = frozenset()
     try:
+        name = (output or str(column)).casefold()
         kind = classify_column(column, [value], table=table)
         if lineage is not None:
             sources = lineage.sources.get(
@@ -4032,8 +4033,10 @@ def _mask_cell(
                     # that column's value, so it is not its personal data.
                     continue
                 kind = classify_column(src_col, [value], table=src_table or None)
-                if kind == "pay" and (output or str(column)).casefold() in lineage.totals:
-                    kind = None
+                if kind == "pay" and name in lineage.pay:
+                    kind = None  # decided below, from the traced columns and the data
+            if name in lineage.pay and is_withheld(lineage.pay[name], value):
+                kind = "pay"
             if not kind and not sources and lineage.reads_pii and isinstance(value, str):
                 kind = "unknown"
     except Exception:
@@ -4075,13 +4078,13 @@ class _Lineage:
         sources: Mapping[str, frozenset[str]],
         reads_pii: bool,
         text_columns: Collection[str] = (),
-        totals: frozenset[str] = frozenset(),
+        pay: Withheld | None = None,
     ) -> None:
         self.sources = dict(sources)
         self.reads_pii = reads_pii
         self.text_columns = frozenset(str(name).casefold() for name in text_columns)
-        #: Outputs proven to be pay totals over several people (``pay_totals``).
-        self.totals = totals
+        #: What each output may not show of pay (``pay_withheld``).
+        self.pay = dict(pay or {})
 
     def can_carry(self, source: str, value: Any) -> bool:
         """Whether ``value`` could be a value of the source column.
@@ -4100,7 +4103,10 @@ _UNTRACED = "\x00untraced"
 
 
 def _output_lineage(
-    state: _Loop, sql: str, run: Callable[[str], list[list[Any]]] | None = None
+    state: _Loop,
+    sql: str,
+    run: Callable[[str], list[list[Any]]] | None = None,
+    outputs: Sequence[str] = (),
 ) -> _Lineage:
     """Source columns per output, from ``sql_currency.served_column_sources``."""
     from dms_core.pii import classify_column
@@ -4163,13 +4169,14 @@ def _output_lineage(
         result, _ = _execute(Path(str(path)), dialect, probe, store=False)
         return [list(dict(row).values()) for row in (result or {}).get("rows") or []]
 
-    probe_with = run or (run_here if path else None)
-    totals = (
-        pay_totals(sql, {t: list(c) for t, c in schema.items()}, probe_with, dialect=dialect)
-        if probe_with and dialect
-        else frozenset()
+    held = pay_withheld(
+        sql,
+        {t: list(c) for t, c in schema.items()},
+        outputs,
+        run or (run_here if path else None),
+        dialect=dialect,
     )
-    return _Lineage(sources, reads_pii, text_columns, totals)
+    return _Lineage(sources, reads_pii, text_columns, held)
 
 
 def _owners(column: str, lineage: _Lineage | None) -> frozenset[str]:

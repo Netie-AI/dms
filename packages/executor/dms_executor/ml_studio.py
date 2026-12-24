@@ -263,7 +263,7 @@ def execute_run(
     if time.monotonic() > deadline:
         return _refused("time_budget")
     from dms_executor.demo_warehouse import SERVING_DIALECT
-    from dms_executor.pay_totals import unsafe_pay_read
+    from dms_executor.pay_totals import is_withheld, pay_withheld
     from dms_executor.sql_loop import run_readonly
 
     fetched, sql_err = run_readonly(_cap_sql(counted), path, grants=set(known))
@@ -285,7 +285,14 @@ def execute_run(
         got, _ = run_readonly(statement, path, grants=set(known))
         return [list(row.values()) for row in got or []]
 
-    if unsafe_pay_read(sql, columns_of, probe, dialect=SERVING_DIALECT):
+    names = list(rows[0]) if rows else []
+    held = pay_withheld(sql, columns_of, names, probe, dialect=SERVING_DIALECT)
+    if any(
+        is_withheld(held[m.casefold()], row[m])
+        for row in rows
+        for m in names
+        if m.casefold() in held
+    ):
         return _refused("pii_column")
     columns, frame = _frame(rows)
     leaked = _result_pii(columns, frame)

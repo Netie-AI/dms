@@ -105,23 +105,35 @@ _DOB_COL = re.compile(
     r"|(?:^|_)(?:date_?of_?births?|born_on|born|birth|yob|year_of_birth|dob)(?:_|$)"
     r")"
 )
-# Pay, by column name and by the table holding it. It needs a table: an output
-# alias such as ``total_gross_pay`` is not a source column, its lineage decides.
-_PAY_COL = re.compile(
-    r"(?i)(?:^|_)(?:basic_?sal|salary|salaries|wages?|gaji|gross_?pay|net_?pay|"
-    r"take_?home(?:_?pay)?|remuneration|ctc)(?:_(?:amt|amount|rm|myr|annual|monthly|mth|pa))?$"
+# TRIAL-01: pay, by column name and by the table holding it. It needs a table: an
+# output alias such as ``total_gross_pay`` is not a source column, its lineage decides.
+# A column name is read as words (``basicPay``, ``gaji_pokok``), never as
+# substrings: ``payment``, ``payable`` and ``paid_date`` are other words.
+_PAY_STRONG = frozenset(
+    {"salary", "salaries", "wage", "wages", "gaji", "upah", "remuneration", "ctc", "payroll"}
 )
-# Other parts of pay. These words also name prices and ledger lines, so they count
-# only in a table about people or their pay.
-_PAY_EXTRA = re.compile(
-    r"(?i)(?:^|_)(?:commission|hourly_?rate|hourly_?pay|daily_?rate|allowance|bonus|"
-    r"overtime_?pay|ot_pay|epf|socso|eis|pcb|cpf)s?"
-    r"(?:_(?:e[er]|amt|amount|rm|myr|pay|annual|monthly|mth|pa))*$"
+_PAY_QUALIFIED = re.compile(
+    r"(?:^|_)(?:(?:basic|base|gross|net|take_home|monthly|annual|hourly|daily|weekly|"
+    r"overtime|ot)_?(?:pay|sal)|takehome(?:pay)?|pay_?rate)(?:_|$)"
+)
+# Words that also name prices and ledger lines, so they count only where the
+# table or the column is about people or their pay.
+_PAY_WEAK = frozenset(
+    {"pay", "sal", "earnings", "commission", "commissions", "bonus", "bonuses",
+     "allowance", "allowances", "epf", "socso", "eis", "pcb", "cpf"}
+)
+# A name ending in one of these says when, how or which, not how much.
+_PAY_NOT_AMOUNT = frozenset(
+    {"date", "dt", "day", "days", "period", "month", "mth", "year", "yr", "term", "terms", "method",
+     "mode", "status", "type", "ref", "no", "id", "code", "at", "on", "by", "to", "grade",
+     "scale", "currency", "ccy", "flag", "channel", "due", "name", "account", "bank", "note",
+     "notes", "remark", "remarks", "comment", "comments", "desc", "description"}
 )
 _PAY_CONTEXT = re.compile(
-    r"(?i)(?:^|_)(?:emp|employee|staff|personnel|hr|payroll|payslip|salary|salaries|"
-    r"remuneration|compensation|commission)s?(?:_|$)"
+    r"(?i)(?:^|_)(?:emp|employee|staff|personnel|worker|pekerja|hr|payroll|payslip|salary|"
+    r"salaries|remuneration|compensation|commission)s?(?:_|$)"
 )
+_NAME_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 _PAY_TABLE = re.compile(r"(?i)payroll|payslip|salar|remuneration|compensation")
 _PAY_PART = re.compile(
     r"(?i)^(?:basic|gross|net|amount|amt|total|bonus|allowance|overtime|"
@@ -518,9 +530,8 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
         return "dob"
     bare = str(table or "").replace('"', "").replace("`", "").split(".")[-1]
     if bare and (
-        _PAY_COL.search(col)
+        _pay_name(col, bare)
         or (_PAY_TABLE.search(bare) and _PAY_PART.match(col))
-        or (_PAY_CONTEXT.search(bare) and _PAY_EXTRA.search(col))
     ):
         return "pay"
     if _METRIC_SKIP.search(col):
@@ -663,6 +674,19 @@ def _free_text_has_name(column: str, values: Sequence[object]) -> bool:
                 continue
             return True
     return False
+
+
+def _pay_name(column: str, table: str) -> bool:
+    """Whether a column's name says it holds pay."""
+    words = [word.lower() for word in _NAME_WORD.findall(column)]
+    if not words or words[-1] in _PAY_NOT_AMOUNT:
+        return False
+    joined = "_".join(words)
+    if _PAY_STRONG & set(words) or _PAY_QUALIFIED.search(joined):
+        return True
+    if not _PAY_WEAK & set(words) and not re.search(r"(?:hourly|daily)_?rate", joined):
+        return False
+    return bool(_PAY_CONTEXT.search(table) or _PAY_CONTEXT.search(joined))
 
 
 def classify_column(
