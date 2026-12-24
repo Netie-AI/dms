@@ -804,7 +804,7 @@ def _is_time_series(sql: str) -> bool:
     return True
 
 
-def _is_one_total_per_currency(rows: list[dict[str, Any]]) -> bool:
+def _is_one_total_per_currency(rows: list[dict[str, Any]], sql: str) -> bool:
     """True when the rows are the same figures once per currency, and nothing else.
 
     RM and SGD cannot be added, so this is the whole answer to "what is the total".
@@ -821,15 +821,72 @@ def _is_one_total_per_currency(rows: list[dict[str, Any]]) -> bool:
         except InvalidOperation:
             return False
 
-    names = [
+    names = _currency_names(rows)
+    if len(names) != 1 or len({_iso_from_value(r[names[0]]) for r in rows}) != len(rows):
+        return False
+    others = [c for c in rows[0] if c != names[0]]
+    return (
+        bool(others)
+        and all(number(r.get(c)) for r in rows for c in others)
+        and _is_every_group(sql)
+    )
+
+
+def _currency_names(rows: list[dict[str, Any]]) -> list[str]:
+    from dms_executor.sql_currency import _iso_from_value
+
+    return [
         name
         for name in rows[0]
         if all(isinstance(r.get(name), str) and _iso_from_value(r[name]) for r in rows)
     ]
-    if len(names) != 1 or len({_iso_from_value(r[names[0]]) for r in rows}) != len(rows):
+
+
+def _is_every_group(sql: str) -> bool:
+    """The outer SELECT cuts no group off, and its figures are sums, averages or counts."""
+    from sqlglot import exp, parse_one
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        tree = parse_one(sql, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - an unread statement vouches for nothing
         return False
-    others = [c for c in rows[0] if c != names[0]]
-    return bool(others) and all(number(r.get(c)) for r in rows for c in others)
+    if not isinstance(tree, exp.Select) or any(
+        tree.args.get(part) for part in ("limit", "offset", "having", "qualify")
+    ):
+        return False
+    aggs = [a for a in tree.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is tree]
+    return bool(aggs) and all(isinstance(a, exp.Sum | exp.Avg | exp.Count) for a in aggs)
+
+
+def say_each_currency(text: str, rows: list[dict[str, Any]], sql: str) -> str:
+    """``text``, with every currency's figures written out when it leaves one out."""
+    from dms_executor.plain_figures import _display
+
+    if len(rows) < 2 or not _is_one_total_per_currency(rows, sql):
+        return text
+    label = _currency_names(rows)[0]
+    figures = [c for c in rows[0] if c != label]
+    plain = text.replace(",", "")
+
+    def shown(row: dict[str, Any]) -> list[str]:
+        return [_display(Decimal(str(row[c]).replace(",", ""))) for c in figures]
+
+    if all(
+        str(r[label]).casefold() in text.casefold()
+        and shown(r)[-1 if len(figures) == 1 else 0].replace(",", "") in plain
+        for r in rows
+    ):
+        return text
+    each = "; ".join(
+        f"{r[label]} " + ", ".join(
+            value if len(figures) == 1 else f"{value} ({name})"
+            for name, value in zip(figures, shown(r), strict=True)
+        )
+        for r in rows
+    )
+    return f"{text.rstrip()}\nBy currency: {each}."
 
 
 def _should_demote_scalar_ask_got_ranking(
@@ -2521,9 +2578,16 @@ def build_answer_envelope(
     # TRIAL-01: a period-by-period answer the model wrote for this question is
     # what its SQL says it is, so the question's words do not refuse it.
     # CURRENCY-TOTALS-01: one total per currency is the total, since they cannot be added.
+    per_currency = (
+        badge_out == "AI_SQL_RAN"
+        and not abstained
+        and len(rows_out) > 1
+        and _is_one_total_per_currency(rows_out, str(sql_used or ""))
+    )
+    if per_currency:
+        text = say_each_currency(text, rows_out, str(sql_used or ""))
     series = badge_out == "AI_SQL_RAN" and (
-        _is_time_series(str(sql_used or ""))
-        or (len(rows_out) > 1 and _is_one_total_per_currency(rows_out))
+        per_currency or _is_time_series(str(sql_used or ""))
     )
     if (
         not abstained

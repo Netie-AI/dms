@@ -20,11 +20,12 @@ nothing and is logged.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 import sqlglot
 from sqlglot import exp
@@ -88,16 +89,27 @@ class ClosedDay:
 Notice = MixedCurrency | ClosedDay
 
 
+class Behind(NamedTuple):
+    """What the rows behind a statement hold."""
+
+    notices: list[Notice]
+    #: Every currency stored behind a sum or average that is not converted.
+    codes: frozenset[str]
+
+
+_NOTHING = Behind([], frozenset())
+
+
 def _and(names: tuple[str, ...]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def lake_notices(
     sql: str, warehouse: Path | None, *, grantable: Iterable[str] | None, dialect: str | None
-) -> list[Notice]:
+) -> Behind:
     """``notices`` for a statement that runs on the lake or on a database file."""
     if warehouse is None or not Path(warehouse).is_file():
-        return []
+        return _NOTHING
     read = dialect or SERVING_DIALECT
     if read != SERVING_DIALECT:
         from dms_executor.ai_floor_direct import Db
@@ -120,7 +132,7 @@ def lake_notices(
     try:
         con = connect_serving(Path(warehouse))
     except Exception:  # noqa: BLE001 - the statement itself then fails by name
-        return []
+        return _NOTHING
     try:
         lake = _lake_relations(con)
 
@@ -144,13 +156,46 @@ def lake_notices(
         con.close()
 
 
-def notices(sql: str, source: Source) -> list[Notice]:
+def notices(sql: str, source: Source) -> Behind:
     """What to tell the writer about ``sql``. Empty when there is nothing, or no reading."""
     try:
-        return _Reader(sql, source).read()
+        reader = _Reader(sql, source)
+        found = reader.read()
+        return Behind(found, frozenset(reader.codes))
     except Exception as exc:  # noqa: BLE001 - tells nothing; it never decides to serve
         log.warning("row_notice_unread %s", type(exc).__name__)
-        return []
+        return _NOTHING
+
+
+#: A currency written against a figure: ``RM 1,200``, ``$500``, ``500 USD``.
+_WRITTEN = re.compile(
+    r"(?<![A-Za-z])([A-Za-z]{1,3}\$|[A-Z]{2,3}|[$\u20ac\u00a3])\s?(?=-?\d)|(?<=\d)\s?([A-Z]{3})(?![A-Za-z])"
+)
+
+
+def unstored_currency(text: str, codes: frozenset[str]) -> str:
+    """The sentence that refuses ``text`` when it states figures in a currency the rows
+    behind them are not stored in. Empty: nothing to say."""
+    from dms_executor.text_numbers import _MARKS
+
+    if not codes:
+        return ""
+    said: set[str] = set()
+    for before, after in _WRITTEN.findall(text):
+        mark = (before or after).upper()
+        code = _MARKS.get(mark) or _iso_from_value(mark)
+        if mark == "$" and any(c.endswith("D") for c in codes):
+            continue  # a bare dollar beside dollars of some country
+        if code:
+            said.add(code)
+    wrong = tuple(sorted(said - codes))
+    if not wrong:
+        return ""
+    return (
+        f"The amounts are stored in {_and(tuple(sorted(codes)))}, and no conversion to "
+        f"{_and(wrong)} is set up here, so I did not give that figure. "
+        f"Ask for it in {_and(tuple(sorted(codes)))}."
+    )
 
 
 class _Reader:
@@ -159,6 +204,7 @@ class _Reader:
         roots = [r for r in sqlglot.parse(sql, read=source.dialect) if r is not None]
         self.root = roots[0] if len(roots) == 1 else None
         self.scopes = list(traverse_scope(self.root)) if self.root is not None else []
+        self.codes: set[str] = set()
         self._known: dict[int, tuple[str, dict[str, str]] | None] = {}
         for scope in self.scopes:
             for src in scope.sources.values():
@@ -200,21 +246,25 @@ class _Reader:
         if not columns or any(_suffix_iso(c.name) for c in columns):
             return None  # amount_myr says its own currency
         ours = {self._alias(c, scope) for c in columns}
-        spots = {str(a): self._currency_of(s) for a, s in scope.sources.items()}
+        spots: dict[str, str | None] = {
+            str(a): self._currency_of(s) for a, s in scope.sources.items()
+        }
         near = {a: c for a, c in spots.items() if c and a in ours}
         found = near or {a: c for a, c in spots.items() if c}
         for alias, column in found.items():
+            if column is None:
+                continue
             ref = exp.column(column, table=alias)
             used = {c.name.lower() for c in columns if self._alias(c, scope) == alias}
-            if str(column).lower() in used or self._converts(ref, select, ours):
+            if column.lower() in used or self._converts(ref, select, ours):
                 continue
             codes = self._codes(ref, arg, select, extra)
             if codes:
                 return f"{alias}.{column}", codes
-        for alias in ours:
-            src = scope.sources.get(alias or "")
+        for part in ours:
+            src = scope.sources.get(part or "")
             inner = src.expression if isinstance(src, Scope) else None
-            if spots.get(alias or "") or not isinstance(src, Scope):
+            if spots.get(part or "") or not isinstance(src, Scope):
                 continue
             if not isinstance(inner, exp.Select):
                 continue
@@ -223,7 +273,7 @@ class _Reader:
             # The derived table dropped the currency, so nothing outside can group by it.
             shown = {p.alias_or_name.lower(): p.unalias() for p in inner.expressions}
             for col in columns:
-                if self._alias(col, scope) == alias and col.name.lower() in shown:
+                if self._alias(col, scope) == part and col.name.lower() in shown:
                     held = self._mixed(shown[col.name.lower()], inner, src, [])
                     if held:
                         return held
@@ -268,7 +318,10 @@ class _Reader:
         stored = [r[0] for r in self._probe(select, [cell], only, limit=_MOST + 1)]
         read = {str(v): _iso_from_value(v) for v in stored if v not in (None, "")}
         codes = {iso for iso in read.values() if iso}
-        if len(stored) > _MOST or len(codes) < 2 or not all(read.values()):
+        if len(stored) > _MOST or not all(read.values()):
+            return ()
+        self.codes |= codes
+        if len(codes) < 2:
             return ()
         keys = _group_keys(select)
         if keys:
@@ -405,4 +458,12 @@ def _like(limit: exp.Expression, at: datetime) -> exp.Expression:
     return out
 
 
-__all__ = ["ClosedDay", "MixedCurrency", "Notice", "lake_notices", "notices"]
+__all__ = [
+    "Behind",
+    "ClosedDay",
+    "MixedCurrency",
+    "Notice",
+    "lake_notices",
+    "notices",
+    "unstored_currency",
+]

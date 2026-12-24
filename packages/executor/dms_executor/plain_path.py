@@ -71,7 +71,7 @@ from dms_executor.parse_coverage import Finding, lake_finding
 from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
 from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
 from dms_executor.plain_askback import join_help, suggest_question
-from dms_executor.row_notices import Notice
+from dms_executor.row_notices import Behind, Notice, unstored_currency
 
 logger = logging.getLogger(__name__)
 
@@ -1301,6 +1301,7 @@ class _Loop:
         #: ROW-NOTICE-01: currencies added together, a last day cut at midnight
         self.notices: list[Notice] = []
         self.notice_told = False
+        self.stored_codes: frozenset[str] = frozenset()
         self.repeat_ok = False
         self.sql_failures = 0
         # DMS_JUDGE_GATES: the check over question, SQL and rows (answer_check).
@@ -1960,12 +1961,13 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     return json.dumps(payload, default=str), False, True
 
 
-def _tell_once(state: _Loop, key: str, notices: Sequence[Notice]) -> str:
+def _tell_once(state: _Loop, key: str, behind: Behind) -> str:
     """ROW-NOTICE-01: tell the writer what the rows hold, once. Empty: go on.
 
     The same SQL again is the writer's decision, and the notice goes beside the answer.
     """
-    state.notices = list(notices)
+    state.notices = list(behind.notices)
+    state.stored_codes = behind.codes
     if not state.notices or state.notice_told:
         return ""
     state.notice_told = True
@@ -4993,7 +4995,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
-    from dms_executor.envelope import build_answer_envelope
+    from dms_executor.envelope import build_answer_envelope, say_each_currency
 
     private = personal_output.refusal(state, session_id=session_id)
     if private is not None:
@@ -5105,9 +5107,14 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         if figure_fail and recover(state):
             checked = _joined_answer(state).strip()
-        if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
-            reason = state.failed or NOT_IN_ROWS
-            text = refusal_text(reason)
+        unstored = unstored_currency(checked, state.stored_codes)
+        if (
+            unstored
+            or not checked
+            or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}
+        ):
+            reason = "currency_mismatch" if unstored else state.failed or NOT_IN_ROWS
+            text = unstored or refusal_text(reason)
             # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
             # executed rows are unjudged figures, and E13 requires row_count 0.
             rows: list[dict[str, Any]] = []
@@ -5138,9 +5145,10 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         if state.left_out is not None:
             beside = f"{beside} {state.left_out.left_out_line()}".strip()
-        text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
-        text = personal_output.say_withheld(state, text)
         rows = _served_rows(state)
+        said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
+        text = f"{lead}\n{said}\n{beside}".strip()
+        text = personal_output.say_withheld(state, text)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         from dms_executor.chart_spec import grouped_chart
 
