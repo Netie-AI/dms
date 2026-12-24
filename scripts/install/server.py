@@ -190,14 +190,13 @@ def settings(server: Server, host: str, company: str) -> None:
     password = netie.secret_file(password_file, lambda: netie.secrets.token_urlsafe(18))
     users = ETC / "sso_users.txt"
     if not users.is_file():
-        hashed = run(
-            [str(DMS / ".venv" / "bin" / "python"), str(DMS / "scripts/ops/hash_sso_password.py")],
-            password,
-        ).strip()
+        # As the service user: importing the app as root leaves files it cannot replace.
+        script = ".venv/bin/python scripts/ops/hash_sso_password.py"
+        hashed = as_netie(script, DMS, password).strip()
         netie.write_private(
             users,
             f"tenant {cfg['tenant_id']} {cfg['company']}\n"
-            f"user {netie.ADMIN_EMAIL} steward {cfg['tenant_id']} {hashed}\n",
+            f"user {netie.ADMIN_EMAIL} admin {cfg['tenant_id']} {hashed}\n",
         )
     own(users, 0o600)
     lines = {
@@ -391,9 +390,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "unseal":
             Server().unseal()
         elif args.command == "backup":
-            made = server_backup.backup(Path(args.dir), args.keep)
+            made = server_backup.backup(Path(args.dir))
+            # Old backups go only after the new one has restored.
             if args.check:
-                server_backup.check(made)
+                try:
+                    server_backup.check(made)
+                except BaseException:
+                    netie.say(f"  kept as {server_backup.set_aside(made).name}; none removed")
+                    raise
+                for path in server_backup.prune(made.parent, args.keep):
+                    netie.say(f"  removed old backup {path.name}")
         elif args.command == "restore-check":
             server_backup.check(Path(args.file).resolve())
         elif not args.yes:
