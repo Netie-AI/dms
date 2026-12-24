@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
+from operator import itemgetter
 from typing import Any, NamedTuple
 
 import sqlglot
@@ -161,7 +162,7 @@ def read(sql: str, dialect: str, rows: Sequence[Mapping[str, Any]]) -> Verdict |
                 ]
                 if not ranked:
                     return REFUSED
-                top_row = max(ranked, key=lambda r, c=column: float(r[c]))
+                top_row = max(ranked, key=itemgetter(column))
                 best.append((", ".join(str(top_row.get(n)) for n in labels), top_row[column]))
             lines.append(
                 f"Highest on every row: {best[0][0]} ({_said(best[0][1])}). "
