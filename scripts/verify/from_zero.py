@@ -51,6 +51,17 @@ def ask(inst: netie.Install) -> None:
     assert all(f"{name} {total}" in env["text"] for name, total in WANT.items()), env["text"]
 
 
+def crew(inst: netie.Install) -> None:
+    status, _ = netie.call("GET", inst.url("crew") + "/api/spaces")
+    assert status == 401, f"Crew answered {status} to a caller who has not signed in"
+    open_files = [
+        str(p.relative_to(inst.data))
+        for p in (inst.data / "crew").rglob("*")
+        if p.is_file() and p.stat().st_mode & 0o077
+    ]
+    assert not open_files, f"Crew files other users can read: {open_files[:5]}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, type=Path, help="a folder that does not exist")
@@ -58,7 +69,7 @@ def main() -> int:
     if data.exists():
         raise SystemExit(f"{data} exists. This proves an install from nothing.")
     passphrase = secrets.token_urlsafe(18) + "\n"
-    installer(data, "install", "--sample", want=3)  # stops for a person at the vault
+    installer(data, "install", "--sample", "--crew", want=3)  # stops for a person at the vault
     installer(data, "unseal", stdin=passphrase)
     model = subprocess.Popen(
         [sys.executable, str(HERE / "standin_model.py"), str(MODEL_PORT)]
@@ -72,6 +83,7 @@ def main() -> int:
              "base_url": f"http://127.0.0.1:{MODEL_PORT}/v1", "role": "free"},
         )  # fmt: skip
         ask(inst)
+        crew(inst)
         installer(data, "doctor")
     finally:
         model.terminate()

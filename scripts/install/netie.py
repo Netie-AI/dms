@@ -51,6 +51,7 @@ DEFAULT_PORTS = {
     "cortex": 8010,
     "dms": 8090,
     "studio": 8088,
+    "crew": 8020,
 }
 # Model calls DMS allows per tenant per day (DMS_BUDGET_CALLS_PER_DAY, HARNESS-BUDGET-01).
 DEFAULT_CALLS_PER_DAY = 200
@@ -65,7 +66,7 @@ REPO_REFS = {
 CORTEX_STATE = ("data/engine", "packs/data")
 BACKUP_PARTS = (
     MARKER, "config.json", "route_policy.json", "secrets", "openvault-home",
-    "warehouse", "sources", "results", "pgdata",
+    "warehouse", "sources", "results", "pgdata", "crew",
 )  # fmt: skip
 PACKAGES = ("core", "cortex_client", "executor", "ledger", "ao_vendor", "create_docs")
 ADMIN_EMAIL = "admin@netie.local"
@@ -242,6 +243,7 @@ class Install:
             "cortex": "CortexOS.api.main",
             "dms": "dms_api.app",
             "studio": "vite",
+            "crew": "CortexOS.crew",
         }
         return pid if marker[name] in cmdline else None
 
@@ -268,6 +270,10 @@ class Install:
             try:
                 _HTTP.open(self.url(name) + health, timeout=5).read()
                 return
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401:  # up, and asking for sign-in
+                    return
+                time.sleep(0.25)
             except OSError:
                 time.sleep(0.25)
         tail = "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:])
@@ -552,6 +558,33 @@ class Install:
             "/",
         )  # fmt: skip
 
+    def start_crew(self) -> None:
+        """Netie Crew, from the same pinned Cortex checkout. Sign-in is on."""
+        if not self.cfg.get("crew"):
+            return
+        root = Path(self.cfg["cortex_dir"])
+        env = self.base_env()
+        env.update(
+            CREW_SIGNIN="1",
+            CREW_DATA_DIR=str(self.data / "crew"),
+            CREW_PORT=str(self.port("crew")),
+            CREW_ENGINE_URL=self.url("cortex"),
+            OPENVAULT_BASE_URL=self.url("openvault"),
+        )
+        (self.data / "crew").mkdir(mode=0o700, exist_ok=True)
+        self.spawn(
+            "crew",
+            [str(root / ".venv" / "bin" / "python"), "-m", "CortexOS.crew",
+             "--port", str(self.port("crew"))],
+            root,
+            env,
+            "/health",
+        )  # fmt: skip
+
+    def services(self) -> tuple[str, ...]:
+        base = ("openvault", "cortex", "dms", "studio")
+        return (*base, "crew") if self.cfg.get("crew") else base
+
     def prove_health(self) -> None:
         status, body = call("GET", self.url("studio") + "/api/health")
         deps = body.get("dependencies", {}) if isinstance(body, dict) else {}
@@ -633,10 +666,11 @@ class Install:
         self.start_cortex()
         self.start_dms()
         self.start_studio()
+        self.start_crew()
         return True
 
     def stop(self) -> None:
-        for name in ("studio", "dms", "cortex", "openvault"):
+        for name in ("crew", "studio", "dms", "cortex", "openvault"):
             pid = self.alive(name)
             if not pid:
                 continue
@@ -674,7 +708,7 @@ class Install:
             ok("database is running")
         else:
             bad("The database is not running.", f"{this} start")
-        for name in ("openvault", "cortex", "dms", "studio"):
+        for name in self.services():
             port = self.port(name)
             if self.alive(name) and port_busy(port):
                 ok(f"{name} is running on port {port}")
@@ -918,6 +952,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     install = sub.add_parser("install", help="install, start, check, create the first Space")
     install.add_argument("--company", default="My Company")
+    install.add_argument("--crew", action="store_true", help="also run Netie Crew, sign-in on")
     install.add_argument(
         "--calls-per-day", type=int, help=f"model calls allowed per day, {DEFAULT_CALLS_PER_DAY}"
     )
@@ -979,6 +1014,8 @@ def run(args: argparse.Namespace) -> int:
         inst.cfg.setdefault("company", " ".join(args.company.split()) or "My Company")
         if args.calls_per_day is not None:
             inst.cfg["calls_per_day"] = max(0, args.calls_per_day)
+        if args.crew:
+            inst.cfg["crew"] = True
         say("1/4 checking requirements")
         inst.check_requirements(args.pg_bin)
         inst.save()
@@ -996,12 +1033,16 @@ def run(args: argparse.Namespace) -> int:
         say(f"Open {inst.url('studio')} in a browser on this machine.")
         say(f"Sign-in: {ADMIN_EMAIL}, password in {inst.secrets / 'admin_password'}")
         say("After a restart: run 'start', then type the vault passphrase.")
+        if inst.cfg.get("crew"):
+            say(f"Crew: {inst.url('crew')}. First owner: use the setup code in")
+            say(f"  {inst.data / 'crew' / 'signin-setup-code.txt'}")
         say("Questions need a model provider key in OpenVault. See what is missing with:")
         say(f"  python3 {Path(__file__).resolve()} --data {inst.data} doctor")
         return 0
     if not inst.cfg:
         raise Stop(f"Nothing installed in {inst.data}. Run 'install' first.")
-    inst.cfg["ports"].setdefault("studio", DEFAULT_PORTS["studio"])
+    for name in ("studio", "crew"):
+        inst.cfg["ports"].setdefault(name, DEFAULT_PORTS[name])
     if args.command == "unseal":
         inst.start_openvault()
         inst.unseal()
@@ -1013,7 +1054,7 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "stop":
         inst.stop()
     elif args.command == "status":
-        for name in ("openvault", "cortex", "dms", "studio"):
+        for name in inst.services():
             say(f"  {name}: {'running' if inst.alive(name) else 'stopped'}")
         if inst.alive("openvault"):
             say(f"  vault: {inst.vault_state()}")
