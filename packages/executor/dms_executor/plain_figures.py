@@ -306,6 +306,9 @@ def refusal_text(reason: str) -> str:
     return plain_text(NOT_IN_ROWS, _NOT_IN_ROWS_TEXT)
 
 
+_MONEY_CELL = re.compile(r"(?:RM|MYR|SGD|USD)\s?(\d[\d,]*(?:\.\d+)?)")
+
+
 def row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
     """Every number in ``rows``, including numeric strings, sorted."""
     from dms_core.pii import visible_figures
@@ -317,7 +320,9 @@ def row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
         for value in row.values():
             if not isinstance(value, str):
                 continue
-            parsed = _number(value)
+            # A spreadsheet keeps a price as text ("RM 1,200.00"): the cell holds it.
+            money = _MONEY_CELL.fullmatch(value.strip())
+            parsed = _number(money.group(1) if money else value)
             if parsed is not None:
                 figures.append(parsed)
     figures.sort()

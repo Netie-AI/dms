@@ -4236,6 +4236,16 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "the schema and the rows (a preview of the first 400 and last "
                 "100 when there are more than 500), or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
+                "Before filtering a text column on a value the schema block does not "
+                "show, read its distinct values with peek_sql and filter on exactly "
+                "those; never guess a spelling. "
+                "When the person asks for one total in one currency and the amounts are "
+                "in several: with a granted exchange rate table, return one row per "
+                "currency (its own total, its converted total) plus the overall "
+                "converted total, and name the rate table and month rule; without one, "
+                "return the total of each currency, say that no exchange rate is held "
+                "and that a table of currency, month and rate is needed. Never assume "
+                "a rate. "
                 "Every row is returned in full; only runaway statements time out. "
                 "The harness does not inject LIMIT."
             ),
@@ -4264,7 +4274,10 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "materially different results and nothing in the ontology settles which "
                 "is meant, or when the granted data does not hold what is asked, so any "
                 "query would answer a different question. It ends the turn: no query runs "
-                "after it. Do not use it to ask for table or column names, or for a detail "
+                "after it. A request to change, add or delete records is refused this way "
+                "(why not_in_data): DMS only reads, so say that nothing was changed and "
+                "run no query in its place. Do not use it to ask for table or column names, "
+                "or for a detail "
                 "you can state as a plain assumption without changing the figures."
             ),
             {
@@ -4332,7 +4345,9 @@ def _spellings_tool() -> dict[str, Any]:
         (
             "Every way one column's value is written in the stored data, with the number "
             "of rows using each spelling. Use it when the person asks how something is "
-            "written or spelled, or which variants exist. It is not a count per thing: two "
+            "written or spelled, or which variants exist. Its list is the whole answer: "
+            "to look at values before writing a filter or a count, use peek_sql. "
+            "It is not a count per thing: two "
             "spellings of one thing stay two lines. DMS writes the answer from the rows."
         ),
         {"table": {"type": "string"}, "column": {"type": "string"}},
