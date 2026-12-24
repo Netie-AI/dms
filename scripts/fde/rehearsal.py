@@ -319,6 +319,7 @@ def ask(q: people.Q, session: str, turns_allowed: int = 2) -> dict[str, Any]:
         )[:120],
         "suggested": str((first.get("reconfirm") or {}).get("suggested_question") or "")[:200],
         "abstained": env.get("abstained"),
+        "final_reason": "; ".join(str(a) for a in env.get("assumptions") or [])[:300],
         "answer": str(env.get("answer") or env.get("text") or "")[:600],
         "rows": (env.get("rows") or [])[:8],
         "row_count": len(env.get("rows") or []),
