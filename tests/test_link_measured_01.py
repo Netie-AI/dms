@@ -45,9 +45,13 @@ def space(
     _db(
         root / "erp.sqlite",
         """create table buyers (cust_code text primary key, region text, seats integer);
-           create table loose (tag text, region text);""",
+           create table loose (tag text, region text);
+           create table branches (branch_name text primary key, desks integer);
+           create table grades (grade text primary key, points integer);""",
         {
             "buyers": [(f"C{i:04d}", "North" if i % 2 else "South", i) for i in range(1, 61)],
+            "branches": [(n, len(n)) for n in ("Penang", "Ipoh", "Kuching", "Johor")],
+            "grades": [(g, i) for i, g in enumerate("ABCDEF")],
             # every code twice: neither row is the one meant
             "loose": [(f"C{i:04d}", r) for i in range(1, 61) for r in ("North", "South")],
         },
@@ -55,18 +59,22 @@ def space(
     _db(
         root / "crm.sqlite",
         """create table deals (deal_no integer primary key, erp_ref text, half_ref text,
-                               few_ref text, qty integer);""",
+                               few_ref text, qty integer);
+           create table goals (place text, goal integer);
+           create table odd_goals (place text, goal integer);""",
         {
             "deals": [
                 (
                     n,
                     f"C{n % 50 + 1:04d}",
                     f"C{n % 50 + 1:04d}" if n % 2 else f"X{n:04d}",
-                    f"C{n % 5 + 1:04d}",
+                    "ABCDE"[n % 5],
                     n % 50 + 1,
                 )
                 for n in range(1, 101)
-            ]
+            ],
+            "goals": [("Penang", 10), ("Ipoh", 20), ("Kuching", 30)],
+            "odd_goals": [("Penang", 10), ("Ipoh", 20), ("Kuching", 30), ("Kedah", 40)],
         },
     )
     rig.as_person("mei_sg")
@@ -114,6 +122,18 @@ def test_a_code_under_another_name_links_the_two_systems(space: Any) -> None:
     ]
 
 
+def test_a_short_list_of_names_links_when_all_are_found(space: Any) -> None:
+    sql = (
+        "SELECT g.place, g.goal, b.desks FROM crm.{t} g JOIN erp.branches b "
+        "ON g.place = b.branch_name ORDER BY g.goal"
+    )
+    rows, said = _run(space, sql.format(t="goals"))
+    assert rows == [("Penang", 10, 6), ("Ipoh", 20, 4), ("Kuching", 30, 7)]
+    assert "3 of 3 codes checked were found" in next(iter(said))
+    with pytest.raises(InplaceQueryError, match="unverified_join"):
+        _run(space, sql.format(t="odd_goals"))
+
+
 def test_off_the_flag_the_join_stays_refused(space: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(join_measured.FLAG)
     with pytest.raises(InplaceQueryError, match="unverified_join"):
@@ -124,7 +144,10 @@ def test_off_the_flag_the_join_stays_refused(space: Any, monkeypatch: pytest.Mon
     "sql",
     [
         pytest.param(BY_REGION.format(col="half_ref", key="cust_code"), id="half_not_found"),
-        pytest.param(BY_REGION.format(col="few_ref", key="cust_code"), id="five_codes_only"),
+        pytest.param(
+            "SELECT COUNT(*) AS n FROM crm.deals d JOIN erp.grades g ON d.few_ref = g.grade",
+            id="single_letters_overlap_by_chance",
+        ),
         # 1 to 50 is found in any table numbered from 1
         pytest.param(BY_REGION.format(col="qty", key="seats"), id="counting_numbers"),
         pytest.param(

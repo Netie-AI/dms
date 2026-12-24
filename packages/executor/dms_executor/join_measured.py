@@ -48,6 +48,7 @@ _SHAPES = (
     # A comparison beside the key ("paid more than its invoice") only drops rows. The key
     # itself is still checked, so a comparison in place of a key stays refused.
     "non_link_predicate",
+    "set_operation",
 )
 
 log = logging.getLogger(__name__)
@@ -118,8 +119,10 @@ class MeasuredLink:
 #: Different codes read from the side that points, and the share that has to be found.
 _LINK_SAMPLE = 400
 _LINK_FOUND = 0.95
-#: Fewer different codes than this prove nothing: small lists overlap by chance.
+#: Fewer different codes than this overlap by chance, so a short list (six branches) has to
+#: be found whole and be names or codes of three letters or more, not A, B and C.
 _LINK_LEAST = 20
+_LINK_FEW = 3
 
 
 def measured_links(
@@ -193,7 +196,8 @@ def _measure_link(
         )
         if r[0] not in (None, "")
     ]
-    if len(codes) < _LINK_LEAST:
+    few = len(codes) < _LINK_LEAST
+    if few and (len(codes) < _LINK_FEW or not all(_is_word(c) for c in codes)):
         return None
     if all(str(c).strip().lstrip("-").isdigit() for c in codes):
         short, long = sorted((column.lower(), key.lower()), key=len)
@@ -206,11 +210,15 @@ def _measure_link(
         .sql(dialect=SERVING_DIALECT)
     )
     found = int(hits[0][0] or 0) if hits else 0
-    if found < _LINK_FOUND * len(codes):
+    if found < (1.0 if few else _LINK_FOUND) * len(codes):
         return None
     return MeasuredLink(
         str(child_info["name"]), column, str(parent_info["name"]), key, found, len(codes)
     )
+
+
+def _is_word(code: Any) -> bool:
+    return isinstance(code, str) and len(code.strip()) >= 3 and any(c.isalpha() for c in code)
 
 
 def _info(catalog: Mapping[str, Any], name: str) -> Mapping[str, Any] | None:
