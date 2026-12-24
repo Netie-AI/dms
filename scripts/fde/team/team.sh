@@ -55,6 +55,11 @@ start_api() {
 
 down() { docker rm -f $ALL >/dev/null 2>&1 || true; }
 
+start_erp() {
+  docker run -d --name team-dms-erp --cpus 3 $LIMITS --network $NET --env-file "$DATA/secrets.env" \
+    -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 --character-set-server=utf8mb4 >/dev/null
+}
+
 up() {
   down
   if [ -e "$DATA/pg" ]; then
@@ -68,12 +73,18 @@ up() {
     python:3.12-slim python /src/scripts/fde/team/bridge.py /sock/shim.sock 8094 >/dev/null
   docker run -d --name team-dms-pg --cpus 2 $LIMITS --network $NET --env-file "$DATA/secrets.env" \
     -v "$DATA/pg:/var/lib/postgresql/data" postgres:16 -c port=5546 -c listen_addresses=127.0.0.1 >/dev/null
-  docker run -d --name team-dms-erp --cpus 2 $LIMITS --network $NET --env-file "$DATA/secrets.env" \
-    -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 --character-set-server=utf8mb4 >/dev/null
-  i=0
+  start_erp
+  i=0; tries=1
   until docker exec team-dms-pg pg_isready -q -h 127.0.0.1 -p 5546 &&
         docker exec team-dms-erp sh -c 'mariadb -h127.0.0.1 -P5544 -uroot -p"$MARIADB_ROOT_PASSWORD" -e "select 1"' >/dev/null 2>&1; do
-    i=$((i+1)); [ $i -lt 120 ] || { echo "databases did not start"; exit 1; }; sleep 3
+    i=$((i+1)); [ $i -lt 180 ] || { echo "databases did not start"; exit 1; }
+    # MariaDB gives its first start 30 seconds, which a busy host misses.
+    if [ "$(docker inspect -f '{{.State.Running}}' team-dms-erp)" = false ]; then
+      [ $tries -lt 4 ] || { echo "MariaDB did not start"; exit 1; }
+      docker rm team-dms-erp >/dev/null; mv "$DATA/erp" "$DATA/erp-failed-$(date +%s)"; mkdir -p "$DATA/erp"
+      tries=$((tries+1)); sleep 45; start_erp
+    fi
+    sleep 3
   done
   run_in team-dms-runner --cpus 4 --entrypoint sleep $IMAGE infinity >/dev/null
   run_in team-dms-vault --entrypoint python $IMAGE /src/scripts/fde/team/vault.py >/dev/null
