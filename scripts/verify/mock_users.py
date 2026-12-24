@@ -421,11 +421,11 @@ def main() -> int:
     args = ap.parse_args()
     login = Path(args.login_file).read_text(encoding="utf-8").strip()
     t0 = time.time()
+    gold = Gold(login)
     kept = Path(args.truth) if args.truth else None
     if kept and kept.exists():
         files, wanted = json.loads(kept.read_text(encoding="utf-8"))
     else:
-        gold = Gold(login)
         files, facts = sheets(gold)
         wanted = needs(gold, facts)
         if kept:
