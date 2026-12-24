@@ -38,7 +38,8 @@ _MARKS = {
     "\u20b1": "PHP",
     "\u00a5": "\u00a5",
 }
-#: A size word after the number. ``m`` is metres or millions: both are accepted.
+#: A size word after the number. ``m`` alone is metres or millions, so both are accepted;
+#: beside a currency, or in a column that writes one, it is a size only (``RM 1.2M``).
 _SIZES = {
     "k": (1e3,),
     "m": (1.0, 1e6),
@@ -48,7 +49,11 @@ _SIZES = {
     "b": (1.0, 1e9),
     "bn": (1e9,),
     "billion": (1e9,),
+    "mio": (1e6,),
+    "thousand": (1e3,),
 }
+#: Which side of an account an amount is on. The two sides have opposite signs.
+_SIDES = frozenset({"cr", "dr"})
 PERCENT = "%"
 
 _CORE = re.compile(r"\d(?:.*\d)?", re.DOTALL)
@@ -73,6 +78,12 @@ class Reading:
     known_mark: bool = True
     #: True for a decimal comma or dot thousands, False for the other way, None: neither.
     decimal_comma: bool | None = None
+    #: ``cr`` or ``dr`` when the cell says which side of the account it is on.
+    side: str | None = None
+
+    @property
+    def money(self) -> bool:
+        return self.known_mark and self.mark not in (None, PERCENT)
 
 
 def _number(core: str) -> tuple[float, bool | None] | None:
@@ -97,8 +108,25 @@ def _currency(word: str) -> str | None:
     return _MARKS.get(text) or _iso_from_value(text)
 
 
-def read_cell(text: str) -> Reading | None:
-    """The number ``text`` states, or None when it states none."""
+def _one(word: str) -> str:
+    """``boxes`` and ``box`` are one unit."""
+    if word.endswith("es") and word[:-2].endswith(("x", "s", "z", "ch", "sh")):
+        return word[:-2]
+    return word[:-1] if word.endswith("s") and len(word) > 1 else word
+
+
+def _minus(before: str) -> bool:
+    """A minus in front of the amount. The one in ``INV-0012`` joins two parts of a name."""
+    head, dash, _rest = before.partition("-")
+    head = head.strip(" (")
+    return bool(dash) and (not head or _currency(head) is not None)
+
+
+def read_cell(text: str, *, money: bool = False) -> Reading | None:
+    """The number ``text`` states, or None when it states none.
+
+    ``money``: other cells of the column carry a currency mark, so ``1.2M`` is a size.
+    """
     raw = unicodedata.normalize("NFKC", str(text)).replace("\u2212", "-").strip()
     found = _CORE.search(raw)
     if found is None:
@@ -115,24 +143,37 @@ def read_cell(text: str) -> Reading | None:
     closed = re.match(r"^[.,/]\s*-+", tail)
     if closed:
         tail = tail[closed.end() :]
-    negative = ("(" in before and ")" in after) or "-" in before or tail.startswith("-")
+    negative = ("(" in before and ")" in after) or _minus(before) or tail.startswith("-")
     sign = -1.0 if negative else 1.0
-    words = [w for w in (re.sub(r"[()+\-]", " ", p).strip(" .:") for p in (before, tail)) if w]
     mark: str | None = None
-    known = True
+    side: str | None = None
+    unknown: list[str] = []
     sizes: tuple[float, ...] = (1.0,)
-    for word in words:
-        code = PERCENT if word == PERCENT else _currency(word)
-        if code is not None:
-            mark, known = code, True
-        elif word is words[-1] and tail and word.casefold() in _SIZES:
-            sizes = _SIZES[word.casefold()]
-        elif mark is None:
-            mark, known = word.casefold().rstrip("s"), False
+    for part, last in ((before, False), (tail, True)):
+        said = re.sub(r"[()+\-]", " ", part).strip(" .:")
+        # ``US DOLLARS`` is one mark; ``M MYR`` is a size and a mark.
+        for word in [said] if _currency(said) else said.split():
+            low = word.casefold().strip(".")
+            code = PERCENT if word == PERCENT else _currency(word)
+            if code is not None:
+                mark = code
+            elif last and low in _SIZES:
+                sizes = _SIZES[low]
+            elif low in _SIDES:
+                side = low
+            elif low:
+                unknown.append(_one(low))
+    known = mark is not None or not unknown
+    if mark is None and unknown:
+        mark = " ".join(unknown)
+    if len(sizes) > 1 and (money or (known and mark not in (None, PERCENT))):
+        sizes = sizes[1:]
     values = tuple(sign * value * size for size in sizes)
     if mark == PERCENT:
         values += tuple(v / 100 for v in values)
-    return Reading(values, mark, known, comma)
+    if side is not None:
+        values += tuple(-v for v in values)  # which side is the negative one is the SQL's to say
+    return Reading(values, mark, known, comma, side)
 
 
 def dot_thousands(text: str) -> float | None:

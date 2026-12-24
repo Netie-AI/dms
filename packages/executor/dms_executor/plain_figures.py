@@ -1892,6 +1892,10 @@ def _display(value: Decimal) -> str:
 
 
 def _two_decimals(value: Decimal) -> str:
+    if value and abs(value) < Decimal("0.1"):
+        # 0.004 is not 0.00: a small rate keeps its first three digits.
+        kept = value.quantize(Decimal(1).scaleb(value.adjusted() - 2), rounding=ROUND_HALF_UP)
+        return format(kept.normalize(), "f")
     return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
 
 

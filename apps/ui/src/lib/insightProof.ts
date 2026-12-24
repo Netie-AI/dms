@@ -111,7 +111,7 @@ async function call<T>(
       ? obj.code
       : typeof obj.detail === "string"
         ? obj.detail
-        : `http_${res.status}`;
+        : ((obj.detail as { message?: string } | undefined)?.message ?? `http_${res.status}`);
   return { ok: false, refusal: { status: res.status, code, body: obj } };
 }
 

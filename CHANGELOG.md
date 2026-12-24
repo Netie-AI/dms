@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-24 - SPACE-ACCESS-02: Create, signing and steward work for signed-in people (dms#268)
+
+- **Fixed, with `DMS_SSO=1`.** Create accepts the signed-in session; it asked for a DMS key that sign-in then refused. Drafts, documents, decks, apps and signed files record their Space and maker, and members of the Space reach them. Feedback rows and the runs feed no longer show another Space's questions.
+- **Migration `0020_sign_space`.** Two text columns on `dms.sign_documents`.
+- **Changed.** With `DMS_CREATE_STORE` set, document and deck runs are kept there and outlive a restart.
+- **Fixed, with `DMS_SSO=1`.** An ask no longer tells the model or the person the names of tables this Space does not hold; the lake keeps every Space's uploads in one file. A table of another Space reads as one that does not exist. Sign-in off is unchanged.
+
 ## 2026-12-24 - Release 2026-12-24: a total never leaves cells out in silence, and a deployable install
 
 - **#947** A total over text cells is whole, or it is not served, and the person reads which cells could not be read. `DMS_PARSE_COVERAGE=0` turns it off; compose now defaults it to 1.

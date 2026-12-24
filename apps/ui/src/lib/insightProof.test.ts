@@ -194,3 +194,11 @@ describe("createApprovalFlow", () => {
     expect(states).toEqual(["previewing", "confirming", "pinning", "pinned"]);
   });
 });
+
+describe("a refusal that comes with a sentence (sign-in on)", () => {
+  it("shows the sentence, not the HTTP number", async () => {
+    const detail = { code: "space_required", message: "Pick one of your Spaces first." };
+    const got = await listPins(null, async () => new Response(JSON.stringify({ detail }), { status: 422 }));
+    expect(got).toMatchObject({ ok: false, refusal: { code: detail.message } });
+  });
+});

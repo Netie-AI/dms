@@ -180,16 +180,18 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
                 {connectItem.label}
               </button>
             )}
-            <button
-              type="button"
-              className={MENU_ITEM}
-              onClick={() => {
-                setNewOpen(false);
-                navigate("/admin");
-              }}
-            >
-              Settings
-            </button>
+            {!session && (
+              <button
+                type="button"
+                className={MENU_ITEM}
+                onClick={() => {
+                  setNewOpen(false);
+                  navigate("/admin");
+                }}
+              >
+                Settings
+              </button>
+            )}
           </div>
         )}
       </div>

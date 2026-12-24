@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { PreviewGrid } from "@/components/PreviewGrid";
 import { useApp, useSourcePanelOpen } from "@/context/AppContext";
+import { useSession } from "@/components/SignInGate";
 import { postReveal } from "@/lib/api";
 import { isFilesystemOriginUri } from "@/lib/filesystemOrigin";
 import { sheetForSource } from "@/lib/previewFixtures";
@@ -66,6 +67,7 @@ export function SourcePanel() {
     selectedValueId,
     latestAnswer: answer,
   } = useApp();
+  const session = useSession();
   const [revealNote, setRevealNote] = useState<string | null>(null);
   const sheet = useRef<HTMLElement | null>(null);
   const close = useCallback(() => setSourcePanelOpen(false), [setSourcePanelOpen]);
@@ -165,7 +167,8 @@ export function SourcePanel() {
               const isDoc = src.kind !== "sql";
               const preview =
                 answer?.ask_mode === "demo" && !isDoc ? sheetForSource(src) : null;
-              const canReveal = isFilesystemOriginUri(src.origin_uri);
+              // Opens a file on the server's own screen, which the server closes to people.
+              const canReveal = !session && isFilesystemOriginUri(src.origin_uri);
               return (
                 <li key={src.ref_id}>
                   <button
