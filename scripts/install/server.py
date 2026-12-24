@@ -396,6 +396,9 @@ def install(args: argparse.Namespace) -> int:
     netie.say("3/4 services")
     run(["bash", str(DMS / "deploy/systemd/render.sh"), str(PREFIX), USER])
     nginx(host)
+    if args.restore:
+        netie.say("Roll back: putting the backup in place before this release starts.")
+        server_backup.restore(Path(args.restore).resolve())
     if not start_all(server, changed):
         return 3
     tenant(server)
@@ -431,6 +434,9 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--keep", type=int, default=server_backup.KEEP, help="backups kept")
     add.add_argument(
         "--open-spaces", action="store_true", help="after an upgrade: yes to open-spaces"
+    )
+    add.add_argument(
+        "--restore", metavar="FILE", help="roll back: restore this backup before starting"
     )
     server_people.add_commands(sub)
     sub.add_parser("unseal", help="type the vault passphrase")

@@ -133,3 +133,27 @@ def test_a_full_data_mount_counts_even_when_the_root_disk_has_room(tmp_path, mon
         lambda p: type("U", (), {"free": free.get(Path(p), 30e9)})(),
     )
     assert server_people.free_gb(tmp_path) == 0
+
+
+def test_a_roll_back_restores_the_database_before_the_old_code_starts(monkeypatch, tmp_path):
+    """A newer release may have migrated the database; the old code cannot start on it."""
+    import argparse
+
+    import server
+
+    ran: list[str] = []
+    for name in ("preflight", "environments", "studio", "database", "settings", "certificate",
+                 "nginx", "run"):
+        monkeypatch.setattr(server, name, lambda *a, _n=name, **k: ran.append(_n))
+    monkeypatch.setattr(server, "upgrading", lambda: False)
+    monkeypatch.setattr(server, "code", lambda: ran.append("code") or set())
+    box = type("Box", (), {"cfg": {"host": "h"}})()
+    monkeypatch.setattr(server, "Server", lambda: box)
+    monkeypatch.setattr(server.server_backup, "restore", lambda p: ran.append(f"restore {p.name}"))
+    monkeypatch.setattr(server, "start_all", lambda s, c: ran.append("start") or False)
+    args = argparse.Namespace(
+        backup_dir=str(tmp_path), keep=7, host=None, company="c", cert=None, key=None,
+        open_spaces=False, restore=str(tmp_path / "b.tar.gz"),
+    )  # fmt: skip
+    assert server.install(args) == 3
+    assert ran.index("code") < ran.index("restore b.tar.gz") < ran.index("start")

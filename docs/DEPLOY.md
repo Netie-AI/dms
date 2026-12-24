@@ -34,7 +34,7 @@ It checks the machine, fetches Cortex and OpenVault, writes secrets to mode-600 
 | Back up (stops the services) | `$N backup /safe/place/dms-backup.tar.gz` then `$N start` |
 | Restore on another machine or folder | `$N --data ~/netie restore dms-backup.tar.gz` then `$N install` |
 | Upgrade | back up, `git pull` (or check out the release commit), `$N stop`, `$N install`, `$N doctor` |
-| Roll back | `$N stop`, `git checkout <previous commit>`, `$N install`, `$N doctor` |
+| Roll back | `$N stop`, `git checkout <previous commit>`, move `~/netie` aside, `$N --data ~/netie restore <backup from before the upgrade>`, `$N install`, `$N doctor`. A newer release may have changed the database, so the old code needs the old backup |
 
 The backup file holds passwords, provider keys (sealed with your vault passphrase) and customer data: keep it encrypted and off the machine. Restore needs the same PostgreSQL major version. Cortex and OpenVault are fetched at the commits this release names in `scripts/install/netie.py`, never from a moving branch.
 

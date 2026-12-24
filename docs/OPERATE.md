@@ -51,11 +51,10 @@ The file holds passwords, keys and customer data. Copy it off the server, encryp
 ## Roll back
 
 1. `git checkout PREVIOUS_RELEASE`
-2. `$S install`
-3. `$S restore /var/backups/netie/FILE_FROM_BEFORE_THE_UPGRADE --yes`
-4. `$S unseal`
+2. `$S install --restore /var/backups/netie/FILE_FROM_BEFORE_THE_UPGRADE`
+3. It stops because the vault is locked: `$S unseal` with that backup's passphrase, then `$S install`.
 
-Changes made after that backup are lost. A release older than this installer has no `server.py`: keep the installer files and check out only its application code, or restore onto a server installed by that release's own steps.
+The backup is needed because a newer release may have changed the database, and an older one cannot start on it. Changes made after that backup are lost. A release older than this installer has no `server.py`: keep the installer files and check out only its application code.
 
 ## Certificate
 
