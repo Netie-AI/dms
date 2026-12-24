@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AskStages, type AskStageEvent } from "./AskStages";
 import "./createSurface.css";
+import { useSession } from "@/components/SignInGate";
 
 const STATUS_PATH = "/api/v1/studio/apps/status";
 
@@ -43,6 +44,7 @@ export function CreateAppPanel({ spaceId }: { spaceId: string | null }) {
 
 function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
   const [goal, setGoal] = useState("Inventory reorder app with a create purchase order action");
+  const signedIn = useSession() !== null;
   const [dmsKey, setDmsKey] = useState("");
   const [ovKey, setOvKey] = useState("");
   const [app, setApp] = useState<AppView | null>(null);
@@ -145,10 +147,13 @@ function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
         Goal
         <input value={goal} onChange={(event) => setGoal(event.target.value)} />
       </label>
-      <label className="create-field">
-        DMS key
-        <input value={dmsKey} onChange={(event) => setDmsKey(event.target.value)} />
-      </label>
+      {/* Signed in, the session says who this is. A key typed here would replace it. */}
+      {signedIn ? null : (
+        <label className="create-field">
+          DMS key
+          <input value={dmsKey} onChange={(event) => setDmsKey(event.target.value)} />
+        </label>
+      )}
       <label className="create-field">
         OpenVault key
         <input value={ovKey} onChange={(event) => setOvKey(event.target.value)} />

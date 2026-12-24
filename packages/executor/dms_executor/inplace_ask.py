@@ -16,6 +16,7 @@ from typing import Any
 
 from dms_core.ids import mint_id
 from dms_core.people_map import space_map_store
+from dms_core.request_owner import sign_in_on
 
 from dms_executor import (
     answer_check,
@@ -932,6 +933,8 @@ def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, boo
 
 
 def _lake_has_ungranted_table(warehouse: Any, missing_tbl: str) -> bool:
+    if sign_in_on():
+        return False  # another Space's table reads as one that does not exist (dms#268)
     if not missing_tbl or warehouse is None or not Path(warehouse).is_file():
         return False
     low = missing_tbl.casefold()

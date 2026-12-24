@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature
+from dms_api.space_access import person_email
 from dms_api.wiring import create_caller_key, ml_read, run_gated_sql
 
 router = APIRouter(prefix="/v1/studio/workflows", tags=["studio"])
@@ -196,6 +197,7 @@ def create_docs_runs(
             api_key=_deck_key(request, generate=body.generate),
             run_sql=execute_space_sql,
             space_id=body.space_id,
+            maker=person_email() or "",
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
