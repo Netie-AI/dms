@@ -868,6 +868,13 @@ class Executor:
         widen into full warehouse access, which is what made the label
         decorative.
         """
+        from dms_core.request_owner import may_use_space, person_bound
+
+        if not may_use_space(space_id):
+            # SPACE-ACCESS-01: a signed-in person reads their own Spaces, and the
+            # company-wide scope is every Space's tables.
+            note_turn_grants(self, space_id, [])
+            return []
         if space_id is None:
             # The demo set plus anything uploaded. An upload has no data_sources
             # row, so it is grantable only through the store — without this,
@@ -946,10 +953,37 @@ class Executor:
                 for t in granted
                 if t.casefold() not in denied_map and t.casefold().split(".")[-1] not in denied_map
             ]
+            if person_bound():
+                extra_tables = self._not_in_other_spaces(extra_tables, granted)
             granted = sorted({*filtered, *(t for t in extra_tables if _grant_name_ok(t))})
         # NAME-ECHO-01: the scrub reads this set; it never derives its own.
         note_turn_grants(self, space_id, granted)
         return granted
+
+    def _not_in_other_spaces(self, names: set[str], granted: list[str]) -> set[str]:
+        """``names`` without the lake tables this Space was never granted.
+
+        SPACE-ACCESS-01: a steward types table names into the people map and into a
+        connected source. Those describe a table; naming one that sits in the lake
+        for another Space must not grant it.
+        """
+        from dms_executor.ai_floor_direct import Db
+
+        held = {t.casefold() for t in granted}
+        lake: set[str] = set()
+        try:
+            for path in {self._ask_lake(), self._engine_lake()} - {None}:
+                if path is None or not Path(path).is_file():
+                    continue
+                with Db(Path(path), SERVING_DIALECT) as db:
+                    lake |= {t.casefold() for t in db.tables()}
+        except Exception:  # noqa: BLE001 - a lake that cannot be listed adds nothing
+            return set()
+        others = lake - held
+        # The Space catalog also matches a lake table by its bare name and by ``main.``.
+        bare = {t.rsplit(".", 1)[-1] for t in others}
+        closed = others | bare | {f"main.{t}" for t in bare}
+        return {t for t in names if t.casefold() in held or t.casefold() not in closed}
 
     def lake_path(self) -> Path | None:
         """The lake file asks are answered from, which is where a copy goes."""

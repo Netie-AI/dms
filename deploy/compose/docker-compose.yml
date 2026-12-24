@@ -77,6 +77,16 @@ services:
       DMS_AO_COMPILE_RESILIENT: ${DMS_AO_COMPILE_RESILIENT:-0}
       DMS_VQ_RAG: ${DMS_VQ_RAG:-0}
       DMS_SQL_SOURCE_BIND: ${DMS_SQL_SOURCE_BIND:-0}
+      # dms#268: these did nothing in .env, because they were not passed on.
+      DMS_CONNECT_AUTH: ${DMS_CONNECT_AUTH:-0}
+      DMS_HARNESS_SEC: ${DMS_HARNESS_SEC:-0}
+      DMS_PLAIN_REASONS: ${DMS_PLAIN_REASONS:-0}
+      DMS_PARSE_COVERAGE: ${DMS_PARSE_COVERAGE:-0}
+      DMS_SOURCES_PAGE: ${DMS_SOURCES_PAGE:-0}
+      # dms#904: the data file, named once for DMS and once as Cortex's.
+      DMS_WAREHOUSE_DB: ${DMS_WAREHOUSE_DB:-}
+      CORTEX_WAREHOUSE_DB: ${CORTEX_WAREHOUSE_DB:-}
+      DMS_ASK_ENGINE_LAKE: ${DMS_ASK_ENGINE_LAKE:-0}
       DMS_ONTO_LINK_PROPOSE: ${DMS_ONTO_LINK_PROPOSE:-0}
       DMS_ONTO_PROPOSE_AI: ${DMS_ONTO_PROPOSE_AI:-0}
       DMS_ONTO_PROPOSE_HINTS: ${DMS_ONTO_PROPOSE_HINTS:-0}
@@ -86,6 +96,9 @@ services:
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1,http://localhost
     # The landed tables live here. Without it, `up -d --build` loses them.
     volumes:
+      # The host folder of the file Cortex answers from, at the same path inside.
+      # Unset: an empty volume.
+      - ${DMS_LAKE_DIR:-dms_lake}:${DMS_LAKE_DIR:-/app/lake}
       - dms_data:/app/data
     # Not published on host when Caddy is used — internal only
     expose:
@@ -203,4 +216,5 @@ services:
 volumes:
   dms_pg:
   dms_data:
+  dms_lake:
   caddy_data:

@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-24 - SPACE-ACCESS-01: a signed-in person reaches only their own Spaces (dms#268, dms#287)
+
+- **Changed, with `DMS_SSO=1`.** Every route checks membership (`dms.space_members`, by sign-in email). A route with no stated rule is closed to people. Nobody is a member of an existing Space after an upgrade: an admin adds people with `POST /v1/space-members`. Login off is unchanged.
+- **Added.** `/v1/space-members`, and a test that walks the route table and fails on a route with no rule.
+- **Fixed.** Compose passes `DMS_CONNECT_AUTH`, `DMS_HARNESS_SEC`, `DMS_PLAIN_REASONS`, `DMS_PARSE_COVERAGE`, `DMS_SOURCES_PAGE` and the data-file settings (dms#904).
+
 ## 2026-12-23 - HARNESS-BUDGET-01: model calls work inside a daily limit with DMS_HARNESS_SEC=1
 
 - **Fixed.** OpenVault serves no tenant budget route, so the flag refused every Cortex generate call, and the main model path (`post_chat`) was not checked at all. Now every model call DMS sends is checked. When OpenVault answers 404, DMS counts calls per tenant per UTC day (`DMS_BUDGET_CALLS_PER_DAY`, default 200) in `model_calls.sqlite` beside the warehouse file. Any other OpenVault failure still refuses. A founder decision (F23) still stands on whether OpenVault should own this.

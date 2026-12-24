@@ -13,6 +13,7 @@ import dms_executor
 from cortex_client import CortexClient
 from dms_core.ask import AskServicePort
 from dms_core.pipelines import GoldMetricDef
+from dms_core.request_owner import may_use_space
 from dms_ledger import append_event
 from fastapi import HTTPException
 
@@ -57,10 +58,14 @@ def bronze_ingest(
 
 
 def bronze_list(*, space_id: str | None = None):
+    if not may_use_space(space_id):
+        return []
     return dms_executor.list_bronze_tables(space_id=space_id)
 
 
 def warehouse_tables(*, space_id: str | None = None):
+    if not may_use_space(space_id):
+        return []
     return dms_executor.list_warehouse_tables(space_id=space_id)
 
 
@@ -694,6 +699,15 @@ def connect_audit_rows() -> list[dict[str, Any]]:
     from dms_core.control_plane.connect_grants import audit_rows
 
     return audit_rows()
+
+
+def grant_askback_space(token: str) -> str | None:
+    """The Space of a stored access card, or None when this caller has no such card."""
+    try:
+        held = dms_executor.grant_askback._peek(token)
+    except KeyError:
+        return None
+    return str(held.get("space_id") or "") or None
 
 
 def apply_grant_askback(
@@ -3384,6 +3398,24 @@ def _view_scope(ask: Any, space_id: str) -> dict[str, Any]:
         "grantable": scope["granted"],
         "dialect": scope["dialect"],
     }
+
+
+def source_file_allowed(ask: Any, database: str) -> bool:
+    """A file inside ``DMS_SQLITE_SOURCE_ROOT`` that is not DMS's own data file."""
+    import os
+    from pathlib import Path
+
+    root = os.environ.get("DMS_SQLITE_SOURCE_ROOT", "").strip()
+    if not root or not os.path.isabs(database):
+        return False
+    path, folder = Path(database).resolve(), Path(root).resolve()
+    if folder not in path.parents:
+        return False
+    named = [getattr(ask, "_warehouse", None), dms_executor.ask_lake(None)]
+    named += [os.environ.get(k) for k in ("DMS_WAREHOUSE_DB", "CORTEX_WAREHOUSE_DB")]
+    own = [Path(p).resolve() for p in named if p]
+    # Its people map and other companions sit beside it, under its name.
+    return not any(path.parent == p.parent and path.name.startswith(p.name) for p in own)
 
 
 def inplace_direct_query(
