@@ -23,6 +23,7 @@ Properties enforced:
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import threading
@@ -448,8 +449,11 @@ def open_readonly_source(
                 "connect_timeout": CONNECT_TIMEOUT_S,
             }
             kwargs.update(_mysql_line(cfg))
+            # A server that stops answering is given up on a little after its own limit.
+            kwargs["read_timeout"] = STATEMENT_TIMEOUT_S + CONNECT_TIMEOUT_S
             raw_con = pymysql.connect(**kwargs)
             mysql_keepalive(raw_con)
+            _limit_mysql_statements(raw_con)
             _lock_driver_readonly(raw_con, "mysql")
         elif cfg.kind == "sqlserver":
             try:
@@ -472,6 +476,7 @@ def open_readonly_source(
                     readonly=True,
                     timeout=CONNECT_TIMEOUT_S,
                 )
+                raw_con.timeout = STATEMENT_TIMEOUT_S
             except ImportError as exc:
                 try:
                     import pymssql  # type: ignore[import-not-found]
@@ -486,6 +491,7 @@ def open_readonly_source(
                     password=password,
                     database=cfg.database,
                     login_timeout=CONNECT_TIMEOUT_S,
+                    timeout=STATEMENT_TIMEOUT_S,
                 )
         elif cfg.kind == "sqlite":
             path = _resolve_sqlite_file(cfg.database)
@@ -647,18 +653,43 @@ def _cell(value: Any) -> Any:
     return json_cell(value)
 
 
+#: MariaDB, MySQL, and the ODBC state of a SQL Server query that ran out of time.
+_STOPPED_BY_SERVER = frozenset({1969, 3024, "HYT00", "HYT01"})
+
+
+def _limit_mysql_statements(con: Any) -> None:
+    """MariaDB counts seconds, MySQL milliseconds. Each refuses the other's setting."""
+    for setting in (
+        f"max_statement_time = {STATEMENT_TIMEOUT_S}",
+        f"max_execution_time = {STATEMENT_TIMEOUT_S * 1000}",
+    ):
+        try:
+            with con.cursor() as cur:
+                cur.execute(f"SET SESSION {setting}")
+            return
+        except Exception:  # noqa: BLE001 - the other server, or one too old for either
+            continue
+    logging.getLogger(__name__).warning("inplace source has no statement time limit")
+
+
 @contextmanager
 def _statement_limit(con: Any) -> Any:
     """Stop one statement on a connected database after STATEMENT_TIMEOUT_S.
 
-    sqlite and DuckDB offer ``interrupt``, psycopg offers ``cancel``. A driver
-    with neither (pymysql, pyodbc) is not limited here.
+    sqlite and DuckDB offer ``interrupt``, psycopg offers ``cancel``. MySQL, MariaDB and
+    SQL Server stop it themselves (set when the session opens) and answer with a code.
     """
     while hasattr(con, "_inner"):
         con = con._inner
     stop = getattr(con, "interrupt", None) or getattr(con, "cancel", None)
+    late = "the query took longer than allowed"
     if not callable(stop):
-        yield
+        try:
+            yield
+        except Exception as exc:
+            if exc.args and exc.args[0] in _STOPPED_BY_SERVER:
+                raise InplaceQueryError("statement_timeout", late) from exc
+            raise
         return
     fired = threading.Event()
 
@@ -667,7 +698,6 @@ def _statement_limit(con: Any) -> Any:
         with suppress(Exception):
             stop()
 
-    late = "the query took longer than allowed"
     timer = threading.Timer(STATEMENT_TIMEOUT_S, arm)
     timer.daemon = True
     timer.start()
