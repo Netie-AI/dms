@@ -46,6 +46,14 @@ file; that is F-TBD-123 part c (parked).
   python scripts/ops/preflight_engine_lake.py                      # dms side from the environment
   python scripts/ops/preflight_engine_lake.py --env-file /etc/netie/dms.env
   python scripts/ops/preflight_engine_lake.py --cortex-env /path/to/cortex.env
+  python scripts/ops/preflight_engine_lake.py --container          # inside the compose api
+
+**Compose.** The api container cannot read Cortex's env file, and should not: it holds
+Cortex's keys. ``DMS_LAKE_DIR`` mounts one host folder at the same path inside, so the
+full check above runs on the host against ``deploy/compose/.env`` before ``docker compose
+up``. ``--container`` is the half the container can see: when ``CORTEX_WAREHOUSE_DB`` is
+set, the DMS-side rules hold or the start is refused. Not set, it starts and warns that
+nothing checked the file, because an install without a shared lake runs that way today.
 
 Standard library and bash only, so it runs before any venv. Exit 0 ok, 1 refused.
 """
@@ -153,10 +161,11 @@ def _cortex_value(raw: bytes | None) -> tuple[str | None, str | None]:
     return text, None
 
 
-def check(dms: Mapping[str, str], cortex: Mapping[str, bytes] | str) -> str | None:
+def check(dms: Mapping[str, str], cortex: Mapping[str, bytes] | str | None) -> str | None:
     """None when DMS and Cortex name one existing serving file, else the refusal code.
 
-    ``cortex`` is the sourced Cortex env, or the refusal code reading it gave.
+    ``cortex`` is the sourced Cortex env, or the refusal code reading it gave. None
+    checks the DMS side only (``--container``).
     """
     text = str(dms.get(KEY) or "")
     if not text.strip():
@@ -169,6 +178,8 @@ def check(dms: Mapping[str, str], cortex: Mapping[str, bytes] | str) -> str | No
         return "engine_lake_missing"
     if str(dms.get(FLAG) or "") != "1":
         return "engine_lake_flag_off"
+    if cortex is None:
+        return None
     if isinstance(cortex, str):
         return cortex
     other, code = _cortex_value(cortex.get(CORTEX_KEY))
@@ -187,7 +198,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--cortex-env", type=Path, default=CORTEX_ENV, help=f"Cortex env file ({CORTEX_ENV})"
     )
+    parser.add_argument(
+        "--container", action="store_true", help="DMS side only, for the compose entrypoint"
+    )
     args = parser.parse_args(argv)
+    if args.container and not os.environ.get(KEY, "").strip():
+        print(
+            f"preflight_engine_lake: WARNING: {KEY} is not set, so nothing checked that DMS and "
+            "Cortex read the same data file. See 'One data file (Compose)' in docs/DEPLOY.md.",
+            file=sys.stderr,
+        )
+        return 0
     dms: Mapping[str, str]
     if args.env_file is not None:
         try:
@@ -202,9 +223,9 @@ def main(argv: list[str] | None = None) -> int:
         dms = {k: v.decode("utf-8", "replace") for k, v in raw.items()}
     else:
         dms = os.environ
-    cortex: dict[str, bytes] | str
+    cortex: dict[str, bytes] | str | None
     try:
-        cortex = source_env(args.cortex_env, (CORTEX_KEY,))
+        cortex = None if args.container else source_env(args.cortex_env, (CORTEX_KEY,))
     except EnvUnreadable:
         cortex = "cortex_env_unreadable"
     except EnvNotLiteral:

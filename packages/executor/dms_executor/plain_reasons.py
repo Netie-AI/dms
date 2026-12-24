@@ -1,9 +1,9 @@
-"""DMS_PLAIN_REASONS. Default off.
+"""DMS_PLAIN_REASONS. Default on.
 
-On only when the raw value is the exact string ``1``. A typed bool is
-honoured as given. ``true``, ``yes``, ``on``, ``1`` with spaces or a newline,
-and an int ``1`` are off. Unset is off. ``DMS_PLAIN_PATH`` is a different
-flag (on unless digit ``0``).
+On unless the raw value is the digit ``0``, as ``DMS_PLAIN_PATH`` is. A typed
+bool is honoured as given. Unset is on (dms#980: a
+refusal that says only "I could not complete a query" while the reason sits in
+the notes is no answer).
 
 PLAIN-REASONS-01 (dms#980). One table from a refusal's reason code to the
 words a business user reads: one plain sentence, then the next step. It
@@ -15,10 +15,11 @@ Render points call this module through ``plain_refusal`` (a renderer that
 takes a reason) or ``plain_text`` (a sentence already built). Off, both hand
 back the render point's own sentence, byte for byte.
 
-Three codes keep their own detail. A filter value that matches no row
+Four codes keep their own detail. A filter value that matches no row
 (``value_not_found``) or only some spellings (``value_split``) keeps the
 sentence that names the column and its stored values (rule 12), then gets the
-next step. A busy AI service (``ov_busy``) keeps its retry seconds. None of
+next step. A figure over cells that were not read (``no_parseable_value``)
+keeps how many and which. A busy AI service (``ov_busy``) keeps its retry seconds. None of
 them shows the code.
 
 No sentence carries an apostrophe: a one-letter table name must not appear as
@@ -41,7 +42,11 @@ _MISSING = object()
 #: Stage prefixes in front of a SQL-check code (``validate:``, ``checker:``).
 _PREFIXES = ("validate:", "checker:")
 #: Codes whose body is already a customer sentence with the stored values in it.
-_VALUE_HEADS = frozenset({"value_not_found", "value_split"})
+_VALUE_HEADS = frozenset({"value_not_found", "value_split", "no_parseable_value"})
+#: ``FilterMiss`` says this when it may not list the column's stored values.
+_WITHHELD = "are not shown here"
+#: A check that could not run at all opens with this, whatever it checks.
+_NOT_CHECKED = "I could not check"
 _BUSY = "ov_busy"
 
 # The next steps. Every sentence in the table ends with exactly one of these.
@@ -96,6 +101,13 @@ def _group(step: str, whys: Mapping[str, str]) -> None:
         _TABLE[code] = (why, step)
 
 
+_group(
+    ADMIN,
+    {
+        "call_count_unwritable": f"This server cannot write to its disk, {_NO_FIGURE}",
+        "vault_locked": f"The vault is locked, {_NO_FIGURE}",
+    },
+)
 _group(TOMORROW, {"tenant_budget_denied": f"The daily limit of AI calls is used up, {_NO_FIGURE}"})
 _group(
     REPHRASE,
@@ -291,6 +303,9 @@ _group(
             "This question needs more time than one answer allows, so I paused before giving "
             "a figure."
         ),
+        "ov_ask_budget_exceeded": (
+            f"This question used all the AI calls allowed for one answer, {_NO_FIGURE}"
+        ),
         "budget_exceeded": "This request used all the time allowed for it, so I stopped.",
         "insights_call_cap": (
             "This question used all the analysis calls allowed for one answer, so I stopped."
@@ -393,6 +408,7 @@ _group(
     {
         _BUSY: f"The AI service is busy right now, {_NO_FIGURE}",
         "retry": f"This could not be answered just now, {_NO_FIGURE}",
+        "model_timeout": f"The AI service did not answer in time, {_NO_FIGURE}",
         "generate_timeout": f"Writing the query took longer than allowed, {_NO_FIGURE}",
         "insights_timeout": f"The analysis took longer than allowed, {_NO_FIGURE}",
         "serving_deadline_reserve": (
@@ -478,7 +494,7 @@ GENERIC = f"{_NO_ANSWER} {REPHRASE}"
 
 
 def enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> bool:
-    """On only for the exact raw string ``1``. A bool is used as given."""
+    """On unless the raw value is the digit ``0``. A bool is used as given."""
     if value is not _MISSING:
         if isinstance(value, bool):
             return value
@@ -488,9 +504,7 @@ def enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> b
         raw = bag.get(FLAG) if isinstance(bag, Mapping) else None
         if isinstance(raw, bool):
             return raw
-    if not isinstance(raw, str):
-        return False
-    return raw == "1"
+    return raw is None or str(raw).strip() != "0"
 
 
 def _split(reason: str) -> tuple[str, str]:
@@ -514,7 +528,11 @@ def plain_sentence(reason: str) -> str:
         return busy_text(retry_from_reason(f"{_BUSY}:{detail}"))
     if head in _VALUE_HEADS and detail:
         # F-TBD-110 / F-TBD-116: the detail names the column and its stored values.
-        return f"{detail} {_TABLE[head][1]}"
+        # Values the person may not see are not ones they can be told to copy.
+        step = FILTERS if _WITHHELD in detail else _TABLE[head][1]
+        if detail.startswith(_NOT_CHECKED):
+            step = ADMIN  # nothing in the question caused it
+        return f"{detail} {step}"
     return REASON_SENTENCES.get(head, GENERIC)
 
 

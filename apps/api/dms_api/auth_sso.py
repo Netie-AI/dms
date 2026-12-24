@@ -25,7 +25,7 @@ import os
 import re
 import secrets
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
@@ -144,6 +144,31 @@ def enabled() -> bool:
     return os.environ.get(FLAG, "0") == "1"
 
 
+def open_to_the_network(argv: Sequence[str]) -> bool:
+    """True when login is off and the server's own ``--host`` is not loopback.
+
+    uvicorn's default host is loopback, so no ``--host`` is a local run.
+    """
+    if enabled():
+        return False
+    host = ""
+    for i, arg in enumerate(argv):
+        if arg == "--host":
+            host = argv[i + 1] if i + 1 < len(argv) else ""
+        elif arg.startswith("--host="):
+            host = arg.partition("=")[2]
+    host = host or os.environ.get("UVICORN_HOST", "")
+    return bool(host) and host not in {"127.0.0.1", "localhost", "::1"}
+
+
+NO_LOGIN_WARNING = (
+    "\n" + "!" * 78 + "\n"
+    "!!  NO SIGN-IN. Anyone who can reach this address can read and change every\n"
+    "!!  Space. Set DMS_SSO=1 with a users file (docs/DEPLOY.md, Studio sign-in), or listen\n"
+    "!!  on 127.0.0.1 only.\n" + "!" * 78
+)
+
+
 def _now() -> float:
     return time.time()
 
@@ -162,6 +187,9 @@ def reset_for_tests() -> None:
     _sessions.clear()
     _states.clear()
     _principal.set(None)
+    from dms_api.space_access import clear_for_tests
+
+    clear_for_tests()
 
 
 def current_principal() -> Principal | None:
@@ -738,6 +766,10 @@ def role_from_claims(claims: Mapping[str, Any]) -> str:
 
 
 def _email_from_claims(claims: Mapping[str, Any]) -> str:
+    # SPACE-ACCESS-01: the email is what membership is keyed on, so one the provider
+    # says it did not verify names nobody.
+    if claims.get("email_verified") is False:
+        raise AuthError("oidc_token_rejected")
     for key in ("email", "preferred_username"):
         raw = claims.get(key)
         if isinstance(raw, str):
@@ -846,12 +878,32 @@ class AuthRequiredMiddleware(BaseHTTPMiddleware):
                 status_code=403,
                 content={"detail": {"code": "role_forbidden"}},
             )
-        from dms_core.request_owner import bind_owner, owner_key, reset_owner
+        from dms_core.request_owner import (
+            bind_owner,
+            bind_space_check,
+            owner_key,
+            reset_owner,
+            reset_space_check,
+        )
 
+        from dms_api.space_access import CLOSED_MOUNTS, space_check
+
+        # SPACE-ACCESS-01: bound here, so every layer under a person's request can
+        # ask which Spaces are theirs. The service bearer is not a person.
+        spaces = None
+        if principal.kind == "user":
+            if any(path == m or path.startswith(m + "/") for m in CLOSED_MOUNTS):
+                return JSONResponse(
+                    status_code=403, content={"detail": {"code": "not_open_to_people"}}
+                )
+            request.state.space_check = space_check(request.app, principal)
+            spaces = bind_space_check(request.state.space_check)
         token = bind_principal(principal)
         owned = bind_owner(owner_key(principal.tenant_id, principal.user_id))
         try:
             return await call_next(request)
         finally:
+            if spaces is not None:
+                reset_space_check(spaces)
             reset_owner(owned)
             reset_principal(token)

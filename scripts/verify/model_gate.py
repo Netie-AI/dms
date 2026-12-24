@@ -256,7 +256,7 @@ def run_cases(
             "outcome": found,
             "served": served_of(env) if isinstance(env, dict) else "",
             "model_calls": env.get("model_calls") if isinstance(env, dict) else None,
-            "seconds": round(time.perf_counter() - started, 1),
+            "seconds": round(time.perf_counter() - started, 4),
         }
         bird_run._save(path, {**result, "cases": dict(saved)})
         print(case["id"], found, flush=True)

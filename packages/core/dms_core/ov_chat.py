@@ -279,12 +279,23 @@ class TenantBudgetDenied(OvCallError):
         super().__init__(CODE_TENANT_BUDGET)
 
 
+class CallCountUnwritable(OvCallError):
+    """The daily count cannot be written (disk full or read-only). Nothing was sent."""
+
+    def __init__(self) -> None:
+        super().__init__("call_count_unwritable")
+
+
 def _require_budget() -> None:
     """Every model call spends one unit of the tenant budget. Flag off allows."""
     from dms_core.harness_sec import budget_allows
 
     tenant = os.environ.get("DMS_TENANT_ID", "").strip() or "default"
     if not budget_allows(tenant):
+        from dms_core import call_budget
+
+        if not call_budget.writable():
+            raise CallCountUnwritable()
         raise TenantBudgetDenied()
 
 
@@ -418,6 +429,20 @@ def ask_headers(
 def leave_check_enabled() -> bool:
     """True only when ``DMS_EGRESS_GATE`` is the digit 1."""
     return os.environ.get(EGRESS_FLAG, "").strip() == "1"
+
+
+def vault_locked(base: str = "") -> bool:
+    """True only when OpenVault itself says its vault is sealed (no key can be read)."""
+    url = base_url(base)
+    if not url:
+        return False
+    import httpx
+
+    try:
+        response = httpx.get(f"{url}/api/freeroute/status", timeout=1.5)
+        return response.status_code == 200 and response.json().get("sealed") is True
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False
 
 
 def _leave_why(reasons: Any) -> str:
@@ -1230,6 +1255,7 @@ __all__ = [
     "OvBusy",
     "OvCallError",
     "TenantBudgetDenied",
+    "CallCountUnwritable",
     "ask_headers",
     "bind_deadline",
     "busy_reason",

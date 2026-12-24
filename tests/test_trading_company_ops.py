@@ -1098,6 +1098,8 @@ def test_real_per_user_identity_from_sso_auth_and_blocks_header_switch(
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(lake))
     monkeypatch.setenv("DMS_SSO", "1")
     monkeypatch.setenv("DMS_OV_SERVICE_TOKEN", "sso-test-service-token")
+    # SPACE-ACCESS-01: a signed-in person connects files from the operator's folder.
+    monkeypatch.setenv("DMS_SQLITE_SOURCE_ROOT", str(tmp_path))
     dw._SEEDED.clear()
     ensure_demo_warehouse(lake)
     auth_sso.reset_for_tests()
@@ -1141,6 +1143,8 @@ def test_real_per_user_identity_from_sso_auth_and_blocks_header_switch(
             client.headers.update({"Authorization": f"Bearer {farah_tok}"})
             fx = build_trading_company_space(client, tmp_path)
             client.headers.pop("Authorization", None)
+            # SPACE-ACCESS-01: Farah made the Space, so she is in it. Somchai is let in.
+            app.state.space_store.set_member(fx.space_id, "somchai_bkk@nusantara.example", True)
 
             # Farah's SSO token resolves to farah_sg and can query finance_db
             farah_q = client.post(

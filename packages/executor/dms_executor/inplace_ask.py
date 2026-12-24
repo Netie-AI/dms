@@ -18,7 +18,13 @@ from dms_core.ids import mint_id
 from dms_core.model_pin import says_fallback
 from dms_core.people_map import space_map_store
 
-from dms_executor import answer_check, join_measured
+from dms_executor import (
+    answer_check,
+    answer_declared,
+    join_measured,
+    parse_coverage,
+    personal_output,
+)
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -26,8 +32,11 @@ from dms_executor.envelope import build_answer_envelope
 from dms_executor.inplace_query import (
     InplaceExecutionResult,
     InplaceQueryError,
+    _resolve_table_entry,
     build_space_catalog,
     execute_space_sql,
+    replace_drillthrough_rows,
+    validate_space_sql,
 )
 from dms_executor.plain_askback import join_help, suggest_question
 from dms_executor.plain_path import (
@@ -40,6 +49,8 @@ from dms_executor.plain_path import (
     Chat,
     _after_first,
     _answer_tool,
+    _asked,
+    _asked_envelope,
     _assistant_message,
     _cell,
     _column_grant,
@@ -60,6 +71,7 @@ from dms_executor.plain_path import (
     _retry_e4_from_rows,
     _served_rows,
     _served_text,
+    _stop_code,
     _system_message,
     _text_of,
     _tool,
@@ -68,16 +80,20 @@ from dms_executor.plain_path import (
     _tool_result,
     _try_deterministic_compose,
     _unmask_granted,
+    _unread_cells,
+    _unread_envelope,
     _xml,
     join_fanout_reason,
     mask_result,
     model_call_s,
     pin_code,
+    reason_code,
     say_model_pin,
     skip_compose_enabled,
     ungranted_text,
 )
 from dms_executor.plain_path import enabled as plain_enabled
+from dms_executor.plain_reasons import plain_text
 
 PROMPT_ROWS_WINDOW = 100
 
@@ -138,6 +154,10 @@ _SYSTEM_INSTRUCTIONS = "\n\n".join(
             "<restricted_sources>, do not guess or substitute another table: call "
             "report_access_denied with that source_id so DMS explains who owns the "
             "source and why access was refused."
+        ),
+        (
+            "When the data you may query does not hold what is asked, call ask_person and "
+            "say what is missing. Do not answer a nearby question instead."
         ),
         (
             "After run_sql returns rows, call return_answer. Every measured number in "
@@ -375,6 +395,7 @@ def _inplace_tools() -> list[dict[str, Any]]:
         # it here a lookup went through run_sql, ended the loop and was served as
         # the answer.
         _peek_tool(),
+        _not_in_data_tool(),
         _tool(
             "report_access_denied",
             (
@@ -477,6 +498,7 @@ def run_inplace_ask(
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
         state.pin_code = pin_code(exc)
+        state.stop_code = _stop_code(exc)
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
@@ -498,7 +520,7 @@ def run_inplace_ask(
 
 def _run_loop(state: _InplaceState, chat: Chat) -> float:
     cost = 0.0
-    tools = _inplace_tools()
+    tools = answer_declared.run_sql_tool(_inplace_tools())
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(
             state.messages,
@@ -547,6 +569,8 @@ def _run_loop(state: _InplaceState, chat: Chat) -> float:
             break
     else:
         state.failed = state.failed or "tool_cap"
+    if state.denied_source is None and not state.ungranted:
+        answer_declared.close(state)
     return cost
 
 
@@ -570,9 +594,19 @@ def _dispatch_tool(state: _InplaceState, call: Mapping[str, Any]) -> tuple[str, 
     if name == "report_access_denied":
         return _handle_report_denied(state, str(args.get("source_id") or ""))
     if name == "run_sql":
+        declined = answer_declared.on_run_sql(state, args)
+        if declined:
+            return declined
         return _handle_run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _handle_peek_sql(state, str(args.get("sql") or ""))
+    if name == "ask_person":
+        if args.get("why") != "not_in_data":
+            # A picked reading cannot be run on this path, so no card is offered.
+            told = {"error": "only not_in_data here: answer the plainest reading and name it"}
+            return json.dumps(told), True, False
+        state.asked = _asked(state, args)
+        return json.dumps({"asked": True}), False, True
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -659,11 +693,25 @@ def _handle_run_sql(
     statement = raw_sql.strip()
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
+
+    def count(probe: str) -> list[list[Any]]:
+        return [list(dict(row).values()) for row in execute_space_sql(probe, state.catalog).rows]
+
     key = " ".join(statement.split()).casefold()
     if key in state.seen_sql:
+        state.repeated = state.failed
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
+    by_data = personal_output.enabled()
+    if by_data:
+        try:
+            read_as = validate_space_sql(statement, state.catalog).sql(dialect=SERVING_DIALECT)
+        except InplaceQueryError:
+            read_as = ""  # execute_space_sql refuses it below, for the same reason
+        probe = read_as and personal_output.refuse_probe(state, read_as, count, peek=peek)
+        if probe:
+            return probe[0], True, probe[1]
 
     fanout = join_fanout_reason(
         statement,
@@ -729,6 +777,8 @@ def _handle_run_sql(
     except Exception as exc:  # noqa: BLE001
         state.sql_failures += 1
         state.failed = f"{type(exc).__name__}: {str(exc)[:300]}"
+        if by_data:
+            state.failed = personal_output.error_text(state, read_as, state.failed, count)
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1
 
     state.executes += 1
@@ -743,6 +793,17 @@ def _handle_run_sql(
             state.sql_failures > 1,
         )
 
+    unread = _unread_cells(
+        state,
+        peek=peek,
+        find=lambda told: parse_coverage.check(
+            res.sql_used, _space_source(state.catalog), told=told
+        ),
+        sql=statement,
+    )
+    if unread:
+        return unread
+
     # If the query reads from the Space's own People-Aware Data Map tables, allow
     # directory colleague names/channels to unmask on the served envelope.
     touched_ids = {s["source_id"] for s in res.sources_touched}
@@ -753,10 +814,13 @@ def _handle_run_sql(
             if col_name.casefold() in _DIRECTORY_UNMASK_COLS:
                 state.unmask_columns.add(col_name.casefold())
 
-    def count(probe: str) -> list[list[Any]]:
-        return [list(dict(row).values()) for row in execute_space_sql(probe, state.catalog).rows]
-
     rows, masked, lineage = mask_result(state, res.sql_used, rows, count)
+    if by_data:
+        # The drill-through page serves the rows the answer serves.
+        replace_drillthrough_rows(res.drillthrough_token, rows)
+        nothing = "" if peek else personal_output.nothing_left(state)
+        if nothing:
+            return nothing, True, True
     state.owners = {key: _owners(key, lineage) for key in res.columns}
     state.sql = res.sql_used
     state.rows = rows
@@ -781,8 +845,63 @@ def _handle_run_sql(
     return json.dumps(payload, default=str), False, True
 
 
+#: Engines that read text as a number without an error: ``'RM 5000'`` is 0, ``'1,200'`` is 1.
+_SILENT_KINDS = frozenset({"sqlite", "mysql", "mariadb"})
+
+
+def _space_source(catalog: Mapping[str, Any]) -> parse_coverage.Source:
+    """Where PARSE-COVERAGE-02 (dms#947) runs its probe: the same door as the statement."""
+
+    def table(ref: Any) -> tuple[str, dict[str, str]] | None:
+        _key, entry = _resolve_table_entry(catalog, ref)
+        if entry is None:
+            return None
+        kinds = {str(c["name"]).lower(): str(c["type"]) for c in entry.get("columns", [])}
+        return str(entry["name"]), kinds
+
+    return parse_coverage.Source(
+        run=lambda q: [list(dict(row).values()) for row in execute_space_sql(q, catalog).rows],
+        table=table,
+        silent=any(
+            t.get("in_place") and str(t.get("kind")).lower() in _SILENT_KINDS
+            for t in catalog["tables"].values()
+        ),
+    )
+
+
 def _peek_tool() -> dict[str, Any]:
     return next(t for t in _tool_defs() if t["function"]["name"] == "peek_sql")
+
+
+def _not_in_data_tool() -> dict[str, Any]:
+    """``ask_person`` for the one reason this path can carry through."""
+    return _tool(
+        "ask_person",
+        (
+            "Tell the person that the granted data does not hold what they asked for, so any "
+            "query would answer a different question. It ends the turn: no query runs after "
+            "it. Do not use it for a source in <restricted_sources>, or to ask for table or "
+            "column names."
+        ),
+        {
+            "why": {"type": "string", "enum": ["not_in_data"]},
+            "message": {
+                "type": "string",
+                "description": (
+                    "One or two plain sentences, in the person's language, that name what is "
+                    "missing, with no figures."
+                ),
+            },
+            "closest_question": {
+                "type": "string",
+                "description": (
+                    "The closest question the granted data can answer, in the person's "
+                    "language, with no figures. Empty when nothing is close."
+                ),
+            },
+        },
+        ["why", "message", "closest_question"],
+    )
 
 
 def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool]:
@@ -857,6 +976,8 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
     )
     _note_model(state, reply)
+    if answer_declared.on_answer(state, reply):
+        return _cost(reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
         return _cost(reply) + spent
@@ -874,6 +995,8 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
     )
     _note_model(state, repair)
+    if answer_declared.on_answer(state, repair):
+        return _cost(reply) + _cost(repair) + spent
     ok, again = settle(state, repair, chat)
     if ok:
         state.failed = ""
@@ -928,6 +1051,14 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         }
         return _stamp_meta(env, state)
 
+    private = personal_output.refusal(state, session_id=session_id)
+    if private is not None:
+        return _stamp_meta(private, state)
+
+    if state.asked and not state.rows:
+        env = _asked_envelope(state, space_id=state.space_id, session_id=session_id)
+        return _stamp_meta(env, state)
+
     if state.ask_back or (state.ungranted and not state.rows):
         tbl = state.ungranted[0] if state.ungranted else "that table"
         text = ungranted_text(tbl)
@@ -944,6 +1075,13 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             session_id=session_id,
             ask_mode="live",
             route="abstain",
+        )
+        return _stamp_meta(env, state)
+
+    if not state.rows and state.unread is not None:
+        # A pick runs on the lake, so a connected database is offered the words only.
+        env = _unread_envelope(
+            state, state.unread, space_id=state.space_id, session_id=session_id, offer=False
         )
         return _stamp_meta(env, state)
 
@@ -984,7 +1122,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             )
             return _stamp_meta(_restore(env, text=text, rows=[], served=False), state)
 
-        served_text = _served_text(state).strip()
+        served_text = personal_output.say_withheld(state, _served_text(state).strip())
         served_rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")
@@ -1025,6 +1163,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
                 env.pop("chart_hint", None)
                 env.pop("chart_spec", None)
                 return env
+        personal_output.mark(env, state)
         _attach_lineage(env, res)
         if hint and hint.casefold() != "none":
             env["chart_hint"] = hint
@@ -1043,7 +1182,11 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         text=(
             ANSWER_CHECK_TEXT
             if reason == "answer_check"
-            else "I could not complete a query for this question."
+            else plain_text(
+                state.stop_code
+                or reason_code((reason == "identical_sql" and state.repeated) or reason),
+                "I could not complete a query for this question.",
+            )
         ),
         sql_used=state.sql,
         rows=[],
