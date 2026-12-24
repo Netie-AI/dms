@@ -21,3 +21,18 @@ Writer: Claude family (Claude Code). Sonnet for every role. Script grades unless
 - s7 needs targets and sales together with no approved link between them: the refusal is correct.
 - b10 is a model call that did not answer.
 - The stated-date line now appears on date-counted answers.
+
+## Old demo and buyers, rerun once (code 9bbf3403)
+
+| Outcome, 28 questions | Baseline (2b5de9e9) | This run |
+|---|---|---|
+| Right, or right after asking | 15 | 17 |
+| Asked well | 1 | 1 |
+| Refused rightly | 5 | 5 |
+| Refused wrongly | 3 | 2 |
+| Graded wrong by the script | 3 | 2 |
+| Needs review | 1 | 1 |
+
+The two graded wrong (o3, f6) split receipts by the currency of the matched invoice, say so,
+and give the unallocated part apart. Their figures were not rechecked against the truth.
+All four simulated buyers said NOT YET. One run each, so the differences may be variation.
