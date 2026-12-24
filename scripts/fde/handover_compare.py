@@ -547,19 +547,22 @@ def catalog_duckdb(con: Any, alias: str, schema: str | None = None) -> Catalog:
                 f"SELECT table_name, truncated FROM {alias}.bronze.{q(REGISTRY)}"
             ).fetchall():
                 cut[str(name)] = bool(flag)
+    typed: dict[str, dict[str, str]] = {}
+    for t, c, ty in con.execute(
+        "SELECT table_name, column_name, data_type FROM duckdb_columns() "
+        "WHERE database_name = ? AND schema_name = ? ORDER BY table_name, column_index",
+        [alias, schema],
+    ).fetchall():
+        if c not in PROVENANCE:
+            typed.setdefault(t, {})[c] = ty
     out: Catalog = {}
     for s, t in sorted(rows):
         if s != schema or t.startswith("_"):
             continue
-        typed = con.execute(
-            "SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = ? "
-            "AND schema_name = ? AND table_name = ? ORDER BY column_index",
-            [alias, s, t],
-        ).fetchall()
         out[t] = TableInfo(
             name=t,
             relation=f"{alias}.{q(s)}.{q(t)}",
-            columns={c: ty for c, ty in typed if c not in PROVENANCE},
+            columns=typed.get(t, {}),
             truncated=cut.get(t, False),
         )
     return out
