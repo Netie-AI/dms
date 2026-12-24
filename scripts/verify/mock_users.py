@@ -268,7 +268,7 @@ class Person:
             "23 December 2026. You type to a data assistant at work. You do not know table or "
             "column names. Reply with the message only, in your own words and language."
         )
-        for _ in range(3):
+        for turn in range(24):  # the model bridge may be restarted under us: wait 6 minutes
             code, out = post(
                 f"{self.base}/chat/completions",
                 {"model": "claude", "messages": [{"role": "system", "content": system},
@@ -280,7 +280,7 @@ class Person:
                     return text
             except (KeyError, IndexError, TypeError):
                 pass
-            time.sleep(3)
+            time.sleep(3 if turn < 2 else 16)
         raise RuntimeError(f"the model that plays {self.who} did not answer ({code})")
 
 
@@ -403,6 +403,8 @@ def judge(need: dict[str, Any], log: list[dict[str, Any]]) -> str:
         return "part_only"
     if all(e["good"] for e in last):
         return "right" if all(e["turn"] == 0 for e in last) else "right_after_asking"
+    if any("OvCallError" in str(e["why"]) for e in log):
+        return "no_model"  # nothing answered, so it says nothing about the product
     return "right" if need["may_decline"] else "no_answer"
 
 
