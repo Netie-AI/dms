@@ -97,6 +97,10 @@ def test_one_persons_pay_is_not_served_or_sent_to_the_model(
     assert "7407" not in shown.replace(",", ""), shown
     assert "7407" not in sent
     assert "DMSMASK_pay_" in shown or env["abstained"] is True
+    if env["abstained"] is False:
+        named = {str(k).replace("_", " ") for r in env["rows"] for k, v in r.items()
+                 if str(v).startswith("DMSMASK_pay_")}
+        assert f"Not shown because pay is private: {', '.join(sorted(named))}." in env["text"]
 
 
 def test_a_total_over_three_people_is_still_answered(
@@ -107,3 +111,4 @@ def test_a_total_over_three_people_is_still_answered(
 
     assert env["abstained"] is False, env["text"]
     assert env["rows"] == [{"total": 23073}]
+    assert "pay is private" not in env["text"]

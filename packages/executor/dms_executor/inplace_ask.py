@@ -29,7 +29,7 @@ from dms_executor import (
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
-from dms_executor.envelope import build_answer_envelope, say_each_currency
+from dms_executor.envelope import build_answer_envelope, say_each_currency, say_one_total
 from dms_executor.inplace_query import (
     InplaceExecutionResult,
     InplaceQueryError,
@@ -84,6 +84,7 @@ from dms_executor.plain_path import (
     _unmask_granted,
     _unread_cells,
     _unread_envelope,
+    _with_earlier,
     _xml,
     join_fanout_reason,
     mask_result,
@@ -465,9 +466,17 @@ def run_inplace_ask(
         return _pack_result(env, started=started, cost=0.0, turns=0)
 
     examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
+    # INPLACE-FOLLOWUP-01: "and the same for 2025?" needs the question before it.
+    content = _with_earlier(
+        _user_prompt(question, catalog["snapshot"], examples),
+        question,
+        {str(info["name"]) for info in catalog["tables"].values()},
+        session_id,
+        space_id,
+    )
     messages: list[dict[str, Any]] = [
         _system_message(mapped["prefix"]),
-        {"role": "user", "content": _user_prompt(question, catalog["snapshot"], examples)},
+        {"role": "user", "content": content},
     ]
     state = _InplaceState(
         question=question,
@@ -559,6 +568,10 @@ def _run_loop(state: _InplaceState, chat: Chat) -> float:
                 break
             state.seen_calls.add(key)
             payload, is_err, done = _dispatch_tool(state, call)
+            if state.repeat_ok:
+                # Told something about the statement: sending it again is a decision.
+                state.seen_calls.discard(key)
+                state.repeat_ok = False
             state.messages.append(_tool_result(call, payload, is_err))
             answered += 1
             if done:
@@ -803,6 +816,7 @@ def _handle_run_sql(
             res.sql_used, _space_source(state.catalog), told=told
         ),
         sql=statement,
+        key=key,
     )
     if unread:
         return unread
@@ -1136,9 +1150,18 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             )
             return _stamp_meta(_restore(env, text=text, rows=[], served=False), state)
 
-        beside = " ".join(item.line() for item in state.notices)
+        used = {str(t).casefold() for s in res.sources_touched for t in s.get("tables", [])}
+        linked = [
+            line
+            for line, link in (state.catalog.get("measured_links") or {}).items()
+            if {link.child.casefold(), link.parent.casefold()} <= used
+        ]
+        beside = " ".join([*(item.line() for item in state.notices), *linked])
+        if state.left_out is not None:
+            beside = f"{beside} {state.left_out.left_out_line()}".strip()
         served_rows = _served_rows(state)
         said = say_each_currency(_served_text(state).strip(), served_rows, str(res.sql_used or ""))
+        said = say_one_total(said, state.question, served_rows, str(res.sql_used or ""))
         served_text = personal_output.say_withheld(state, f"{said}\n{beside}".strip())
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")

@@ -642,8 +642,23 @@ def _listed(held: Mapping[str, str]) -> str:
                      for name, kind in held.items())
 
 
+def _pay_line(state: Any) -> str:
+    """The pay columns the reader gets as cover tokens, named in words, or ""."""
+    from dms_executor.plain_path import _PAY_TOKEN, _served_rows
+
+    covered: dict[str, None] = {}
+    for row in _served_rows(state):
+        for key, value in row.items():
+            if isinstance(value, str) and value.startswith(_PAY_TOKEN):
+                covered[str(key).replace("_", " ")] = None
+    if not covered:
+        return ""
+    return f"Not shown because pay is private: {', '.join(covered)}. {_ASK_ADMIN}"
+
+
 def say_withheld(state: Any, text: str) -> str:
     """The served text with no withheld value in it, and one sentence naming the columns."""
+    text = f"{text}\n{_pay_line(state)}".strip()
     held = getattr(state, "withheld", None)
     if not enabled() or not held:
         return text
