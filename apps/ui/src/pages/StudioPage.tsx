@@ -620,7 +620,7 @@ export function StudioPage() {
               onChange={(e) => setVqSql(e.target.value)}
               rows={3}
               className="mt-1 w-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 font-mono text-sm text-[var(--color-ink)]"
-              placeholder="SELECT name, capacity_kg FROM locations WHERE location_id = 'WH-A'"
+              placeholder="SELECT name, capacity_kg FROM locations"
             />
           </label>
         </div>

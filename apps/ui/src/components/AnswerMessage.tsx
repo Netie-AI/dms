@@ -807,7 +807,10 @@ export function AnswerMessage({
   );
   const answerText = prose.trim() === asked ? null : (
     <>
-    <p data-testid="answer-text" className="mt-3 text-[1.05rem] leading-relaxed text-[var(--color-ink)]">
+    <p
+      data-testid="answer-text"
+      className={`${clarify || access ? "mt-3 " : ""}text-[1.05rem] leading-relaxed text-[var(--color-ink)]`}
+    >
       {renderWithValues(prose, envelope.values, selectValue)}
     </p>
     {insights.length > 0 && (
