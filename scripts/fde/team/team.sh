@@ -109,7 +109,10 @@ again() {
   down
   [ -d "$DATA/pg" ] || { echo "no data to start again on"; exit 1; }
   rm -f "$DATA/work/ctl/lane" "$DATA"/work/inflight/* "$DATA/sock/shim.sock"
-  envfile; build; core
+  envfile
+  # The code is mounted from the tree; the image only carries the libraries.
+  docker image inspect $IMAGE >/dev/null 2>&1 || build
+  core
   start_api; wait_for 8190
   echo UP
 }
