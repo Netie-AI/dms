@@ -63,7 +63,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from dms_executor import answer_check, onto_struct
+from dms_executor import answer_check, onto_struct, row_state
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
@@ -183,11 +183,11 @@ def prompt_version() -> str:
     text = path.read_text(encoding="utf-8").strip()
     if not text:
         raise FileNotFoundError("plain prompt version is empty")
-    return text
+    return f"{text}-row-state" if row_state.enabled() else text
 
 
 def system_prompt() -> str:
-    path = prompt_dir() / "system.md"
+    path = prompt_dir() / ("system_row_state.md" if row_state.enabled() else "system.md")
     text = path.read_text(encoding="utf-8").strip()
     if not text:
         raise FileNotFoundError("plain system prompt is empty")
@@ -4801,6 +4801,26 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         from dms_executor.chart_spec import grouped_chart
 
         chart = grouped_chart(rows, hint, result_id="", title="")
+        bases = None
+        if row_state.enabled():
+            dialect = str(state.mapped.get("dialect") or "")
+            bases = row_state.read(str(state.sql or ""), dialect, rows)
+        if bases is not None and bases.refuse:
+            env = _abstain_env(
+                state.question,
+                "row_state_unlabelled",
+                space_id=space_id,
+                session_id=session_id,
+                ask_back=False,
+                sql=state.sql,
+                text="The query counts the same figure two ways and I cannot label them "
+                "safely, so I am not showing either. Ask for one total at a time.",
+            )
+            return _stamp(env, state)
+        if bases is not None:
+            # The labels come from the SQL, not the model; no chart picks a basis.
+            text = f"{lead}\n{bases.text}\n{beside}".strip()
+            hint, chart = "", None
         trace_assumptions = [r.assumption() for r in state.reads]
         trace_assumptions += [f"value_lookalike: {item.line()}" for item in state.lookalikes]
         trace_assumptions += [f"shared_name: {item.line()}" for item in state.shared_names]
@@ -4832,7 +4852,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             ),
             state,
         )
-        if env.get("abstained") is True:
+        if env.get("abstained") is True and bases is None:
             env = _retry_e4_from_rows(
                 state,
                 env,

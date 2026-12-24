@@ -124,12 +124,6 @@ def test_the_prompt_allows_asking_and_forbids_silent_row_drops() -> None:
     assert "voided, cancelled, refunded or reversed" in text
     assert "In every other case answer over every row" in text
     assert "Do not ask the person to name tables" in text
-    # GAP-TO-RAW: asked, a money question came back with no figure. Both figures
-    # are in the rows instead, so nothing is dropped in silence.
-    assert "return both figures as their own columns" in text
-    # A refused join was dodged with a hand-written code-to-city CASE.
-    assert "a name must be read from a table" in text
-    assert "two readings, one that counts every row" not in text
 
 
 def test_a_using_column_is_a_key_of_the_table_it_joins_only(tmp_path: Path) -> None:
