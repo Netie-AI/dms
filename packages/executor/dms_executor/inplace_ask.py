@@ -71,6 +71,8 @@ from dms_executor.plain_path import (
     join_fanout_reason,
     mask_result,
     model_call_s,
+    pin_code,
+    say_model_pin,
     skip_compose_enabled,
     ungranted_text,
 )
@@ -472,12 +474,13 @@ def run_inplace_ask(
             _note_plain_stage("find", "failed")
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
+        state.pin_code = pin_code(exc)
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
 
     cost += state.judge_cost
-    env = _build_envelope(state, session_id=session_id)
+    env = say_model_pin(_build_envelope(state, session_id=session_id), state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
     )
