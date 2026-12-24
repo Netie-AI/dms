@@ -744,7 +744,11 @@ def test_connected_database_join_and_no_plausible_key_askback_choices(tmp_path: 
     con.execute("CREATE TABLE departments (dept_code TEXT, dept_name TEXT)")
     con.execute("INSERT INTO departments VALUES ('ENG', 'Engineering'), ('FIN', 'Finance')")
     con.execute("CREATE TABLE staff_costs (emp_no INTEGER, dept_code TEXT, salary INTEGER)")
-    con.execute("INSERT INTO staff_costs VALUES (1, 'ENG', 120), (2, 'ENG', 130), (3, 'FIN', 100)")
+    # Three people a department: a pay total over fewer is one person's pay and is withheld.
+    con.execute(
+        "INSERT INTO staff_costs VALUES (1, 'ENG', 80), (2, 'ENG', 80), (3, 'ENG', 90), "
+        "(4, 'FIN', 30), (5, 'FIN', 30), (6, 'FIN', 40)"
+    )
     con.execute("CREATE TABLE audit_notes (note_ref TEXT, note_text TEXT)")
     con.execute("INSERT INTO audit_notes VALUES ('N1', 'ok'), ('N2', 'review')")
     con.commit()
@@ -773,7 +777,7 @@ def test_connected_database_join_and_no_plausible_key_askback_choices(tmp_path: 
         space_id="sp-connected",
         chat=good_script,
     )
-    assert ok["abstained"] is False, ok["text"]
+    assert ok["abstained"] is False, (ok["text"], ok["envelope"].get("assumptions"))
     assert ok["rows"] == [
         {"dept_name": "Engineering", "total_salary": 250},
         {"dept_name": "Finance", "total_salary": 100},
