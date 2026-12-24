@@ -4645,7 +4645,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         if several:
             texts = state.asked["readings"] or [state.asked["message"]]
-            statements = state.asked["statements"] or [""]
+            statements = state.asked.get("statements") or [""] * len(texts)
             from dms_executor.clarify import save_question_readings
             from dms_executor.envelope import attach_clarify_block
 
