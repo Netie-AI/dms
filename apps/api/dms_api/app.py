@@ -25,12 +25,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from dms_api.ask_gate import AskGate, make_room
 from dms_api.auth_sso import (
     NO_LOGIN_WARNING,
     AuthRequiredMiddleware,
     load_bootstrap,
     open_to_the_network,
     set_secret_loader,
+    set_session_store,
 )
 from dms_api.auth_sso import enabled as sso_enabled
 from dms_api.build_info import build_info
@@ -87,6 +89,7 @@ from dms_api.routes import (
     web_insight,
     webhooks,
 )
+from dms_api.session_store import PgSessionStore
 from dms_api.settings import get_settings
 from dms_api.space_access import require_space_access
 from dms_api.store.binding import StoreBinding
@@ -197,9 +200,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             prompts.get("error") or "-",
         )
     migrate_error: str | None = None
+    make_room()
     if settings.database_url:
         try:
             run_migrations(settings.database_url)
+            if sso_enabled():
+                set_session_store(PgSessionStore(settings.database_url))
             from dms_core.control_plane.seed import seed_demo_tenant
 
             seed_demo_tenant(settings.database_url)
@@ -241,6 +247,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
             restore_landed_sql_sources(settings.database_url, str(settings.dms_tenant_id))
     app.state.ask_audit_store = _build_ask_audit_store(settings, binding)
+    # BUSY-LINE-02. Added first, so it is inside sign-in: only real asks count.
+    app.add_middleware(AskGate)
     if sso_enabled():
         from dms_api.tenant_scope import scope_stores
 

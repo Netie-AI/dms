@@ -80,7 +80,7 @@ def _member(server, auth: dict, space: dict, email: str, member: bool) -> None:
 def _write_users(server, text: str) -> None:
     netie.write_private(_users(server), text)
     server.protect(_users(server))
-    netie.say("  restarting DMS: everyone signed in to DMS signs in again")
+    netie.say("  restarting DMS: people stay signed in, anyone removed is signed out")
     server.restart_dms()
 
 

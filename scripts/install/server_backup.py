@@ -116,7 +116,9 @@ def backup(folder: Path) -> Path:
     partial = target.with_name(target.name + ".partial")
     with scratch() as stage:
         with open(stage / "dms.dump", "wb", opener=private) as out:
-            as_postgres("pg_dump", "-Fc", "dms", stdout=out)
+            # Sessions stay out: a restore must not bring back a signed-out one.
+                no_sessions = "--exclude-table-data=dms.sso_sessions"
+                as_postgres("pg_dump", "-Fc", no_sessions, "dms", stdout=out)
         running = units(*APPS)
         try:
             sh(["systemctl", "stop", *running])
@@ -237,6 +239,13 @@ def rename_database(old: str, new: str) -> None:
     as_postgres("psql", "-qc", f"ALTER DATABASE {old} RENAME TO {new}")
 
 
+def set_aside_note(aside: Path, old: str) -> str:
+    return (
+        "Changes made after this backup are not in the system now. They are set aside, "
+        f"not deleted: files in {aside}, database '{old}' in PostgreSQL."
+    )
+
+
 def restore(source: Path) -> None:
     """Put a backup over this install. What was there is kept beside it.
 
@@ -271,7 +280,8 @@ def restore(source: Path) -> None:
             sh(["chown", "-R", "netie:netie", str(STATE), str(CORTEX / "data"),
                 str(CORTEX / "packs")])  # fmt: skip
             sh(["systemctl", "start", *reversed(units(*APPS, "netie-openvault"))])
-    netie.say(f"Restored {source.name}. Previous files: {aside}. Previous database: {old}.")
+    netie.say(f"Restored {source.name}.")
+    netie.say(set_aside_note(aside, old))
     netie.say("The vault is locked: run server.py unseal with the backup's passphrase.")
 
 

@@ -715,15 +715,24 @@ def _named_spaces(request: Request, body: dict[str, Any]) -> dict[str, list[Any]
     return {at: [s for s in named if s not in (None, "")] for at, named in found.items()}
 
 
+MEMBERS_DOWN = {
+    "code": "space_members_unavailable",
+    "message": (
+        "We cannot check who may open this Space because the database is not "
+        "answering. Nothing was run. Please try again in a minute."
+    ),
+}
+
+
 def _member_of_all(request: Request, spaces: list[Any]) -> bool:
     check = getattr(request.state, "space_check", None)
     if check is None:
-        raise _refuse({"code": "space_members_unavailable"}, 503)
+        raise _refuse(dict(MEMBERS_DOWN), 503)
     try:
         return all(isinstance(s, str) and check(s) for s in spaces)
     except Exception as exc:
         logger.error("space members unreadable: %s", type(exc).__name__)
-        raise _refuse({"code": "space_members_unavailable"}, 503) from None
+        raise _refuse(dict(MEMBERS_DOWN), 503) from None
 
 
 def _decide(request: Request, rule: Rule | None, body: dict[str, Any]) -> str | None:

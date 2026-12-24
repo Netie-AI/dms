@@ -209,6 +209,14 @@ export function askRequestBody(payload: AskPayload): Record<string, unknown> {
   return body;
 }
 
+/** A refusal a person can act on is said as its sentence, not as a status and JSON. */
+export function askFailure(what: string, status: number, body: string): string {
+  if (/"(too_busy|space_members_unavailable)"/.test(body)) {
+    return describeApiError(body).replace(/^\w+: /, "");
+  }
+  return `${what} ${status}: ${body}`;
+}
+
 export async function postAsk(
   payload: AskPayload,
   signal?: AbortSignal,
@@ -224,7 +232,7 @@ export async function postAsk(
   });
   if (!res.ok) {
     const detail = await res.text();
-    throw new Error(`ask ${res.status}: ${detail}`);
+    throw new Error(askFailure("ask", res.status, detail));
   }
   return (await res.json()) as AnswerEnvelope;
 }
@@ -241,7 +249,7 @@ export async function postAskConfirm(
   });
   if (!res.ok) {
     const detail = await res.text();
-    throw new Error(`confirm ${res.status}: ${detail}`);
+    throw new Error(askFailure("confirm", res.status, detail));
   }
   return (await res.json()) as AnswerEnvelope;
 }

@@ -1093,6 +1093,9 @@ def _post_chat(
     busy_seen: OvBusy | None = None
     attempt = 0
     while True:
+        # BUSY-LINE-02: nobody is there to read the answer, so nothing more is sent.
+        if ov_line.client_gone():
+            raise OvCallError(CODE_DEADLINE, attempts=attempt)
         if waiting:
             if not ov_line.LINE.take_turn(person, ov_line.ask_end(_DEADLINE.get())):
                 raise busy_seen or OvBusy(status=429, retry_after_s=None)
@@ -1121,6 +1124,9 @@ def _post_chat(
             if pause is None:
                 raise
             nap(pause)
+        finally:
+            if lined:
+                ov_line.LINE.settled()
 
 
 def _retry_pause(retry_after_s: float | None, end: float, attempt: int) -> float | None:
