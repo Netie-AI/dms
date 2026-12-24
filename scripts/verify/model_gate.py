@@ -302,6 +302,7 @@ def verdict(
     *,
     aliases: dict[str, list[str]] | None = None,
     min_cases: int = MIN_CASES,
+    pinned: str = "",
 ) -> dict[str, Any]:
     """ADOPT or KEEP, with every reason for KEEP.
 
@@ -321,6 +322,13 @@ def verdict(
         or candidate["pack"] != pack_id(list(candidate["cases"]))
     ):
         why.append("the two runs did not ask the same pack")
+    if pinned and baseline["candidate"] != pinned:
+        why.append(f"the baseline is not the pinned model: {pinned}")
+    answered = max(1, min_cases // 4)
+    for label, found in (("baseline", base), ("candidate", cand)):
+        got = found["right"] + found["wrong"]
+        if got < answered:
+            why.append(f"nothing was measured: {label} answered {got}, {answered} needed")
     seen = sum(1 for c in candidate["cases"].values() if c["served"])
     if seen < min_cases:
         why.append(f"not enough evidence: a model answered {seen} questions, {min_cases} needed")
@@ -363,6 +371,8 @@ def adopt(found: dict[str, Any], pin_file: Path, *, by: str, accept_wrong: str =
     before: dict[str, Any] = {}
     if pin_file.is_file():
         before = json.loads(pin_file.read_text(encoding="utf-8"))
+    if before.get("model") and found["baseline"]["model"] != before["model"]:
+        raise RuntimeError(f"the baseline is not the pinned model: {before['model']}")
     model = found["candidate"]["model"]
     last = before.get("model") or found["baseline"]["model"]
     history = list(before.get("history") or [])
@@ -433,8 +443,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     pin = Path(args.pin_file) if args.pin_file else None
-    aliases = _load(str(pin)).get("aliases") if pin and pin.is_file() else None
-    found = verdict(_load(args.baseline), _load(args.candidate), aliases=aliases)
+    held = _load(str(pin)) if pin and pin.is_file() else {}
+    found = verdict(
+        _load(args.baseline),
+        _load(args.candidate),
+        aliases=held.get("aliases"),
+        pinned=str(held.get("model") or ""),
+    )
     print(json.dumps(found, indent=1))
     reason = getattr(args, "accept_wrong", "")
     if found["verdict"] != "ADOPT" and not (found["overridable"] and reason.strip()):

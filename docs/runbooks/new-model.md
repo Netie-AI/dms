@@ -42,6 +42,8 @@ With a pin set:
 ## What makes it say KEEP
 
 - fewer than 40 questions were answered by a model;
+- the baseline is not the model in the pin file;
+- either run answered (right or wrong) fewer than 10 questions;
 - both files are the same run, or the two runs did not ask the same pack;
 - in either run, a question a model saw does not name that exact model;
 - in either run, more than 10% of questions got no answer (in the baseline,

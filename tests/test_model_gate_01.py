@@ -302,3 +302,34 @@ def test_a_file_the_gate_did_not_write_is_not_a_pass() -> None:
     del base["run_id"]
     found = model_gate.verdict(base, cand)
     assert found["verdict"] == "KEEP" and any("no run id" in w for w in found["why"])
+
+
+def test_the_baseline_must_be_the_pinned_model(tmp_path: Path) -> None:
+    pin = tmp_path / "pin.json"
+    pin.write_text(json.dumps({"model": "pinned-good"}), encoding="utf-8")
+    weak, cand = _result("weak-old", _OUTS), _result("cand-poor", _OUTS)
+    found = model_gate.verdict(weak, cand, pinned="pinned-good")
+    assert found["verdict"] == "KEEP" and not found["overridable"]
+    assert any("pinned model" in why for why in found["why"]), found["why"]
+    # ``adopt`` checks it again, for a verdict made without the pin.
+    with pytest.raises(RuntimeError, match="pinned model"):
+        model_gate.adopt(model_gate.verdict(weak, cand), pin, by="x")
+    assert json.loads(pin.read_text()) == {"model": "pinned-good"}
+
+
+def test_adopt_from_the_command_line_refuses_another_baseline(tmp_path: Path) -> None:
+    pin = tmp_path / "pin.json"
+    pin.write_text(json.dumps({"model": "pinned-good"}), encoding="utf-8")
+    for name, result in (("base", _result("weak-old", _OUTS)), ("cand", _result("new", _OUTS))):
+        (tmp_path / f"{name}.json").write_text(json.dumps(result), encoding="utf-8")
+    argv = ["adopt", "--baseline", str(tmp_path / "base.json")]
+    argv += ["--candidate", str(tmp_path / "cand.json"), "--pin-file", str(pin), "--by", "x"]
+    assert model_gate.main(argv) == 1
+    assert json.loads(pin.read_text()) == {"model": "pinned-good"}
+
+
+def test_all_refused_against_all_refused_measures_nothing() -> None:
+    nothing = ["refused"] * 60
+    found = model_gate.verdict(_result("a", nothing), _result("b", nothing))
+    assert found["verdict"] == "KEEP" and not found["overridable"]
+    assert any("nothing was measured" in why for why in found["why"]), found["why"]
