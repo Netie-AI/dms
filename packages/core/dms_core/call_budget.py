@@ -60,6 +60,18 @@ def used_today(tenant: str) -> int:
     return int(row[0]) if row else 0
 
 
+def writable() -> bool:
+    """False when the count cannot be stored, such as on a full disk."""
+    try:
+        with closing(_open()) as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("INSERT OR REPLACE INTO model_calls VALUES ('_probe', '', 0)")
+            con.execute("COMMIT")
+    except (OSError, sqlite3.Error):
+        return False
+    return True
+
+
 def reserve(tenant: str, cost: int = 1) -> bool:
     """Count ``cost`` calls and return True, or return False and count nothing."""
     limit = daily_limit()

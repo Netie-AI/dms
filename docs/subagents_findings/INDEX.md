@@ -225,3 +225,5 @@ This index still names them. November rows stay in this directory.
 | 2026-12-24 | trial-company-02 | rerun, prompt pack 15, ask-back pick, E12, old demo, buyers | Rerun (not blind) was no better; picked readings often end with no answer; buyers still say NOT YET. |
 | 2026-12-24 | trial-company-03 | second blind company, machinery rental, pay shown to asker, unmask default | First pass: 18 right or right after asking, 4 wrong, one of them a named salary (fixed after). |
 | 2026-12-24 | trial-company-04 | release candidate exams, Kelopak samples, old demo, buyers, pay rule | Final exam round on #1086. |
+
+- 2026-12-24_model-change-audit.md: what in dms and cortex assumes one model; pin and gate added.

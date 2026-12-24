@@ -463,6 +463,25 @@ _ISO_DATE_YEAR = re.compile(
 )
 
 
+#: A cell holding a whole day: a plain ISO date, or a timestamp at midnight.
+_DAY_CELL = re.compile(
+    r"(\d{4}-\d{2})-(\d{2})(?:[T ]00:00(?::00(?:\.0+)?)?(?:Z|[+-]00:?00)?)?"
+)
+
+
+def _day_cell_writings(cell: str) -> list[str]:
+    """Shorter ISO writings of a day cell: the date, and the month when it starts one.
+
+    ``date_trunc('month', d)`` returns 1997-12-01 00:00:00, which an answer writes
+    as 1997-12. Without this its 12 was read as a figure and the answer was withheld.
+    """
+    day = _DAY_CELL.fullmatch(cell)
+    if day is None:
+        return []
+    month, number = day.groups()
+    return [f"{month}-{number}", month] if number == "01" else [f"{month}-{number}"]
+
+
 def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -488,6 +507,8 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
             if len(cleaned) < 2 or _number(cleaned) is not None:
                 continue
             _add(cleaned)
+            for writing in _day_cell_writings(cleaned):
+                _add(writing)
             # Full ISO dates stay as cell strings (stripped from digit scan).
             # Isolated years from those dates are not cell strings: they may
             # label a period ("in 2023") but must not back a measure figure.
