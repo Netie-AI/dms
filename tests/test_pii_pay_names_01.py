@@ -7,17 +7,20 @@ figure, because that is what HR reports on.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import duckdb
 import pytest
 from dms_core.pii import Masker, classify_column, mask_payload
 from dms_executor import verified_queries as vq
+from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_path import (
     _Loop,
     _mask_row,
     _output_lineage,
     reset_cache,
+    run_plain,
     schema_map,
 )
 
@@ -146,3 +149,43 @@ def test_the_ask_path_masks_the_same_way(lake: Path, sql: str, shown: object) ->
     row = _mask_row(Masker(), {"total": value[0] if value else None}, _output_lineage(state, sql))
 
     assert row == {"total": shown}
+
+
+@pytest.mark.parametrize("skip_compose", [True, False])
+def test_the_asker_is_not_shown_one_persons_pay_without_a_grant(
+    lake: Path, monkeypatch: pytest.MonkeyPatch, skip_compose: bool
+) -> None:
+    """The default caller (no column grant configured) on the answer envelope."""
+    sql = "SELECT emp_nm, gross_pay FROM payroll p JOIN emp_mst e ON p.emp_no = e.emp_no " \
+          "WHERE gross_pay = (SELECT MAX(gross_pay) FROM payroll) LIMIT 1"
+    if skip_compose:
+        sql = "SELECT MAX(gross_pay) AS top_pay FROM payroll"
+
+    def chat(messages, *, tools=None, timeout=0):  # type: ignore[no-untyped-def]
+        names = [t["function"]["name"] for t in tools]
+        name, args = "run_sql", {"sql": sql}
+        if names == ["return_answer"]:
+            name, args = "return_answer", {"direct_answer": "See the row.", "figures": []}
+        fn = {"name": name, "arguments": json.dumps(args)}
+        call = {"id": name, "type": "function", "function": fn}
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        return {"choices": [{"message": message}]}
+
+    out = run_plain(
+        "Who is the highest paid and what do they earn?",
+        warehouse=lake,
+        grantable=GRANTS,
+        dialect="duckdb",
+        chat=chat,
+        skip_compose=skip_compose,
+    )
+    env = out["envelope"]
+    assert_envelope_valid(env)
+
+    from dms_executor.result_store import download
+
+    handle = str((env.get("result") or {}).get("id") or "")
+    kept = download(handle, "csv")[0].decode() if handle else ""
+    shown = json.dumps([env["text"], env["rows"], env.get("chart"), kept], default=str)
+    assert "7400" not in shown and "7,400" not in shown, shown
+    assert "DMSMASK_pay_" in shown or env["abstained"] is True

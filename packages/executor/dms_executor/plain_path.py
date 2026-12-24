@@ -1767,6 +1767,24 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             True,
             stop,
         )
+    if UNMASK_ALL in state.unmask_columns:
+        # Nothing later may write one person's pay: not the recovery sentence,
+        # not the row narrative, not the served rows.
+        hidden = [
+            {
+                key: cover[key] if str(cover.get(key, "")).startswith(_PAY_TOKEN) else value
+                for key, value in row.items()
+            }
+            for row, cover in zip(rows, masked, strict=True)
+        ]
+        if hidden != rows:
+            rows = hidden
+            if result.get("result"):
+                # The result handle must not give back what the answer withheld.
+                from dms_executor.result_store import store_rows
+
+                again = store_rows(list(result["columns"]), rows, sql=statement)
+                result = {**result, "result": again.public()}
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
@@ -5300,7 +5318,7 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
     if not isinstance(text, str) or "DMSMASK_" not in text or not allowed:
         return text
     if UNMASK_ALL in allowed:
-        return str(masker.unmask(text))
+        return _unmask_all_but_pay(masker, text)
     raw_by = getattr(masker, "_raw_by_token", None)
     owners = getattr(masker, "token_columns", None)
     if not isinstance(raw_by, dict) or not isinstance(owners, dict):
@@ -5314,6 +5332,22 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
         return text
     ordered = sorted(keep, key=len, reverse=True)
     pattern = re.compile("|".join(re.escape(token) for token in ordered))
+    return pattern.sub(lambda match: str(raw_by[match.group(0)]), text)
+
+
+#: One person's pay is shown only under a grant that names its column.
+_PAY_TOKEN = "DMSMASK_pay_"
+
+
+def _unmask_all_but_pay(masker: Any, text: str) -> str:
+    """No column grant is configured: the asker reads every value but a person's pay."""
+    raw_by = getattr(masker, "_raw_by_token", None)
+    if not isinstance(raw_by, dict):
+        return text
+    keep = sorted((t for t in raw_by if not t.startswith(_PAY_TOKEN)), key=len, reverse=True)
+    if not keep:
+        return text
+    pattern = re.compile("|".join(re.escape(token) for token in keep))
     return pattern.sub(lambda match: str(raw_by[match.group(0)]), text)
 
 
@@ -5334,7 +5368,7 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
     if UNMASK_ALL in allowed:
         return [
             {
-                str(key): str(masker.unmask(value))
+                str(key): _unmask_all_but_pay(masker, value)
                 if isinstance(value, str) and "DMSMASK_" in value
                 else value
                 for key, value in row.items()
