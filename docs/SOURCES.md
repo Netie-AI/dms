@@ -7,7 +7,7 @@ What DMS can read, what was proven, on what, and when. **The table is what may b
 | Kind | Built | Proven against, and when | Limits | Missing |
 |------|-------|--------------------------|--------|---------|
 | PostgreSQL | Live and daily copy | Real PostgreSQL 16.15, 2026-12-23. 17 tables and views, 288,539 rows, two schemas | Copy: 5,000,000 rows a table, a longer one is cut and says so. Live: no row limit | Other versions, PgBouncer, a managed cloud service |
-| MariaDB, and MySQL through the same driver | Live and daily copy | Real MariaDB 10.11.14, 2026-12-23. 16 tables and views, 287,762 rows | As PostgreSQL. One database for each source | The copy on MySQL itself. Live questions ran on MySQL 8.0 too, see below |
+| MariaDB, and MySQL through the same driver | Live and daily copy | Real MariaDB 10.11.14, 2026-12-23, and MySQL 8.0.46, 2026-12-25. 16 tables and views, 287,762 rows | As PostgreSQL. One database for each source | TLS on MySQL 8.0, MySQL 5.7 and 8.4, a managed cloud service |
 | Files in Amazon S3 (CSV, Parquet) | Live and daily copy, `DMS_CONNECT_S3` | moto (a stand-in for S3), 2026-12-23. Files of 209 MB and 215 MB, 2,400,000 rows, a folder of 2,300 files. Signature equal to botocore's | 512 MB a table (`DMS_OBJECT_TABLE_MB`), 100,000 objects a listing. Over either: refused by name, never a part total | **A real AWS account.** Temporary (session) keys, assumed roles, Excel and JSON files |
 | Files in Azure Blob (CSV, Parquet) | Live and daily copy, `DMS_CONNECT_AZURE` | Azurite (Microsoft's own stand-in, which checks signatures), 2026-12-23. The same files, a folder of 5,100 files | As S3 | **A real Azure account.** SAS tokens, Entra ID. The Data Lake (`.dfs.`) list ran against a double only |
 | SQL Server, Azure SQL | Daily copy and live | Live questions only: real SQL Server 2022 in CI, 2026-12-25, see below. The connect page and the copy were not run by hand | As PostgreSQL. Live: 2017 or later is asked whole questions | Azure SQL. Needs `pyodbc` and Microsoft's driver on the machine |
@@ -53,7 +53,7 @@ A copy is read to local disk first and swapped in at once. If the line drops, th
 
 ## What a live question means
 
-The model writes DuckDB SQL. DMS writes it again for the server, and only the forms that were compared with DuckDB on a real server are sent. Anything else (a median, `arg_max`, a regular expression) is worked out in DMS from the columns it needs, read with the filters that can be sent.
+The model writes DuckDB SQL. DMS writes it again for the server, and only the forms that were compared with DuckDB on a real server are sent. Anything else (a median, `arg_max`, a regular expression) is worked out in DMS from the columns it needs, read with the filters that can be sent. Over 500,000 rows that read is refused, with what to write instead.
 
 Compared on 2026-12-25 with `tests/fixtures/same_meaning_corpus.py`: over 200 questions for each server, on 90 made-up tickets full of NULLs, month ends, leap days, midnights, parts of a second and look-alike texts. The same rows were asked in DuckDB. The counts are questions.
 
@@ -65,7 +65,7 @@ Compared on 2026-12-25 with `tests/fixtures/same_meaning_corpus.py`: over 200 qu
 | | now | 212 | 0 | 0 | 0 |
 | PostgreSQL 16 | before | 147 | 4 | 33 | 33 |
 | | now | 217 | 0 | 0 | 0 |
-| SQL Server 2022 | before | 87 | 1 | 46 | 79 |
+| SQL Server 2022 | before | 88 | 1 | 46 | 78 |
 | | now | 213 | 0 | 0 | 0 |
 
 `fde-engines.yml` runs this on every change to it, with 600 random statements for each server. One wrong value fails the job. MariaDB 10.11 gives the same result as 11.

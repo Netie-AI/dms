@@ -217,6 +217,9 @@ class _MysqlCursor:
     def fetchall(self) -> list[tuple[Any, ...]]:
         return list(self._rows)
 
+    def fetchmany(self, size: int) -> list[tuple[Any, ...]]:
+        return list(self._rows[:size])
+
     def fetchone(self) -> tuple[Any, ...] | None:
         return self._rows[0] if self._rows else None
 
