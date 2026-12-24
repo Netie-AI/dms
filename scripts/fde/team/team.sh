@@ -69,7 +69,7 @@ start_erp() {
 core() {
   docker run -d --name team-dms-net $LIMITS --network none registry.k8s.io/pause:3.10 >/dev/null
   docker run -d --name team-dms-bridge $LIMITS --network container:netie-core -v "$SRC:/src:ro" -v "$DATA/sock:/sock" \
-    python:3.12-slim python /src/scripts/fde/team/bridge.py /sock/shim.sock "${TEAM_SHIM_PORT:-8094}" >/dev/null
+    python:3.12-slim python /src/scripts/fde/team/bridge.py /sock/shim.sock "$(cat "$DATA/shim.port" 2>/dev/null || echo 8094)" >/dev/null
   docker run -d --name team-dms-pg --cpus 2 $LIMITS --network $NET --env-file "$DATA/secrets.env" \
     -v "$DATA/pg:/var/lib/postgresql/data" postgres:16 -c port=5546 -c listen_addresses=127.0.0.1 >/dev/null
   start_erp
