@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextvars import copy_context
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -170,7 +171,10 @@ def start_run(
         work()
     else:
         try:
-            threading.Thread(target=work, name="dms-ml-studio", daemon=True).start()
+            # As the person who started it: the grants are read inside the run.
+            threading.Thread(
+                target=copy_context().run, args=(work,), name="dms-ml-studio", daemon=True
+            ).start()
         except BaseException:
             _SLOTS.release()
             raise
