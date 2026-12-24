@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from dms_core import draft_files
 from dms_core.create_style.render import render_document
 from dms_core.create_style.theme import load_theme
 
@@ -70,6 +71,7 @@ def start_board_deck(
     api_key: str = "",
     run_sql: Callable[..., dict[str, Any]] | None = None,
     space_id: str = "",
+    maker: str = "",
 ) -> dict[str, Any]:
     """Plan, verify executed rows, optionally generate, then store PPTX / PDF / Web."""
     from create_docs.harness import new_run, produce, public_view
@@ -126,6 +128,8 @@ def start_board_deck(
         "view": view,
         "stages": stages,
         "files": files,
+        "space_id": space_id,
+        "maker": maker,
     }
     _save(stored)
     return public_deck(stored)
@@ -156,9 +160,14 @@ def public_deck(stored: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def read_file(run_id: str, kind: str) -> tuple[bytes, str, str] | None:
+def load_deck(run_id: str) -> dict[str, Any] | None:
     with _LOCK:
         stored = _RUNS.get(run_id)
+    return stored if stored is not None else draft_files.load("decks", run_id)
+
+
+def read_file(run_id: str, kind: str) -> tuple[bytes, str, str] | None:
+    stored = load_deck(run_id)
     if stored is None:
         return None
     blob = (stored.get("files") or {}).get(kind)
@@ -367,3 +376,4 @@ def _save(stored: dict[str, Any]) -> None:
         _RUNS[run_id] = stored
         while len(_ORDER) > _CAP:
             _RUNS.pop(_ORDER.pop(0), None)
+    draft_files.save("decks", run_id, stored)

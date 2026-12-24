@@ -64,6 +64,7 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from dms_core.model_pin import says_fallback
+from dms_core.request_owner import sign_in_on
 
 from dms_executor import (
     answer_check,
@@ -80,6 +81,7 @@ from dms_executor.parse_coverage import Finding, lake_finding
 from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
 from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
 from dms_executor.plain_askback import join_help, suggest_question
+from dms_executor.row_notices import Behind, Notice, unstored_currency
 
 logger = logging.getLogger(__name__)
 
@@ -409,6 +411,7 @@ def run_plain(
             state.failed = ""
             state.sql_failures = 0
             state.lookalike_told = state.shared_told = state.repeat_ok = False
+            state.notice_told = False
             if not chosen:
                 # The model has not seen what the remembered statement was refused for.
                 state.unread = state.unread_told = None
@@ -477,6 +480,7 @@ def schema_map(
         _onto_key(ontology_items),
         _stored_links_key(space_id),
         _onto_struct_on(),
+        sign_in_on(),
     )
     with _LOCK:
         hit = _CACHE.get(key)
@@ -829,8 +833,12 @@ def _build_map(
             if not table.split(".")[-1].startswith("_")
         ]
         names = [table for table in all_tables if _is_granted(table, grantable, db.dialect)]
+        # SPACE-ACCESS-02 (dms#268): the lake holds every Space's tables. With sign-in on,
+        # the prompt, the refusal and the trace name none that this Space does not hold.
         ungranted = [
-            table for table in all_tables if not _is_granted(table, grantable, db.dialect)
+            table
+            for table in all_tables
+            if not sign_in_on() and not _is_granted(table, grantable, db.dialect)
         ]
         raw_members, group_files, member_to_group = _grouped_info_from_con(db, space_id)
         tables: dict[str, dict[str, Any]] = {}
@@ -1302,6 +1310,10 @@ class _Loop:
         self.lookalike_told = False
         self.shared_names: list[Any] = []
         self.shared_told = False
+        #: ROW-NOTICE-01: currencies added together, a last day cut at midnight
+        self.notices: list[Notice] = []
+        self.notice_told = False
+        self.stored_codes: frozenset[str] = frozenset()
         self.repeat_ok = False
         self.sql_failures = 0
         # DMS_JUDGE_GATES: the check over question, SQL and rows (answer_check).
@@ -1858,6 +1870,20 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             state.failed = "shared_name"
             hint = " ".join(item.hint() for item in state.shared_names)
             return json.dumps({"error": hint}), True, False
+        from dms_executor.row_notices import lake_notices
+
+        told = _tell_once(
+            state,
+            key,
+            lake_notices(
+                statement,
+                Path(state.mapped["path"]),
+                grantable=state.grants,
+                dialect=state.mapped["dialect"],
+            ),
+        )
+        if told:
+            return told, True, False
     try:
         # A peek's rows are never served, so nothing could ever fetch a stored copy.
         result, err = _execute(
@@ -1944,6 +1970,22 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         if refused:
             return refused
     return json.dumps(payload, default=str), False, True
+
+
+def _tell_once(state: _Loop, key: str, behind: Behind) -> str:
+    """ROW-NOTICE-01: tell the writer what the rows hold, once. Empty: go on.
+
+    The same SQL again is the writer's decision, and the notice goes beside the answer.
+    """
+    state.notices = list(behind.notices)
+    state.stored_codes = behind.codes
+    if not state.notices or state.notice_told:
+        return ""
+    state.notice_told = True
+    state.repeat_ok = True
+    state.seen_sql.discard(key)
+    state.failed = state.notices[0].name
+    return json.dumps({"error": " ".join(item.hint() for item in state.notices)})
 
 
 def _unread_cells(
@@ -4979,7 +5021,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
-    from dms_executor.envelope import build_answer_envelope
+    from dms_executor.envelope import build_answer_envelope, say_each_currency
 
     private = personal_output.refusal(state, session_id=session_id)
     if private is not None:
@@ -5091,9 +5133,14 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         if figure_fail and recover(state):
             checked = _joined_answer(state).strip()
-        if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
-            reason = state.failed or NOT_IN_ROWS
-            text = refusal_text(reason)
+        unstored = unstored_currency(checked, state.stored_codes)
+        if (
+            unstored
+            or not checked
+            or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}
+        ):
+            reason = "currency_mismatch" if unstored else state.failed or NOT_IN_ROWS
+            text = unstored or refusal_text(reason)
             # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
             # executed rows are unjudged figures, and E13 requires row_count 0.
             rows: list[dict[str, Any]] = []
@@ -5119,12 +5166,15 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             state.mapped.get("period_end"),
         )
         lead = f"{lead} {as_of}".strip()
-        beside = " ".join(item.line() for item in [*state.lookalikes, *state.shared_names])
+        beside = " ".join(
+            item.line() for item in [*state.lookalikes, *state.shared_names, *state.notices]
+        )
         if state.left_out is not None:
             beside = f"{beside} {state.left_out.left_out_line()}".strip()
-        text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
-        text = personal_output.say_withheld(state, text)
         rows = _served_rows(state)
+        said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
+        text = f"{lead}\n{said}\n{beside}".strip()
+        text = personal_output.say_withheld(state, text)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         from dms_executor.chart_spec import grouped_chart
 
@@ -5152,6 +5202,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         trace_assumptions = [r.assumption() for r in state.reads]
         trace_assumptions += [f"value_lookalike: {item.line()}" for item in state.lookalikes]
         trace_assumptions += [f"shared_name: {item.line()}" for item in state.shared_names]
+        trace_assumptions += [f"{item.name}: {item.line()}" for item in state.notices]
         if state.left_out is not None:
             trace_assumptions.append(f"left_out: {state.left_out.left_out_line()}")
         for basis in state.join_basis:

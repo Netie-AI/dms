@@ -44,6 +44,9 @@ ID_BUT_PUBLIC = {
     "skills.skills_install",
     "skills.skills_grant",
     "skills.skills_revoke",
+    # A PDF the caller already holds. The answer is about those bytes, and names a
+    # document only to a member of its Space (test_space_access_create_01.py).
+    "sign.verify_upload",
 }
 
 #: Every input an "open" route takes. A new name here needs the same question: does
@@ -53,6 +56,9 @@ OPEN_FIELDS = {
     *("message", "question", "clarify_reply", "preview", "text", "q", "name"),  # typed text
     *("outcome", "limit"),  # benchmark filter
     *("url", "ref", "fetch_id", "catalog", "version_id", "surfaces"),  # the skill shelf
+    "pdf_b64",  # bytes to verify
+    "file",
+    *("brand", "guides", "tools", "examples", "templates"),  # the company's brand guide
     # the budget console, manager role
     *("subject_id", "assignment", "ask", "create", "connectors", "upload", "redact_sensitive"),
     *("daily_usd", "monthly_usd", "daily_tokens", "monthly_tokens"),

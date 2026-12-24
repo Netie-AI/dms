@@ -9,32 +9,38 @@ back as one plausible number with nothing beside it.
 The check is data-driven (DR-0012: a check, it does not write the answer). It reads no
 question text and knows no column, table or data set:
 
-1. A target is an aggregate whose argument reads a cast of a text column, in any SELECT of
-   the statement. The cast may sit in a CTE or a derived table: its raw cell is carried
-   out through extra projections, so the outer joins and filters still decide the rows.
-2. The probe is that SELECT's own FROM, JOIN and WHERE, grouped by the raw cell. A plain
+1. A value is a cast of text that an aggregate, a LIMITed ORDER BY or a window's order reads.
+   Every filled cell counts. The cast may sit in a CTE or a derived table: its raw cell is
+   carried out through extra projections, so the outer joins and filters decide the rows.
+2. A test is a cast that a WHERE, a FILTER or a CASE condition compares, or that a list
+   shows. A cell that states a number or a date the SQL missed is unread whatever the branch
+   does. A cell that states none (``TBC``) is in no comparison and is fairly left out.
+3. The probe is that SELECT's own FROM, JOIN and WHERE, grouped by the raw cell. A plain
    number is only counted. Every other cell comes back with the value the statement gave
-   it. ``WHERE TRY_CAST(cost AS DOUBLE) IS NOT NULL`` cannot hide a cell: a condition on
-   the cast is loosened for cells that are not plain numbers.
-3. ``text_numbers.read_cell`` reads each of those cells a second way. A cell with no value
-   was dropped, a cell with another value was misread, and two currencies in one figure
-   cannot be added. A blank cell is not a dropped cell.
+   it. A condition on the cast is loosened for cells that are not plain numbers.
+4. ``text_numbers.read_cell`` reads each of those cells a second way. A cell with no value
+   was dropped, a cell with another value was misread (67.10 cast to 67 is one), and two
+   currencies, or debits and credits, cannot be added. A blank cell is not a dropped cell.
+5. ``cost > '1000'`` on a column of numbers compares text. It is refused when some cell falls
+   on the other side than its number does. ``=`` and ``<>`` are left alone.
 
-A column that is not text costs no query. Text where every cell is a plain number costs one.
-A probe that cannot run falls back to the whole column; when that cannot run either, or
-finds something, the figure is not served (fail closed).
+A column that is not text costs no query. Text where every cell is a plain number costs one
+for each distinct thing read. A probe that cannot run falls back to the whole column; when
+that cannot run either, or finds something, the figure is not served (fail closed).
 
 On by default. ``DMS_PARSE_COVERAGE=0`` turns it off: no probe runs and no text changes.
 
-Not covered: MAX or MIN over text with no cast (TEXT-FIGURE-01 class A), a cast in a JOIN
-condition or a PIVOT, ``ORDER BY <cast> LIMIT n`` with no aggregate, dates written two ways
-that both parse, and a column that writes ``1.200`` for 1200 with no other cell showing which
-it is.
+Not covered: MAX, MIN or ORDER BY over text with no cast (TEXT-FIGURE-01 class A), text
+compared with another column, ``LIKE '2024%'`` on dates written two ways, a cast in a JOIN
+condition or a PIVOT, dates that parse two ways (03/04/2024), a column of ``1.2M`` where no
+cell carries a currency, and a column that writes ``1.200`` for 1200 with no other cell
+showing which it is.
 """
 
 from __future__ import annotations
 
 import math
+import operator
 import os
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -104,8 +110,8 @@ class Finding:
     """Why a figure over cast text is not served."""
 
     #: "none": a group with no readable cell. "unread": some cells were not read.
-    #: "mixed": two currencies or units in one figure. "filter": only a condition on the
-    #: cast reads the column, and it could not compare some cells.
+    #: "mixed": two currencies or units in one figure. "filter": a condition on the cast (or
+    #: a list that shows it) met cells it could not read. "text": numbers compared as text.
     kind: str
     output: str
     #: ``relation.column``, or a phrase when it is not one column.
@@ -169,7 +175,10 @@ class Finding:
         shown = self.examples()
         such = f", for example {_quoted(shown)}" if shown else ""
         if self.kind == "filter":
-            return f"{self.unread} cells there could not be compared as a number{such}"
+            cells = "1 cell" if self.unread == 1 else f"{self.unread} cells"
+            return f"{cells} there could not be compared as {self._as()}{such}"
+        if self.kind == "text":
+            return f"{self.unread} of its cells compare as text, not as a number{such}"
         return (
             f"{self.unread} of the {self.filled} filled cells there could not be read "
             f"{self._how()}as {self._as()}{such}"
@@ -187,7 +196,11 @@ class Finding:
                 "return one row for each, or call ask_person to ask which one is meant."
             )
         if self.kind == "filter":
-            told = f"a condition on it could not compare {self.unread} cells as a number"
+            told = f"{self.unread} of the cells it reads there did not come out as {self._as()}"
+        elif self.kind == "text":
+            told = (
+                f"{self.unread} of its cells compare as text, where '900' is more than '1000'"
+            )
         elif self.unread == self.filled:
             told = f"none of its {self.filled} filled cells came out as {self._as()}"
         else:
@@ -215,11 +228,17 @@ class Finding:
             )
         shown = self.examples()
         such = f", for example {_quoted(shown)}" if shown else ""
-        if self.kind == "filter":
-            cells = "1 cell" if self.unread == 1 else f"{self.unread} cells"
+        cells = "1 cell" if self.unread == 1 else f"{self.unread} cells"
+        if self.kind == "text":
             return (
-                f"I did not give a figure, because the question compares {self.name}, and "
-                f"{cells} there could not be read as a number{such}. Correct them in the "
+                f"I did not give a figure, because {self.name} was compared as text, not as a "
+                f"number, which puts {cells} on the wrong side{such}. Ask again, and say that "
+                f"{self.name} holds numbers."
+            )
+        if self.kind == "filter":
+            return (
+                f"I did not give a figure, because the answer depends on {self.name}, and "
+                f"{cells} there could not be read as {self._as()}{such}. Correct them in the "
                 "source, then ask again."
             )
         if self.unread == self.filled:
@@ -309,6 +328,8 @@ class _Atom:
     to: exp.DataType
     relation: str | None
     column: str | None
+    #: The SQL takes a part of the cell on purpose (``SPLIT_PART(rating, '/', 1)``).
+    part: bool = False
 
     @property
     def temporal(self) -> bool:
@@ -320,12 +341,13 @@ class _Atom:
 
     @property
     def step(self) -> float:
+        """How far the cast may round. An integer may not drop a fraction (67.10 as 67)."""
         if self.to.is_type(*exp.DataType.INTEGER_TYPES):
-            return 1.0
+            return 0.1
         if self.to.is_type(exp.DataType.Type.DECIMAL):
             sizes = [p.name for p in self.to.find_all(exp.DataTypeParam)]
             scale = int(sizes[1]) if len(sizes) > 1 else 0 if sizes else 3
-            return float(10.0**-scale)
+            return min(0.1, float(10.0**-scale))
         return 0.0
 
 
@@ -339,6 +361,8 @@ class _Carried:
     to: exp.DataType
     relation: str | None
     column: str | None
+    #: The SQL takes a part of the cell on purpose (``SPLIT_PART(rating, '/', 1)``).
+    part: bool = False
 
 
 @dataclass(frozen=True)
@@ -357,7 +381,7 @@ class _Statement:
     def __init__(self, sql: str, source: Source) -> None:
         self.source = source
         roots = [r for r in sqlglot.parse(sql, read=source.dialect) if r is not None]
-        self.root = roots[0] if len(roots) == 1 else None
+        self.root = _spell_dates(roots[0]) if len(roots) == 1 else None
         self.scopes: list[Scope] = []
         self._carried: dict[int, dict[str, list[_Carried]]] = {}
         self._raw: dict[int, dict[str, _Raw]] = {}
@@ -418,8 +442,9 @@ class _Statement:
         inner = self._projection(src, col.name)
         if inner is None or depth >= 8:
             return None
-        named = {c.name.lower(): c for c in _columns(inner[0])}
-        if len(named) != 1 or _reads_number(inner[0]):
+        body = _picked(inner[0])
+        named = {c.name.lower(): c for c in _columns(body)}
+        if len(named) != 1 or _reads_number(body):
             return None
         return self.base(next(iter(named.values())), inner[1], depth + 1)
 
@@ -433,13 +458,19 @@ class _Statement:
             kind = known[1].get(col.name.lower())
             return kind is not None and _text_type(kind, silent=self.source.silent)
         inner = self._projection(src, col.name)
-        if inner is None or depth >= 8 or _reads_number(inner[0]):
+        if inner is None or depth >= 8:
             return False
-        return any(self._text(c, inner[1], depth + 1) for c in _columns(inner[0]))
+        body = _picked(inner[0])
+        if _reads_number(body):
+            return False
+        return any(self._text(c, inner[1], depth + 1) for c in _columns(body))
 
     def _cast_atom(self, cast: exp.Expression, scope: Scope) -> _Atom | None:
         columns = _columns(cast.this)
-        if not columns or cast.this.find(exp.AggFunc, exp.Window, exp.Query):
+        if not columns or cast.this.find(exp.Window, exp.Query):
+            return None
+        picks = list(cast.this.find_all(exp.AggFunc))
+        if any(not isinstance(a, _PICKS) for a in picks):
             return None
         if not _hands_text(cast.this):
             return None
@@ -456,17 +487,31 @@ class _Statement:
             src = self._from(columns[0], scope)
             raw = self._raw.get(id(src.expression), {}) if isinstance(src, Scope) else {}
             kept = raw.get(columns[0].name.lower())
-            if kept is not None:
+            if picks:
+                cell = picks[0].copy()  # ``TRY_CAST(MAX(cost) AS DOUBLE)``: one cell a group
+            elif kept is not None:
                 cell = exp.column(kept.cell, table=columns[0].table or None, quoted=True)
         value = exp.TryCast(this=cast.this.copy(), to=cast.args["to"].copy())
-        return _Atom(cell, value, value, cast.args["to"].copy(), relation, column)
+        part = cast.this.find(*_PARTS) is not None
+        return _Atom(cell, value, value, cast.args["to"].copy(), relation, column, part)
 
-    def atoms(self, expr: exp.Expression, scope: Scope) -> list[tuple[exp.Expression, _Atom]]:
-        """Each node of ``expr`` that reads a cast of text, with what it reads."""
+    def atoms(
+        self, expr: exp.Expression, scope: Scope, *, values: bool = False
+    ) -> list[tuple[exp.Expression, _Atom]]:
+        """Each node of ``expr`` that reads a cast of text, with what it reads.
+
+        ``values``: only where the cast's own value goes into the result, not where a
+        condition compares it (``_tests``)."""
         out: list[tuple[exp.Expression, _Atom]] = []
 
         def walk(node: Any) -> None:
             if not isinstance(node, exp.Expression) or isinstance(node, exp.Query):
+                return
+            if values and isinstance(node, _TESTS):
+                return
+            if values and isinstance(node, exp.Case | exp.If):
+                for arm in _arms(node):
+                    walk(arm)
                 return
             if _is_cast(node):
                 atom = None
@@ -492,6 +537,7 @@ class _Statement:
                                 c.to,
                                 c.relation,
                                 c.column,
+                                c.part,
                             ),
                         )
                     )
@@ -532,9 +578,9 @@ class _Statement:
         for agg in list(scope.expression.find_all(exp.Sum, exp.Avg)):
             if agg.find_ancestor(exp.Select) is not scope.expression:
                 continue
-            for col in list(agg.find_all(exp.Column)):
-                if not col.find_ancestor(exp.Cast) and self._text(col, scope):
-                    col.replace(exp.cast(col.copy(), "DOUBLE"))
+            for node in _summed(agg.this):
+                if any(self._text(c, scope) for c in _columns(node)):
+                    node.replace(exp.cast(node.copy(), "DOUBLE"))
 
     def _name(self, what: str) -> str:
         self._n += 1
@@ -550,24 +596,34 @@ class _Statement:
             if isinstance(src, Scope) and any(p.is_star for p in select.expressions):
                 carried.update(self._carried.get(id(src.expression), {}))
                 raws.update(self._raw.get(id(src.expression), {}))
-        plain = not select.args.get("group") and not select.find(exp.AggFunc)
+        group = select.args.get("group")
+        plain = group is not None or not any(
+            f.find_ancestor(exp.Window) is None and f.find_ancestor(exp.Select) is select
+            for f in select.find_all(exp.AggFunc)
+        )
+        #: A cell read by a grouped SELECT is grouped on too, or it could not be carried.
+        cells: list[exp.Expression] = []
         extra: list[exp.Expression] = []
         for proj in list(select.expressions):
             name = proj.alias_or_name.lower()
-            if proj.is_star or not name or proj.find(exp.AggFunc) or not plain:
+            if proj.is_star or not name or not plain:
                 continue
             body = proj.this if isinstance(proj, exp.Alias) else proj
-            for atom in self._by_cell(body, scope):
+            for atom in self._by_cell(body, scope, values=True):
                 names = [self._name(k) for k in ("cell", "value", "whole")]
+                if not atom.cell.find(exp.AggFunc):
+                    cells.append(atom.cell)
                 extra += [
                     exp.alias_(atom.cell.copy(), names[0], quoted=True),
                     exp.alias_(atom.value.copy(), names[1], quoted=True),
                     exp.alias_(atom.whole.copy(), names[2], quoted=True),
                 ]
                 carried.setdefault(name, []).append(
-                    _Carried(names[0], names[1], names[2], atom.to, atom.relation, atom.column)
+                    _Carried(
+                        names[0], names[1], names[2], atom.to, atom.relation, atom.column, atom.part
+                    )
                 )
-            if name in carried or isinstance(body, exp.Literal):
+            if name in carried or isinstance(body, exp.Literal) or _aggregated(body):
                 continue
             cols = {c.sql().lower(): c for c in _columns(body)}
             if len(cols) == 1 and self._text(next(iter(cols.values())), scope):
@@ -580,13 +636,20 @@ class _Statement:
                 )
                 if kept is None and isinstance(body, exp.Column):
                     continue
-                cell = (
+                cell: exp.Expression = (
                     col.copy()
                     if kept is None
                     else exp.column(kept.cell, table=col.table or None, quoted=True)
                 )
                 raws[name] = _Raw(self._name("raw"))
+                cells.append(cell)
                 extra.append(exp.alias_(cell, raws[name].cell, quoted=True))
+        if group is not None and not group.args.get("all"):
+            by = {g.sql().lower() for g in group.expressions}
+            for cell in cells:
+                if cell.sql().lower() not in by:
+                    by.add(cell.sql().lower())
+                    group.append("expressions", cell.copy())
         for item in extra:
             select.append("expressions", item)
         self._carried[id(select)] = carried
@@ -605,7 +668,7 @@ class _Statement:
             for leaf in leaves:
                 proj = leaf.expression.expressions[i]
                 body = proj.this if isinstance(proj, exp.Alias) else proj
-                atoms = [] if body.find(exp.AggFunc) else self._by_cell(body, leaf)
+                atoms = [] if body.find(exp.AggFunc) else self._by_cell(body, leaf, values=True)
                 found.append(atoms[0] if atoms else None)
             first = next((a for a in found if a is not None), None)
             if first is None:
@@ -623,14 +686,18 @@ class _Statement:
                     leaf.expression.append("expressions", exp.alias_(part, name, quoted=True))
             label = leaves[0].expression.expressions[i].alias_or_name.lower()
             carried[label] = [
-                _Carried(names[0], names[1], names[2], first.to, first.relation, first.column)
+                _Carried(
+                    names[0], names[1], names[2], first.to, first.relation, first.column, first.part
+                )
             ]
         self._carried[id(scope.expression)] = carried
 
-    def _by_cell(self, expr: exp.Expression, scope: Scope) -> list[_Atom]:
+    def _by_cell(
+        self, expr: exp.Expression, scope: Scope, *, values: bool = False
+    ) -> list[_Atom]:
         """One atom per raw cell ``expr`` reads. Two casts of one cell are one reading
         (``COALESCE(TRY_CAST(c ..), TRY_CAST(REPLACE(c ..) ..))``)."""
-        found = self.atoms(expr, scope)
+        found = self.atoms(expr, scope, values=values)
         groups: dict[str, list[tuple[exp.Expression, _Atom]]] = {}
         for node, atom in found:
             groups.setdefault(atom.key, []).append((node, atom))
@@ -642,7 +709,8 @@ class _Statement:
             while (
                 top is not expr
                 and isinstance(top.parent, exp.Expression)
-                and not isinstance(top.parent, exp.AggFunc | exp.Alias | exp.Select)
+                and not isinstance(top.parent, _TOPS)
+                and not (isinstance(top.parent, exp.If) and top.parent.this is top)
                 and {c.sql().lower() for c in _columns(top.parent)} <= names
             ):
                 top = top.parent
@@ -651,7 +719,8 @@ class _Statement:
             inside = all(any(n is m for m in top.walk()) for n, _ in members)
             whole = self.render(top, members, used=False) if inside else atom.value
             value = atom.value if len(members) == 1 else whole
-            out.append(_Atom(atom.cell, value, whole, atom.to, atom.relation, atom.column))
+            part = any(a.part for _n, a in members)
+            out.append(_Atom(atom.cell, value, whole, atom.to, atom.relation, atom.column, part))
         return out
 
     def render(
@@ -661,6 +730,7 @@ class _Statement:
         *,
         used: bool,
         strict: bool = False,
+        scope: Scope | None = None,
     ) -> exp.Expression:
         """``expr`` with each atom as its value, and a constant that stands in for a missing
         value taken out. ``used``: each atom as 1 when its cell is filled, so the result is
@@ -694,6 +764,29 @@ class _Statement:
             return cond is not None and any(c.sql().lower() in cells for c in _columns(cond))
 
         holder = exp.Paren(this=tree)
+        keys = {a.key for _n, a in found}
+        tested = list(holder.find_all(exp.Case, exp.If)) if used else []
+        for case in tested:
+            # ``CASE WHEN <cast> > 250 THEN <cast> END``: a cell the condition cannot read
+            # could belong to the figure, so that condition does not take its row away.
+            branches = _tested_arms(case)
+            if scope is None or not branches or not reads(case):
+                continue
+            free: list[exp.Expression] = []
+            loosened = False
+            for test, arm in branches:
+                rest = [
+                    c
+                    for c in _conjuncts(test)
+                    if not any(a.key in keys for _n, a in self.atoms(c, scope))
+                ]
+                loosened = loosened or len(rest) < len(_conjuncts(test))
+                if arm is not None and reads(arm):
+                    free.append(_all(rest))
+            if loosened and free:
+                case.replace(
+                    exp.Case().when(exp.or_(*[exp.paren(f) for f in free]), exp.Literal.number(1))
+                )
         for node in list(holder.find_all(exp.Coalesce, exp.Greatest, exp.Least)):
             if not reads(node):
                 continue
@@ -768,6 +861,125 @@ def _columns(node: Any) -> list[exp.Column]:
     return [node] if isinstance(node, exp.Column) else list(node.find_all(exp.Column))
 
 
+#: Where a value is compared, not used: the result is a yes or no.
+_TESTS = (exp.Predicate, exp.Connector, exp.Not)
+#: Where the expression around a cast ends. A function sqlglot does not know may aggregate.
+_TOPS = (exp.AggFunc, exp.Anonymous, exp.Alias, exp.Select, *_TESTS)
+#: Text functions that take a part of a cell. The part is not the number the cell states.
+_PARTS = (
+    exp.Substring, exp.Left, exp.Right, exp.SplitPart, exp.RegexpExtract, exp.Bracket,
+    exp.TimeToStr, exp.Extract,
+)  # fmt: skip
+#: Aggregates that hand on one of the values they read.
+_PICKS = (exp.Max, exp.Min, exp.AnyValue, exp.First, exp.Last, exp.ArgMax, exp.ArgMin)
+#: Numeric functions of one value: over raw text they still read the text.
+_WRAPS = (exp.Paren, exp.Neg, exp.Round, exp.Abs, exp.Ceil, exp.Floor, exp.Sign)
+_ORDERED = (exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between)
+
+
+def _all(conds: Sequence[exp.Expression]) -> exp.Expression:
+    return exp.and_(*[exp.paren(c.copy()) for c in conds]) if conds else exp.true()
+
+
+def _arms(node: exp.Expression) -> list[exp.Expression]:
+    """The values a CASE or IF can give."""
+    parts = [node] if isinstance(node, exp.If) else node.args.get("ifs") or []
+    arms = [i.args.get(side) for i in parts for side in ("true", "false")]
+    return [a for a in (*arms, node.args.get("default")) if a is not None]
+
+
+def _tested_arms(node: exp.Expression) -> list[tuple[exp.Expression | None, Any]]:
+    """(condition, value) of each branch of a CASE or IF. The ELSE has no condition."""
+    if isinstance(node, exp.If):
+        if isinstance(node.parent, exp.Case):
+            return []
+        return [(node.this, node.args.get("true")), (None, node.args.get("false"))]
+    out: list[tuple[exp.Expression | None, Any]] = []
+    for i in node.args.get("ifs") or []:
+        test = i.this
+        if node.this is not None:
+            test = exp.EQ(this=node.this.copy(), expression=test.copy())
+        out.append((test, i.args.get("true")))
+    return [*out, (None, node.args.get("default"))]
+
+
+def _aggregated(node: Any) -> bool:
+    """``node`` holds an aggregate or a window of its own SELECT."""
+    if not isinstance(node, exp.Expression) or isinstance(node, exp.Query):
+        return False
+    if isinstance(node, exp.AggFunc | exp.Window):
+        return True
+    return any(_aggregated(c) for c in node.iter_expressions())
+
+
+def _picked(node: exp.Expression) -> exp.Expression:
+    """``MAX(cost)`` over text is still a cell: the expression it picks from."""
+    while isinstance(node, (exp.Paren, exp.IgnoreNulls, exp.Order, *_PICKS)):
+        node = node.this
+    return node
+
+
+def _spell_dates(root: exp.Expression) -> exp.Expression:
+    """``TRY_STRPTIME(x, f)`` is a cast to a date that gives NULL, as ``TRY_CAST`` is."""
+
+    def spell(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Anonymous) and node.name.upper() == "TRY_STRPTIME":
+            this = exp.Anonymous(
+                this=node.this, expressions=[e.copy() for e in node.expressions]
+            )
+            return exp.TryCast(this=this, to=exp.DataType.build("TIMESTAMP"))
+        return node
+
+    return root.transform(spell)
+
+
+def _summed(node: Any) -> list[exp.Expression]:
+    """The text an engine has to turn into a number to add ``node`` up."""
+    if isinstance(node, exp.Column):
+        return [node]
+    if isinstance(node, _WRAPS):
+        return _summed(node.this)
+    if isinstance(node, exp.Case | exp.If):
+        return [n for arm in _arms(node) for n in _summed(arm)]
+    if isinstance(node, exp.Add | exp.Sub | exp.Mul | exp.Div | exp.Mod):
+        return [*_summed(node.left), *_summed(node.right)]
+    if isinstance(node, exp.Coalesce | exp.Greatest | exp.Least):
+        return [n for a in (node.this, *node.expressions) for n in _summed(a)]
+    if isinstance(node, exp.Distinct):
+        return [n for a in node.expressions for n in _summed(a)]
+    if isinstance(node, exp.Nullif | exp.Trim | exp.Substring | exp.Replace | exp.DPipe):
+        return [node]
+    return []
+
+
+def _numeric_literal(node: Any, *, silent: bool) -> float | None:
+    """The number a quoted literal writes. Unquoted too where the engine compares as text."""
+    if isinstance(node, exp.Neg):
+        inner = _numeric_literal(node.this, silent=silent)
+        return None if inner is None else -inner
+    if not isinstance(node, exp.Literal) or not (node.is_string or silent):
+        return None
+    try:
+        return float(str(node.this).strip())
+    except ValueError:
+        return None
+
+
+def _may_read(root: Any, *, silent: bool) -> bool:
+    """The statement has something to check. Costs no query and opens no file."""
+    for node in root.walk():
+        if _is_cast(node):
+            return True
+        if isinstance(node, exp.Anonymous) and node.name.upper() == "TRY_STRPTIME":
+            return True
+        if isinstance(node, _ORDERED) and any(
+            _numeric_literal(side, silent=silent) is not None
+            for side in (node.this, *(node.args.get(k) for k in ("expression", "low", "high")))
+        ):
+            return True
+    return silent
+
+
 def _is_cast(node: Any) -> bool:
     if not isinstance(node, exp.Cast):
         return False
@@ -783,7 +995,7 @@ def _hands_text(node: Any) -> bool:
     A comparison, a length or a number of days made from a text column is not its text:
     ``SUM((status = 'paid')::INT)`` counts rows and reads no number out of ``status``.
     """
-    if isinstance(node, exp.Paren):
+    if isinstance(node, _WRAPS):
         return _hands_text(node.this)
     if isinstance(node, exp.Predicate | exp.Connector | exp.Not | exp.Literal | exp.Boolean):
         return False
@@ -792,7 +1004,7 @@ def _hands_text(node: Any) -> bool:
         return any(_hands_text(b) for b in (*branches, node.args.get("default")) if b)
     if isinstance(node, exp.If):
         return any(_hands_text(b) for b in (node.args.get("true"), node.args.get("false")) if b)
-    if isinstance(node, exp.Coalesce):
+    if isinstance(node, exp.Coalesce | exp.Greatest | exp.Least):
         return any(_hands_text(a) for a in (node.this, *node.expressions))
     if isinstance(node, exp.Func) and not isinstance(node, exp.Cast | exp.Nullif):
         kind = annotate_types(node.copy(), dialect=SERVING_DIALECT).type
@@ -845,6 +1057,10 @@ def _odd(atom: _Atom, *, regex: bool) -> exp.Expression:
         exp.Like(this=trimmed.copy(), expression=exp.Literal.string("%-")),
         _null(atom.value),
     )
+    if atom.step >= 0.1 and not atom.part:
+        # ``TRY_CAST('67.10' AS INTEGER)`` is 67: read, and not the number in the cell.
+        exact = exp.TryCast(this=trimmed.copy(), to=exp.DataType.build("DOUBLE"))
+        odd = exp.or_(odd, exp.NEQ(this=exact, expression=exp.paren(atom.value.copy())))
     if regex and not atom.step:
         grouped = sqlglot.parse_one(
             f"regexp_full_match({trimmed.sql(dialect=SERVING_DIALECT)}, "
@@ -881,65 +1097,304 @@ class _Target:
     keys: list[exp.Expression]
 
 
+def _arguments(agg: exp.AggFunc) -> list[exp.Expression]:
+    """Every expression an aggregate reads: ``ARG_MAX(item, cost)`` and
+    ``FIRST(item ORDER BY cost)`` read ``cost`` too."""
+    out: list[exp.Expression] = []
+    todo = [agg.this, agg.args.get("expression"), *agg.expressions]
+    while todo:
+        node = todo.pop(0)
+        if isinstance(node, exp.Distinct):
+            todo += node.expressions
+        elif isinstance(node, exp.Order):
+            todo += [node.this, *(o.this for o in node.expressions)]
+        elif isinstance(node, exp.Expression):
+            out.append(node)
+    return out
+
+
+def _conditions(
+    stmt: _Statement, expr: Any, scope: Scope, inside: list[exp.Expression]
+) -> list[tuple[exp.Expression, list[exp.Expression]]]:
+    """Each condition ``expr`` tests, with the other conditions a row has met to reach it."""
+    out: list[tuple[exp.Expression, list[exp.Expression]]] = []
+
+    def walk(node: Any, inside: list[exp.Expression]) -> None:
+        if not isinstance(node, exp.Expression):
+            return
+        if isinstance(node, exp.Query | exp.AggFunc | exp.Window):
+            return
+        if isinstance(node, _TESTS):
+            out.append((node, inside))
+            return
+        if isinstance(node, exp.Case | exp.If):
+            for test, arm in _tested_arms(node):
+                met = inside
+                if test is not None:
+                    out.append((test, inside))
+                    met = inside + [c for c in _conjuncts(test) if not stmt.atoms(c, scope)]
+                walk(arm, met)
+            return
+        for child in node.iter_expressions():
+            walk(child, inside)
+
+    walk(expr, inside)
+    return [(c, met) for c, met in out if not _aggregated(c)]
+
+
+def _order_keys(select: exp.Select) -> list[exp.Expression]:
+    """The ORDER BY expressions, a position or an output name read as what it names."""
+    order = select.args.get("order")
+    named = {p.alias.lower(): p.this for p in select.expressions if isinstance(p, exp.Alias)}
+    out: list[exp.Expression] = []
+    for item in order.expressions if order is not None else []:
+        key = item.this
+        if isinstance(key, exp.Literal) and not key.is_string:
+            at = int(key.this) - 1 if str(key.this).isdigit() else -1
+            if 0 <= at < len(select.expressions):
+                key = select.expressions[at].unalias()
+        elif isinstance(key, exp.Column) and not key.table:
+            key = named.get(key.name.lower(), key)
+        out.append(key)
+    return out
+
+
 def _targets(stmt: _Statement) -> list[_Target]:
+    """What the probe has to look at, in every SELECT of the statement.
+
+    A value: a cast an aggregate, a LIMITed ORDER BY or a window's order reads. Every filled
+    cell counts. A test: a cast some condition compares, or a list shows. There a cell that
+    states no number is fairly left out, and one that states a number the SQL missed is not.
+    """
     out: list[_Target] = []
-    seen: set[tuple[int, str, str, str]] = set()
+    seen: set[tuple[Any, ...]] = set()
+
+    def add(
+        scope: Scope,
+        output: str,
+        arg: exp.Expression | None,
+        atom: _Atom,
+        conds: list[exp.Expression],
+        keys: list[exp.Expression],
+    ) -> None:
+        mark = (
+            id(scope.expression),
+            atom.key,
+            arg.sql() if arg is not None else atom.value.sql(),
+            arg is None,
+            tuple(sorted({c.sql() for c in conds})),
+            tuple(k.sql() for k in keys) if arg is not None else (),
+        )
+        if mark not in seen:
+            seen.add(mark)
+            found = stmt.atoms(arg, scope, values=True) if arg is not None else []
+            out.append(_Target(scope, output, arg, found, atom, conds, keys))
+
     for scope in stmt.scopes:
         select = scope.expression
         if not isinstance(select, exp.Select):
             continue
         where = select.args.get("where")
         base = _conjuncts(where.this if where else None)
-        aggs: list[tuple[str, exp.AggFunc]] = []
         places = [
             (proj.alias_or_name or f"column {i + 1}", proj)
             for i, proj in enumerate(select.expressions)
+            if not proj.alias_or_name.startswith("__pc_")
         ]
-        for clause in ("having", "order", "qualify"):
+        first = places[0][0] if places else "this figure"
+        for clause in ("having", "qualify"):
             if select.args.get(clause) is not None:
-                places.append(("this figure", select.args[clause]))
-        for output, place in places:
-            if output.startswith("__pc_"):
-                continue
-            for agg in place.find_all(exp.AggFunc):
-                if agg.find_ancestor(exp.Select) is select:
-                    aggs.append((output, agg))
-        keys = [k for k in _group_keys(select) if not k.find(exp.AggFunc)]
+                places.append(("this figure", select.args[clause].this))
+        ordered = _order_keys(select)
+        places += [("this figure", key) for key in ordered]
+        keys = [k for k in _group_keys(select) if not _aggregated(k)]
         read: set[str] = set()
-        for output, agg in aggs:
-            if isinstance(agg, exp.Count) or agg.this is None:
-                continue
-            conds, at = list(base), agg.parent
-            if isinstance(at, exp.Filter):
-                conds += _conjuncts(at.expression.this)
-                at = at.parent
-            split = list(keys)
-            if isinstance(at, exp.Window):
-                split += list(at.args.get("partition_by") or [])
-            arg = agg.this
-            while isinstance(arg, exp.Distinct | exp.Order) and (arg.this or arg.expressions):
-                arg = arg.this or arg.expressions[0]  # SUM(DISTINCT x), FIRST(x ORDER BY y)
-            found = stmt.atoms(arg, scope)
-            for atom in stmt._by_cell(arg, scope):
-                read.add(atom.key)
-                mark = (
-                    id(select),
-                    atom.key,
-                    arg.sql(),
-                    " AND ".join(c.sql() for c in conds) + "|" + str([k.sql() for k in split]),
-                )
-                if mark not in seen:
-                    seen.add(mark)
-                    out.append(_Target(scope, output, arg, found, atom, conds, split))
-        if not aggs:
-            continue
+        tests: list[tuple[str, exp.Expression, list[exp.Expression]]] = []
+        for output, place in places:
+            tests += [(output, c, met) for c, met in _conditions(stmt, place, scope, base)]
+            for agg in place.find_all(exp.AggFunc):
+                if agg.find_ancestor(exp.Select) is not select:
+                    continue
+                conds, at = list(base), agg.parent
+                while isinstance(at, exp.IgnoreNulls | exp.RespectNulls):
+                    at = at.parent
+                if isinstance(at, exp.Filter):
+                    test = at.expression.this
+                    tests.append((output, test, base))
+                    conds += _conjuncts(test)
+                    at = at.parent
+                split = list(keys)
+                if isinstance(at, exp.Window):
+                    split += list(at.args.get("partition_by") or [])
+                for arg in _arguments(agg):
+                    tests += [(output, c, met) for c, met in _conditions(stmt, arg, scope, conds)]
+                    for atom in stmt._by_cell(arg, scope, values=True):
+                        if isinstance(agg, exp.Count | exp.CountIf):
+                            add(scope, output, None, atom, conds, [])
+                            continue
+                        read.add(atom.key)
+                        add(scope, output, arg, atom, conds, split)
+            for window in place.find_all(exp.Window):
+                order = window.args.get("order")
+                if order is None or window.find_ancestor(exp.Select) is not select:
+                    continue
+                for item in order.expressions:
+                    for atom in stmt._by_cell(item.this, scope, values=True):
+                        add(scope, output, item.this, atom, base,
+                            list(window.args.get("partition_by") or []))
+        cut = select.args.get("limit") is not None
+        for key in ordered:
+            if not _aggregated(key):
+                for atom in stmt._by_cell(key, scope, values=True):
+                    add(scope, first, key if cut else None, atom, base, [])
+        if not _is_relation(select):
+            for output, place in places[: len(select.expressions)]:
+                if not _aggregated(place) and place in select.expressions:
+                    for atom in stmt._by_cell(place, scope, values=True):
+                        add(scope, output, None, atom, base, [])
+        for output, test, met in tests:
+            if not _aggregated(test):
+                for atom in stmt._by_cell(test, scope):
+                    add(scope, output, None, atom, [*met, *_conjuncts(test)], [])
         for cond in base:
             for atom in stmt._by_cell(cond, scope):
-                if atom.key in read or atom.temporal:
-                    continue
-                read.add(atom.key)
-                out.append(_Target(scope, aggs[0][0], None, [], atom, base, []))
+                if atom.key not in read:
+                    add(scope, first, None, atom, base, [])
     return out
+
+
+@dataclass(frozen=True)
+class _Compared:
+    """Text compared with a quoted number: ``cost > '1000'``."""
+
+    scope: Scope
+    output: str
+    test: exp.Expression
+    side: exp.Expression
+    #: What the numbers would answer.
+    truth: Callable[[float], bool]
+    conds: list[exp.Expression]
+    relation: str | None
+    column: str | None
+
+
+def _compared(stmt: _Statement) -> list[_Compared]:
+    out: list[_Compared] = []
+    silent = stmt.source.silent
+    for scope in stmt.scopes:
+        select = scope.expression
+        if not isinstance(select, exp.Select):
+            continue
+        where = select.args.get("where")
+        base = _conjuncts(where.this if where else None)
+        for test in select.find_all(*_ORDERED):
+            if test.find_ancestor(exp.Select) is not select or _aggregated(test):
+                continue
+            side, truth = _truth(test, silent=silent)
+            if side is None or truth is None or not _hands_text(side):
+                continue
+            cols = {c.sql().lower(): c for c in _columns(side)}
+            if len(cols) != 1 or any(_is_cast(n) for n in side.walk()):
+                continue
+            col = next(iter(cols.values()))
+            if not stmt._text(col, scope):
+                continue
+            based = stmt.base(col, scope)
+            kept = [c for c in base if not any(n is test for n in c.walk())]
+            name = select.expressions[0].alias_or_name if select.expressions else ""
+            out.append(
+                _Compared(
+                    scope, name or "this figure", test, side, truth, kept,
+                    based[0] if based else None, based[1] if based else None,
+                )
+            )
+    return out
+
+
+def _truth(
+    test: exp.Expression, *, silent: bool
+) -> tuple[exp.Expression | None, Callable[[float], bool] | None]:
+    """(the text side, the comparison read as numbers)."""
+    if isinstance(test, exp.Between):
+        low = _numeric_literal(test.args.get("low"), silent=silent)
+        high = _numeric_literal(test.args.get("high"), silent=silent)
+        if low is None or high is None:
+            return None, None
+        return test.this, lambda v: low <= v <= high
+    ops: dict[type, Callable[[float, float], bool]] = {
+        exp.GT: operator.gt, exp.GTE: operator.ge, exp.LT: operator.lt, exp.LTE: operator.le,
+    }
+    op = ops[type(test)]
+    right = _numeric_literal(test.expression, silent=silent)
+    if right is not None:
+        return test.this, lambda v: op(v, right)
+    left = _numeric_literal(test.this, silent=silent)
+    if left is not None:
+        return test.expression, lambda v: op(left, v)
+    return None, None
+
+
+def _judge_text(stmt: _Statement, c: _Compared) -> Finding | None:
+    """Cells the text comparison puts on the other side than their numbers.
+
+    ``'300' > '1000'`` is true and ``'1,200' > '1000'`` is false. A column that mostly holds
+    something else (codes, names) is compared as text on purpose.
+    """
+    inner = exp.Select().select(
+        exp.alias_(_varchar(c.side), "__pc_c", quoted=True),
+        exp.alias_(
+            exp.Case()
+            .when(exp.paren(c.test.copy()), exp.Literal.number(1))
+            .else_(exp.Literal.number(0)),
+            "__pc_t",
+            quoted=True,
+        ),
+    )
+    rows = stmt.source.run(
+        _grouped_sql(stmt, c.scope.expression, inner, [*c.conds, _filled(c.side)],
+                     ["__pc_c", "__pc_t"])
+    )
+    if len(rows) > _CELLS_READ:
+        raise Unchecked(c.output)
+    filled = numbers = stated = 0
+    bad: dict[str, int] = {}
+    money = _money(str(r[0]) for r in rows)
+    for cell, said, n in rows:
+        text = str(cell).strip()
+        reading = read_cell(text, money=money)
+        if reading is not None and not reading.known_mark:
+            reading = None
+        filled += n
+        numbers += n if reading is not None else 0
+        wrong = (
+            bool(said)
+            if reading is None
+            else not any(c.truth(v) == bool(said) for v in reading.values)
+        )
+        if wrong:
+            bad[text] = bad.get(text, 0) + n
+            stated += n if reading is not None else 0
+    if not bad or 2 * numbers < filled:
+        return None
+    return Finding(
+        kind="text",
+        output=c.output,
+        source=f"{c.relation}.{c.column}" if c.column else "the column it reads",
+        relation=c.relation,
+        column=c.column,
+        temporal=False,
+        filled=filled,
+        dropped=0,
+        misread=sum(bad.values()),
+        stated=stated,
+        cells=tuple(sorted(bad, key=lambda k: (-bad[k], k))),
+        conditions=frozenset(k.sql() for k in c.conds),
+    )
+
+
+def _money(cells: Iterable[str]) -> bool:
+    """Some cell carries a currency mark, so the column is money."""
+    return any((r := read_cell(c)) is not None and r.money for c in cells)
 
 
 def _probe_sql(
@@ -993,7 +1448,9 @@ def _probe_sql(
     if t.arg is not None and not column_only:
         strict = told is not None and told.column == t.atom.column
         rows.append(
-            exp.not_(_null(stmt.render(t.arg, t.found, used=True, strict=strict)))
+            exp.not_(
+                _null(stmt.render(t.arg, t.found, used=True, strict=strict, scope=t.scope))
+            )
         )
     zero, one, two = (exp.Literal.number(n) for n in (0, 1, 2))
     state: exp.Expression = zero
@@ -1023,21 +1480,34 @@ def _probe_sql(
     inner.append("expressions", when_odd(value, "__pc_v"))
     inner.append("expressions", when_odd(t.atom.whole, "__pc_w"))
     names += ["__pc_state", "__pc_c", "__pc_v", "__pc_w"]
+    if not column_only:
+        return _grouped_sql(stmt, select, inner, rows, names)
+    src = stmt._from(t.atom.cell, t.scope) if isinstance(t.atom.cell, exp.Column) else None
+    if not isinstance(src, exp.Table):
+        raise Unchecked(t.output)
+    return _counted_sql(stmt, inner.from_(src.copy()).where(exp.and_(*rows)), names, [])
+
+
+def _grouped_sql(
+    stmt: _Statement,
+    select: exp.Select,
+    inner: exp.Select,
+    rows: Sequence[exp.Expression],
+    names: list[str],
+) -> str:
+    """``inner``'s columns over the rows ``select`` reads, each distinct row with its count."""
     from_ = select.args.get("from_") or select.args.get("from")
     if from_ is None:
-        raise Unchecked(t.output)
-    if column_only:
-        src = (
-            stmt._from(t.atom.cell, t.scope) if isinstance(t.atom.cell, exp.Column) else None
-        )
-        if not isinstance(src, exp.Table):
-            raise Unchecked(t.output)
-        inner = inner.from_(src.copy())
-    else:
-        inner = inner.from_(from_.this.copy())
-        inner.set("joins", [j.copy() for j in select.args.get("joins") or []])
-        inner.set("laterals", [j.copy() for j in select.args.get("laterals") or []])
-    inner = inner.where(exp.and_(*rows))
+        raise Unchecked
+    inner = inner.from_(from_.this.copy())
+    inner.set("joins", [j.copy() for j in select.args.get("joins") or []])
+    inner.set("laterals", [j.copy() for j in select.args.get("laterals") or []])
+    return _counted_sql(stmt, inner.where(_all(rows)), names, stmt.withs(select))
+
+
+def _counted_sql(
+    stmt: _Statement, inner: exp.Select, names: list[str], ctes: list[exp.CTE]
+) -> str:
     outer = exp.Select()
     for name in names:
         outer.append("expressions", exp.column(name, table="__pc", quoted=True))
@@ -1045,7 +1515,6 @@ def _probe_sql(
     outer = outer.from_(inner.subquery("__pc"))
     outer = outer.group_by(*[exp.column(name, table="__pc", quoted=True) for name in names])
     outer = outer.limit(_CELLS_READ + 1)
-    ctes = [] if column_only else stmt.withs(select)
     if ctes:
         key_name = "with_" if "with_" in outer.arg_types else "with"
         recursive = any(w.args.get("recursive") for w in stmt.root.find_all(exp.With))  # type: ignore[union-attr]
@@ -1072,6 +1541,9 @@ def _judge(
     marks: dict[tuple[Any, ...], dict[str, int]] = {}
     group_seen: dict[tuple[Any, ...], list[int]] = {}
     comma = False
+    money = _money(str(row[-4]) for row in rows if row[-4] is not None)
+    #: group -> which side of the account -> the signs the SQL gave it
+    sides: dict[tuple[Any, ...], dict[str, set[bool]]] = {}
     for row in rows:
         *key, state, cell, value, whole, n = row
         group = tuple(str(k) for k in key)
@@ -1084,6 +1556,8 @@ def _judge(
             continue
         text = str(cell).strip()
         if t.atom.temporal:
+            if t.arg is None and not any(ch.isdigit() for ch in text):
+                continue  # ``TBC`` is in no year
             filled += n
             tally[0] += n
             dropped += n
@@ -1091,7 +1565,7 @@ def _judge(
             stated += n if any(ch.isdigit() for ch in text) else 0
             bad[text] = bad.get(text, 0) + n
             continue
-        reading = read_cell(text)
+        reading = read_cell(text, money=money)
         if reading is not None and reading.decimal_comma:
             comma = True
         if dots:
@@ -1099,6 +1573,9 @@ def _judge(
             if grouped is not None:
                 reading = Reading((grouped,), decimal_comma=True)
         got, full = _float(value), _float(whole)
+        taken = t.atom.part and got is not None and any(ch.isdigit() for ch in text)
+        if taken and got is not None and (reading is None or not reading.known_mark):
+            reading = Reading((got,))  # a part taken on purpose: ``4`` of ``4/5``
         right = reading is not None and (
             agrees(reading, got, step=t.atom.step)
             or (state == 0 and agrees(reading, full, step=t.atom.step))
@@ -1116,6 +1593,9 @@ def _judge(
             tally[1] += n
             marks.setdefault(group, {}).setdefault(reading.mark or "", 0)
             marks[group][reading.mark or ""] += n
+            if reading.side is not None and got:
+                signs = sides.setdefault(group, {}).setdefault(reading.side, set())
+                signs.add((got if full is None else full) > 0)
             continue
         bad[text] = bad.get(text, 0) + n
         if reading is not None and reading.known_mark:
@@ -1134,6 +1614,12 @@ def _judge(
         "conditions": frozenset(c.sql() for c in t.conds),
     }
     if t.arg is not None:
+        if any(len(two) > 1 and two["cr"] & two["dr"] for two in sides.values()):
+            return (
+                Finding(kind="mixed", filled=filled, dropped=dropped, misread=misread,
+                        marks=("CR", "DR"), **base),  # type: ignore[arg-type]
+                False,
+            )
         for seen in marks.values():
             units = sorted(m for m in seen if m)
             if len(units) > 1 or (units == [PERCENT] and "" in seen):
@@ -1169,20 +1655,21 @@ def check(sql: str, source: Source, *, told: Finding | None = None) -> Finding |
         return None
     if stmt.root is None or not isinstance(stmt.root, exp.Query):
         return None
-    if not any(_is_cast(n) for n in stmt.root.walk()) and not source.silent:
+    if not _may_read(stmt.root, silent=source.silent):
         return None
     try:
         stmt.prepare()
         targets = _targets(stmt)
+        compared = _compared(stmt)
     except Exception as exc:  # noqa: BLE001 - a statement we cannot walk is not vouched for
         raise Unchecked from exc
-    if not targets:
+    if not targets and not compared:
         return None
     if source.prepare is not None:
         try:
             source.prepare(stmt.scopes)
         except Exception as exc:  # noqa: BLE001
-            raise Unchecked(targets[0].output) from exc
+            raise Unchecked((targets or compared)[0].output) from exc
     for t in targets:
         try:
             found = _run(stmt, t, told, column_only=False)
@@ -1191,6 +1678,13 @@ def check(sql: str, source: Source, *, told: Finding | None = None) -> Finding |
                 found = _run(stmt, t, told, column_only=True)
             except Exception as exc:  # noqa: BLE001 - a probe that cannot finish proves nothing
                 raise Unchecked(t.output) from exc
+        if found is not None:
+            return found
+    for c in compared:
+        try:
+            found = _judge_text(stmt, c)
+        except Exception as exc:  # noqa: BLE001 - see above
+            raise Unchecked(c.output) from exc
         if found is not None:
             return found
     return None
@@ -1242,7 +1736,7 @@ def lake_finding(
         roots = [r for r in sqlglot.parse(sql, read=read) if r is not None]
     except Exception:  # noqa: BLE001 - see ``check``
         return None
-    if not any(_is_cast(n) for r in roots for n in r.walk()):
+    if not any(_may_read(r, silent=False) for r in roots):
         return None
     try:
         con = connect_serving(Path(warehouse))

@@ -17,6 +17,8 @@ import uuid
 from pathlib import Path
 from typing import Any, NoReturn
 
+from dms_core.request_owner import may_use_space, person_bound
+
 FLAG = "DMS_CREATE_CONTEXT"
 _ROW_CAP = 8
 _COL_CAP = 6
@@ -24,7 +26,7 @@ _CELL = 80
 _TEXT = 400
 _SQL = 500
 _ID = re.compile(r"^[a-f0-9]{32}$")
-_ACTOR = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
+_ACTOR = re.compile(r"^[A-Za-z0-9_.:@+-]{1,128}$")
 _LOCK = threading.Lock()
 
 
@@ -88,6 +90,7 @@ def pack_sources(
     actor: str,
     kind: str,
     granted: set[str],
+    space_id: str = "",
     chat_ids: list[str] | None = None,
     project_id: str = "",
     questionnaire: dict[str, Any] | None = None,
@@ -96,10 +99,10 @@ def pack_sources(
     owner = _actor(actor)
     chats = []
     for item_id in list(chat_ids or [])[:8]:
-        chats.append(_pack_item(_visible("chats", item_id, owner), granted))
+        chats.append(_pack_item(_from_space("chats", item_id, owner, space_id), granted))
     project = None
     if project_id:
-        project = _pack_item(_visible("projects", project_id, owner), granted)
+        project = _pack_item(_from_space("projects", project_id, owner, space_id), granted)
     form = _questionnaire(questionnaire, granted)
     if not chats and project is None and form is None:
         return {}
@@ -142,6 +145,7 @@ def _record(kind: str, owner: str, raw: dict[str, Any]) -> dict[str, Any]:
         "kind": kind,
         "owner": owner,
         "shared_with": [],
+        "space_id": str(raw.get("space_id") or ""),
         "summary": _short(raw.get("summary"), _TEXT),
         "sql": _sql(raw.get("sql")),
         "results": _results(raw.get("results")),
@@ -161,6 +165,9 @@ def _public(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _allows(record: dict[str, Any], actor: str) -> bool:
+    # SPACE-ACCESS-02: saved rows stay with their Space, whoever they were shared with.
+    if not may_use_space(record.get("space_id")):
+        return False
     if record.get("owner") == actor:
         return True
     shared = record.get("shared_with")
@@ -172,6 +179,14 @@ def _visible(folder: str, item_id: str, actor: str) -> dict[str, Any]:
         _problem("context_forbidden")
     record = _read(folder, item_id)
     if record is None or not _allows(record, actor):
+        _problem("context_forbidden")
+    return record
+
+
+def _from_space(folder: str, item_id: str, actor: str, space_id: str) -> dict[str, Any]:
+    """A draft is read by its whole Space, so a person packs only what was saved there."""
+    record = _visible(folder, item_id, actor)
+    if person_bound() and record.get("space_id") != space_id:
         _problem("context_forbidden")
     return record
 

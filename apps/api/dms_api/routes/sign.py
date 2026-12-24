@@ -19,17 +19,19 @@ import base64
 from typing import Any, Literal
 
 from cortex_client import compliance_gate
+from dms_core.request_owner import may_use_space
 from dms_core.signing.errors import SignError
 from dms_core.signing.flag import enabled
 from dms_core.signing.material import SigningMaterial
 from dms_core.signing.service import Actor, SignService
-from dms_core.signing.store import get_sign_store
+from dms_core.signing.store import document_owner, get_sign_store
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.space_access import person_email
 
 router = APIRouter(prefix="/v1/sign", tags=["sign"])
 
@@ -41,6 +43,8 @@ class DraftIn(BaseModel):
     body: str = Field(default="", max_length=8000)
     fields: dict[str, str] = Field(default_factory=dict)
     pdf_b64: str = ""
+    #: The Space the document belongs to. Needed with sign-in on.
+    space_id: str = Field(default="", max_length=128)
 
 
 class EnvelopeIn(DraftIn):
@@ -97,10 +101,28 @@ def _actor(request: Request, settings: Any) -> Actor:
     if request.client is not None and request.client.host:
         host = request.client.host
     return Actor(
-        identity=str(settings.dms_actor_user_id or ""),
+        # SPACE-ACCESS-02: a signed-in person is themselves on the signing record.
+        identity=person_email() or str(settings.dms_actor_user_id or ""),
         ip=host,
         user_agent=request.headers.get("user-agent", ""),
     )
+
+
+def owner_of(request: Request, tenant_id: str, **ids: str) -> tuple[str, str] | None:
+    """(Space, maker) of the document an id leads to, for the access check."""
+    store = getattr(request.app.state, "sign_store", None) or get_sign_store()
+    return document_owner(store, tenant_id, **ids)
+
+
+def _verified(request: Request, settings: Any, pdf: bytes) -> dict[str, Any]:
+    found = _build(request, settings).verify(pdf)
+    named = found.get("document_id")
+    if named and person_email() is not None:
+        # The check is of the bytes posted. Which document that is stays in its Space.
+        owner = owner_of(request, str(settings.dms_tenant_id), document_id=str(named))
+        if owner is None or not may_use_space(owner[0]):
+            found["document_id"] = None
+    return found
 
 
 def _service(request: Request) -> SignService:
@@ -181,6 +203,7 @@ def draft_document(
             fields=body.fields,
             actor=_actor(request, settings),
             pdf=pdf,
+            space_id=body.space_id,
         )
     )
 
@@ -206,6 +229,7 @@ def create_envelope(
             order=body.order,
             actor=_actor(request, settings),
             pdf=pdf,
+            space_id=body.space_id,
         )
     )
 
@@ -352,7 +376,7 @@ def verify_json(
             client=cortex,
         )
     )
-    return _run(lambda: _build(request, settings).verify(_pdf_b64(body.pdf_b64)))
+    return _run(lambda: _verified(request, settings, _pdf_b64(body.pdf_b64)))
 
 
 @router.post("/verify/upload")
@@ -373,7 +397,7 @@ def verify_upload(
     data = file.file.read()
     if not isinstance(data, bytes):
         data = bytes(data)
-    return _run(lambda: _build(request, settings).verify(data))
+    return _run(lambda: _verified(request, settings, data))
 
 
 @router.post("/documents/{document_id}/disclose")

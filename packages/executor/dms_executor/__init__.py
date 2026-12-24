@@ -122,6 +122,9 @@ from dms_executor.create_surface import (
     draft_events as create_draft_events,
 )
 from dms_executor.create_surface import (
+    draft_owner as create_draft_owner,
+)
+from dms_executor.create_surface import (
     generate_artifact as create_generate_artifact,
 )
 from dms_executor.create_surface import (
@@ -4069,6 +4072,7 @@ __all__ = [
     "create_draft_events",
     "create_generate_artifact",
     "create_improve_artifact",
+    "create_draft_owner",
     "create_read_artifact",
     "create_read_guide",
     "create_restore_version",
