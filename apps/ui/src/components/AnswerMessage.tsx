@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Badge, ConfidenceBadge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
@@ -215,6 +215,10 @@ function ToolsStrip({ children }: { children: ReactNode }) {
   );
 }
 
+/** One row of equal boxes, so a button and a link in it look the same. */
+const DESK_TOOLS =
+  "mt-4 flex flex-wrap gap-2 [&>*]:inline-flex [&>*]:min-h-8 [&>*]:items-center [&>*]:border [&>*]:border-[var(--color-line)] [&>*]:px-3";
+
 export function AnswerMessage({
   envelope,
   question,
@@ -244,6 +248,8 @@ export function AnswerMessage({
   const [showSql, setShowSql] = useState(false);
   const [showLayer, setShowLayer] = useState(false);
   const [showCopilot, setShowCopilot] = useState(false);
+  const [showMore, setShowMore] = useState(false);
+  const moreId = useId();
   const [drillRows, setDrillRows] = useState<Record<string, unknown>[] | null>(null);
   const [drillErr, setDrillErr] = useState<string | null>(null);
   const [drillBusy, setDrillBusy] = useState(false);
@@ -501,18 +507,17 @@ export function AnswerMessage({
     );
   }
 
-  // Below lg an abstained answer has no rows and no executed SQL. The tools that act on
-  // rows or SQL (the downloads, the BI stubs, Check accuracy, a SQL view with no SQL, a
-  // sources panel with no sources) have nothing to act on there, so a phone omits them.
-  // lg keeps every tool.
+  // An abstained answer has no rows and no executed SQL. The tools that act on rows or SQL
+  // (the downloads, the BI stubs, Check accuracy, a SQL view with no SQL, a sources panel
+  // with no sources) have nothing to act on there, so they are left out at every width.
   const bare = isAbstain(envelope) && rows.length === 0;
   const hasSql = Boolean(envelope.sql_used);
   const hasSources = (envelope.contributing_sources?.length ?? 0) > 0;
 
   // Each block is built once and placed once. DOM order is the order a person reads and
   // tabs in, so a phone places the blocks where they are drawn: below lg there is no CSS
-  // `order` anywhere in an answer (WCAG 1.3.2, 2.4.3). lg draws the badge row and the
-  // tools first; a phone draws the figure first and the tools after the answer.
+  // `order` anywhere in an answer (WCAG 1.3.2, 2.4.3). At every width the answer comes
+  // before its tools.
   const badgeBits = (
     <>
     <button
@@ -537,18 +542,17 @@ export function AnswerMessage({
     )}
     </>
   );
-  const toolButtons = (
-    <>
-    {(isLg || !bare || hasSql) && (
-    <button
-      type="button"
-      onClick={() => setShowSql((s) => !s)}
-      className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      View SQL
-    </button>
-    )}
-    {rows.length > 0 && (
+  const tools = {
+    sql: (!bare || hasSql) && (
+      <button
+        type="button"
+        onClick={() => setShowSql((s) => !s)}
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        View SQL
+      </button>
+    ),
+    csv: rows.length > 0 && (
       <button
         type="button"
         onClick={() => void downloadRowsCsv()}
@@ -556,8 +560,8 @@ export function AnswerMessage({
       >
         Download CSV
       </button>
-    )}
-    {envelope.answer_id && (isLg || !bare) ? (
+    ),
+    excel: envelope.answer_id && !bare && (
       <button
         type="button"
         onClick={() => void downloadRowsXlsx()}
@@ -565,9 +569,8 @@ export function AnswerMessage({
       >
         Download Excel
       </button>
-    ) : null}
-    {isLg || !bare ? (
-      <>
+    ),
+    word: !bare && (
       <button
         type="button"
         data-testid="answer-word"
@@ -576,6 +579,8 @@ export function AnswerMessage({
       >
         Download Word
       </button>
+    ),
+    slides: !bare && (
       <button
         type="button"
         data-testid="answer-slides"
@@ -584,6 +589,8 @@ export function AnswerMessage({
       >
         Download slides
       </button>
+    ),
+    chart: !bare && (
       <button
         type="button"
         data-testid="answer-chart-button"
@@ -596,6 +603,8 @@ export function AnswerMessage({
       >
         Chart
       </button>
+    ),
+    insights: !bare && (
       <button
         type="button"
         data-testid="answer-insights-button"
@@ -608,6 +617,8 @@ export function AnswerMessage({
       >
         Insights
       </button>
+    ),
+    app: !bare && (
       <button
         type="button"
         data-testid="answer-create-app"
@@ -616,9 +627,8 @@ export function AnswerMessage({
       >
         Create app
       </button>
-      </>
-    ) : null}
-    {envelope.answer_id && (isLg || !bare) ? (
+    ),
+    powerbi: envelope.answer_id && !bare && (
       <button
         type="button"
         onClick={() => void loadBi("powerbi")}
@@ -626,8 +636,8 @@ export function AnswerMessage({
       >
         Power BI
       </button>
-    ) : null}
-    {envelope.answer_id && (isLg || !bare) ? (
+    ),
+    superset: envelope.answer_id && !bare && (
       <button
         type="button"
         onClick={() => void loadBi("superset")}
@@ -635,38 +645,42 @@ export function AnswerMessage({
       >
         Superset
       </button>
-    ) : null}
-    <button
-      type="button"
-      onClick={() => {
-        void copyText(shareEnvelopePayload(envelope)).then((ok) => {
-          setShareNote(ok ? "Answer copied" : "Copy failed");
-          window.setTimeout(() => setShareNote(null), 1600);
-        });
-      }}
-      className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      {shareNote ?? "Share answer"}
-    </button>
-    {(isLg || !bare) && (
-    <button
-      type="button"
-      onClick={() => {
-        const r = checkAnswerTotals(envelope);
-        setCheckNote(r.message);
-      }}
-      className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      Check accuracy
-    </button>
-    )}
-    <Link
-      to="/trust"
-      className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      Trust runs
-    </Link>
-    {rows.length > 0 && (
+    ),
+    share: (
+      <button
+        type="button"
+        onClick={() => {
+          void copyText(shareEnvelopePayload(envelope)).then((ok) => {
+            setShareNote(ok ? "Answer copied" : "Copy failed");
+            window.setTimeout(() => setShareNote(null), 1600);
+          });
+        }}
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        {shareNote ?? "Share answer"}
+      </button>
+    ),
+    check: !bare && (
+      <button
+        type="button"
+        onClick={() => {
+          const r = checkAnswerTotals(envelope);
+          setCheckNote(r.message);
+        }}
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        Check accuracy
+      </button>
+    ),
+    trust: (
+      <Link
+        to="/trust"
+        className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        Trust runs
+      </Link>
+    ),
+    copilot: rows.length > 0 && (
       <button
         type="button"
         onClick={() => setShowCopilot((s) => !s)}
@@ -674,8 +688,8 @@ export function AnswerMessage({
       >
         Copilot prompts
       </button>
-    )}
-    {envelope.drillthrough_token ? (
+    ),
+    why: envelope.drillthrough_token && (
       <button
         type="button"
         // aria-disabled, not disabled: a disabled button drops focus, and this one opens the Sources
@@ -688,7 +702,8 @@ export function AnswerMessage({
       >
         {drillBusy ? "Drilling…" : "Show me why"}
       </button>
-    ) : isLg || !bare || hasSources ? (
+    ),
+    sources: !envelope.drillthrough_token && (!bare || hasSources) && (
       <button
         type="button"
         onClick={() => setSourcePanelOpen(true)}
@@ -696,16 +711,62 @@ export function AnswerMessage({
       >
         Sources
       </button>
-    ) : null}
-    {envelope.audit_id && (
+    ),
+    audit: envelope.audit_id && (
       <a
         href={ceoSafeHref(productMode, "/audit")}
         className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
         title={envelope.audit_id}
       >
-        Audit
+        Audit log
       </a>
-    )}
+    ),
+  };
+  // Phone: every tool in one swipeable strip. lg: four tools and More, which opens the others in place.
+  const phoneTools = Object.entries(tools).map(([name, tool]) => <Fragment key={name}>{tool}</Fragment>);
+  const { excel, chart, sql, share, trust, sources, audit, ...others } = tools;
+  const deskTools = bare ? (
+    <div role="group" aria-label="Answer tools" data-testid="answer-actions" className={DESK_TOOLS}>
+      {sql}
+      {share}
+      {trust}
+      {sources}
+      {audit}
+    </div>
+  ) : (
+    <>
+      <div role="group" aria-label="Answer tools" data-testid="answer-actions" className={DESK_TOOLS}>
+        {excel}
+        {chart}
+        {sql}
+        {share}
+        <button
+          type="button"
+          data-testid="answer-more"
+          aria-label="More tools"
+          aria-expanded={showMore}
+          aria-controls={moreId}
+          onClick={() => setShowMore((open) => !open)}
+          className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        >
+          More
+        </button>
+      </div>
+      <div
+        id={moreId}
+        role="group"
+        aria-label="More answer tools"
+        data-testid="answer-more-tools"
+        hidden={!showMore}
+        className={showMore ? DESK_TOOLS : undefined}
+      >
+        {Object.entries(others).map(([name, tool]) => (
+          <Fragment key={name}>{tool}</Fragment>
+        ))}
+        {trust}
+        {sources}
+        {audit}
+      </div>
     </>
   );
   const ontoBits = (
@@ -768,7 +829,7 @@ export function AnswerMessage({
     <>
     {checkNote && (
       <p
-        className={`mb-3 border px-3 py-2 text-sm max-lg:mt-3 max-lg:mb-0 ${
+        className={`mt-3 border px-3 py-2 text-sm ${
           checkNote.startsWith("Mismatch")
             ? "border-[var(--color-danger)]/40 text-[var(--color-danger)]"
             : "border-[var(--color-line)] text-[var(--color-ink-muted)]"
@@ -1088,23 +1149,19 @@ export function AnswerMessage({
     >
       {isLg ? (
         <>
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <div className="contents">{badgeBits}</div>
-            <div data-testid="answer-actions" className="contents">
-              {toolButtons}
-            </div>
-          </div>
-          {createDocs}
+          <div className="mb-3 flex flex-wrap items-center gap-2">{badgeBits}</div>
           {abstainNote}
           {layerPanel}
-          {checkPanel}
           {answerText}
           {ontoBits}
           {reconfirmCardEl}
           {abstainChips}
+          {deskTools}
+          {createDocs}
+          {checkPanel}
+          {toolPanels}
           {rowsAndChart}
           {receiptPanel}
-          {toolPanels}
           {detailsPanel}
         </>
       ) : (
@@ -1119,7 +1176,7 @@ export function AnswerMessage({
           {reconfirmCardEl}
           {detailsPanel}
           {receiptPanel}
-          <ToolsStrip>{toolButtons}</ToolsStrip>
+          <ToolsStrip>{phoneTools}</ToolsStrip>
           {createDocs}
           {checkPanel}
           {toolPanels}

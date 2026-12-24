@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { formatCellValue } from "@/lib/formatCellValue";
+import { columnDecimals, formatCellValue } from "@/lib/formatCellValue";
 import type { ModelChartSpec } from "@/components/studio/chartSpec";
 import type { ChartSpec } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
@@ -153,10 +153,11 @@ function BarLineChart({ chart, rows }: Props) {
   const max = Math.max(...vals, 1);
   // Below lg bars scale by magnitude so a negative value has a real size, not a 2px sliver.
   const absMax = Math.max(...vals.map(Math.abs), 1);
+  const decimals = columnDecimals(rows.map((r) => r[y]));
   const points: Point[] = rows.map((r, i) => {
     const raw = label(r[x]);
     const name = raw === "" ? "(no label)" : raw;
-    const shown = formatCellValue(r[y]) || "no value";
+    const shown = formatCellValue(r[y], decimals) || "no value";
     const neg = vals[i] < 0;
     return {
       name,
@@ -208,7 +209,7 @@ function BarLineChart({ chart, rows }: Props) {
                   <span
                     className={`text-right tabular-nums text-[var(--color-ink-muted)] ${on ? "max-lg:text-[var(--color-ink)]" : ""}`}
                   >
-                    {isLg || p.shown !== "no value" ? money(p.value) : p.shown}
+                    {isLg && p.shown === "no value" ? money(p.value) : p.shown}
                   </span>
                 </button>
               </li>

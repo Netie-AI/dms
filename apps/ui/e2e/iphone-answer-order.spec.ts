@@ -9,9 +9,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  *
  * Three more phone rules ride along. An abstained answer has no rows and no executed
  * SQL, so the tools that act on rows or SQL are not offered. The swipeable tools strip
- * says it scrolls. And desktop stays what it was: the 1280px values below were read
- * from the page BEFORE the change (same mocked envelopes, so they do not move with
- * the data), as boxes relative to the answer card.
+ * says it scrolls. And phone work does not move the desktop: the 1280px values below are
+ * boxes relative to the answer card, from the same mocked envelopes, so they do not move
+ * with the data. Recorded again on 2026-12-24, when the desktop put the answer before its
+ * tools and moved most tools behind More (#842); the values before had stopped matching.
  *
  * Measured before the change, the controls whose DOM position differed from their
  * drawn position at 390x844 (both modes, both answers): the whole tools strip came
@@ -180,22 +181,16 @@ const ABSTAIN = {
 
 const ENVELOPES: Record<Kind, Record<string, unknown>> = { demo: DEMO, abstain: ABSTAIN };
 
-const PHONE_ABSTAIN_TOOLS = ["Share answer", "Trust runs", "Audit"];
-const ALL_ABSTAIN_TOOLS = [
-  "View SQL",
-  "Download Excel",
-  "Power BI",
-  "Superset",
-  "Share answer",
-  "Check accuracy",
-  "Trust runs",
-  "Sources",
-  "Audit",
-];
+const ABSTAIN_TOOLS = ["Share answer", "Trust runs", "Audit log"];
 const DEMO_TOOLS = [
   "View SQL",
   "Download CSV",
   "Download Excel",
+  "Download Word",
+  "Download slides",
+  "Chart",
+  "Insights",
+  "Create app",
   "Power BI",
   "Superset",
   "Share answer",
@@ -203,7 +198,7 @@ const DEMO_TOOLS = [
   "Trust runs",
   "Copilot prompts",
   "Show me why",
-  "Audit",
+  "Audit log",
 ];
 
 /** [tag, name, x, y, width, height] relative to the answer card, in DOM order. */
@@ -214,91 +209,67 @@ type Ref = {
 };
 const REF_1280: Record<string, Ref> = {
   "demo-cream": {
-    article: [768, 1480],
-    outline: ["div::generated — check ", "div:audit-receipt:Include / exclude ", "p:answer-text:Total outbound rev", "div:rows-block:#metricrevenue_myr", "div:answer-chart:Total outbound rev", "details:answer-details:Detailsoutbound tr"],
+    article: [768, 1545],
+    outline: ["div::generated — check ", "p:answer-text:Total outbound rev", "div:answer-actions:Download ExcelChar", "div:answer-more-tools:Download CSVDownlo", "div:rows-block:#metricrevenue_myr", "div::Total outbound rev", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsoutbound tr"],
     focus: [
-      ["button", "generated — check sources", 17, 17, 188, 24],
-      ["button", "View SQL", 379, 17, 33, 24],
-      ["button", "Download CSV", 420, 17, 108, 24],
-      ["button", "Download Excel", 536, 17, 114, 24],
-      ["button", "Power BI", 658, 17, 63, 24],
-      ["button", "Superset", 17, 49, 65, 24],
-      ["button", "Share answer", 90, 49, 96, 24],
-      ["button", "Check accuracy", 194, 49, 114, 24],
-      ["a", "Trust runs", 316, 53, 53, 16],
-      ["button", "Copilot prompts", 377, 49, 118, 24],
-      ["button", "Show me why", 503, 49, 100, 24],
-      ["a", "Audit", 611, 53, 37, 16],
-      ["button", "RM 25,654.50", 235, 194, 105, 29],
-      ["g", "total_revenue: 25,654.5", 216, 382, 336, 1036],
-      ["summary", "Details", 17, 1447, 734, 17],
+      ["button", "generated — check sources", 17, 17, 196, 32],
+      ["button", "RM 25,654.50", 248, 61, 115, 29],
+      ["button", "Download Excel", 17, 106, 132, 32],
+      ["button", "Chart", 157, 106, 62, 32],
+      ["button", "View SQL", 227, 106, 90, 32],
+      ["button", "Share answer", 325, 106, 116, 32],
+      ["button", "More tools", 449, 106, 60, 32],
+      ["g", "total_revenue: 25,654.50", 216, 304, 336, 1036],
+      ["summary", "Details", 17, 1496, 734, 32],
     ],
   },
   "demo-graphite": {
-    article: [672, 1529],
-    outline: ["div::generated — check ", "div:audit-receipt:Include / exclude ", "p:answer-text:Total outbound rev", "div:rows-block:#metricrevenue_myr", "div:answer-chart:Total outbound rev", "details:answer-details:Detailsoutbound tr"],
+    article: [672, 1565],
+    outline: ["div::generated — check ", "p:answer-text:Total outbound rev", "div:answer-actions:Download ExcelChar", "div:answer-more-tools:Download CSVDownlo", "div:rows-block:#metricrevenue_myr", "div::Total outbound rev", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsoutbound tr"],
     focus: [
-      ["button", "generated — check sources", 17, 17, 196, 25],
-      ["button", "View SQL", 394, 18, 35, 24],
-      ["button", "Download CSV", 437, 18, 113, 24],
-      ["button", "Download Excel", 17, 50, 121, 24],
-      ["button", "Power BI", 146, 50, 67, 24],
-      ["button", "Superset", 221, 50, 68, 24],
-      ["button", "Share answer", 296, 50, 103, 24],
-      ["button", "Check accuracy", 408, 50, 122, 24],
-      ["a", "Trust runs", 538, 54, 57, 16],
-      ["button", "Copilot prompts", 17, 82, 121, 24],
-      ["button", "Show me why", 146, 82, 106, 24],
-      ["a", "Audit", 259, 86, 37, 16],
-      ["button", "RM 25,654.50", 248, 243, 111, 29],
-      ["g", "total_revenue: 25,654.5", 168, 431, 336, 1036],
-      ["summary", "Details", 17, 1496, 638, 17],
+      ["button", "generated — check sources", 17, 17, 196, 32],
+      ["button", "RM 25,654.50", 248, 61, 115, 29],
+      ["button", "Download Excel", 17, 106, 132, 32],
+      ["button", "Chart", 157, 106, 62, 32],
+      ["button", "View SQL", 227, 106, 90, 32],
+      ["button", "Share answer", 325, 106, 116, 32],
+      ["button", "More tools", 449, 106, 60, 32],
+      ["g", "total_revenue: 25,654.50", 168, 304, 336, 1036],
+      ["summary", "Details", 17, 1516, 638, 32],
     ],
   },
   "abstain-cream": {
-    article: [768, 537],
-    outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "div:audit-receipt:Include / exclude ", "p:answer-text:I cannot certify a", "div::Try one of these i", "details:answer-details:DetailsGEN-01: ins"],
+    article: [768, 572],
+    outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "p:answer-text:I cannot certify a", "div::Try one of these i", "div:answer-actions:Share answerTrust ", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsinsights_be"],
     focus: [
-      ["button", "no answer — on purpose", 17, 17, 170, 24],
-      ["button", "View SQL", 309, 17, 33, 24],
-      ["button", "Download Excel", 350, 17, 114, 24],
-      ["button", "Power BI", 472, 17, 63, 24],
-      ["button", "Superset", 542, 17, 65, 24],
-      ["button", "Share answer", 615, 17, 96, 24],
-      ["button", "Check accuracy", 17, 49, 114, 24],
-      ["a", "Trust runs", 139, 53, 53, 16],
-      ["button", "Sources", 200, 49, 68, 24],
-      ["a", "Audit", 277, 53, 37, 16],
-      ["button", "What is our total spend by suppl", 30, 370, 338, 38],
-      ["button", "What is total stock value by cat", 374, 370, 295, 38],
-      ["button", "Top 5 selling SKUs by revenue", 30, 414, 236, 38],
-      ["button", "How many SKUs do we have in inve", 272, 414, 322, 38],
-      ["a", "Pick a table in Library", 30, 460, 113, 16],
-      ["a", "Ask about this table", 155, 460, 106, 16],
-      ["summary", "Details", 17, 503, 734, 17],
+      ["button", "no answer — on purpose", 17, 17, 178, 32],
+      ["button", "What is our total spend by suppl", 30, 219, 314, 34],
+      ["button", "What is total stock value by cat", 350, 219, 273, 34],
+      ["button", "Top 5 selling SKUs by revenue", 30, 259, 223, 34],
+      ["button", "How many SKUs do we have in inve", 259, 259, 300, 34],
+      ["a", "Pick a table in Library", 30, 301, 142, 20],
+      ["a", "Ask about this table", 184, 301, 131, 20],
+      ["button", "Share answer", 17, 348, 116, 32],
+      ["a", "Trust runs", 141, 348, 93, 32],
+      ["a", "Audit log", 242, 348, 85, 32],
+      ["summary", "Details", 17, 523, 734, 32],
     ],
   },
   "abstain-graphite": {
-    article: [672, 582],
-    outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "div:audit-receipt:Include / exclude ", "p:answer-text:I cannot certify a", "div::Try one of these i", "details:answer-details:DetailsGEN-01: ins"],
+    article: [672, 572],
+    outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "p:answer-text:I cannot certify a", "div::Try one of these i", "div:answer-actions:Share answerTrust ", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsinsights_be"],
     focus: [
-      ["button", "no answer — on purpose", 17, 17, 178, 25],
-      ["button", "View SQL", 323, 18, 35, 24],
-      ["button", "Download Excel", 365, 18, 121, 24],
-      ["button", "Power BI", 494, 18, 67, 24],
-      ["button", "Superset", 569, 18, 68, 24],
-      ["button", "Share answer", 17, 50, 103, 24],
-      ["button", "Check accuracy", 128, 50, 122, 24],
-      ["a", "Trust runs", 259, 54, 57, 16],
-      ["button", "Sources", 324, 50, 73, 24],
-      ["a", "Audit", 405, 54, 37, 16],
-      ["button", "What is our total spend by suppl", 30, 371, 355, 38],
-      ["button", "What is total stock value by cat", 30, 415, 309, 38],
-      ["button", "Top 5 selling SKUs by revenue", 345, 415, 252, 38],
-      ["button", "How many SKUs do we have in inve", 30, 459, 340, 38],
-      ["a", "Browse what can be asked", 30, 505, 152, 16],
-      ["a", "Attach the missing source", 194, 505, 147, 16],
-      ["summary", "Details", 17, 548, 638, 17],
+      ["button", "no answer — on purpose", 17, 17, 178, 32],
+      ["button", "What is our total spend by suppl", 30, 219, 314, 34],
+      ["button", "What is total stock value by cat", 350, 219, 273, 34],
+      ["button", "Top 5 selling SKUs by revenue", 30, 259, 223, 34],
+      ["button", "How many SKUs do we have in inve", 259, 259, 300, 34],
+      ["a", "Browse what can be asked", 30, 301, 178, 20],
+      ["a", "Attach the missing source", 220, 301, 171, 20],
+      ["button", "Share answer", 17, 348, 116, 32],
+      ["a", "Trust runs", 141, 348, 93, 32],
+      ["a", "Audit log", 242, 348, 85, 32],
+      ["summary", "Details", 17, 523, 638, 32],
     ],
   },
 };
@@ -378,6 +349,12 @@ async function tools(answer: Locator): Promise<string[]> {
   return (await kids.allInnerTexts()).map((t) => t.trim());
 }
 
+/** At lg most tools sit behind More; a phone shows them all in its strip. */
+async function openMore(answer: Locator) {
+  const more = answer.getByRole("button", { name: "More tools" });
+  if (await more.count()) await more.click();
+}
+
 /** Open everything a tool can open, so every panel that used to be `order-last` is on screen. */
 async function openEverything(page: Page, answer: Locator) {
   await page.route("**/v1/chat/export.xlsx", (route) =>
@@ -412,7 +389,8 @@ async function openEverything(page: Page, answer: Locator) {
   await page.route("**/v1/chat/drillthrough", (route) =>
     route.fulfill({ json: { rows: [{ sku: "SKU-A", qty: 3 }] } }),
   );
-  const strip = answer.getByTestId("answer-actions");
+  await openMore(answer);
+  const strip = answer.locator('[data-testid="answer-actions"], [data-testid="answer-more-tools"]');
   await answer.getByRole("button", { name: /generated — check sources/ }).click();
   await strip.getByText("View SQL", { exact: true }).click();
   await strip.getByText("Copilot prompts", { exact: true }).click();
@@ -441,8 +419,9 @@ for (const size of [PHONE, DESKTOP]) {
 
         test("DOM order of controls and headings equals the drawn order", async ({ page }) => {
           const answer = await open(page, kind, mode);
+          await openMore(answer);
           const items = await controls(answer);
-          expect(items.length).toBeGreaterThanOrEqual(kind === "demo" ? 12 : phone ? 8 : 15);
+          expect(items.length).toBeGreaterThanOrEqual(kind === "demo" ? 12 : 8);
           expect(firstInversion(items)).toBeNull();
         });
 
@@ -508,7 +487,7 @@ for (const size of [PHONE, SE]) {
         page,
       }) => {
         const answer = await open(page, "abstain", mode);
-        expect(await tools(answer)).toEqual(PHONE_ABSTAIN_TOOLS);
+        expect(await tools(answer)).toEqual(ABSTAIN_TOOLS);
         // The explanation stays: reason, the answer text, the receipt, the way out.
         await expect(answer.getByTestId("abstain-reason")).toBeVisible();
         await expect(answer.getByTestId("answer-text")).toBeVisible();
@@ -524,7 +503,7 @@ for (const size of [PHONE, SE]) {
       const strip = answer.getByTestId("answer-actions");
       await strip.getByText("Share answer", { exact: true }).click();
       await expect(strip.getByText(/Answer copied|Copy failed/)).toBeVisible();
-      await expect(strip.getByText("Audit", { exact: true })).toHaveAttribute("href", /\/(audit|trust)/);
+      await expect(strip.getByText("Audit log", { exact: true })).toHaveAttribute("href", /\/(audit|trust)/);
       await strip.getByText("Trust runs", { exact: true }).click();
       await expect(page).toHaveURL(/\/trust/);
     });
@@ -555,7 +534,7 @@ for (const size of [PHONE, SE]) {
           token: "rcfexample",
         },
       });
-      expect(await tools(answer)).toEqual(["View SQL", "Share answer", "Trust runs", "Sources", "Audit"]);
+      expect(await tools(answer)).toEqual(["View SQL", "Share answer", "Trust runs", "Sources", "Audit log"]);
       await expect(answer.getByTestId("chat-reconfirm-yes")).toBeVisible();
       await expect(answer.getByTestId("chat-reconfirm-no")).toBeVisible();
       expect(firstInversion(await controls(answer))).toBeNull();
@@ -572,11 +551,24 @@ test.describe("full tool sets", () => {
     await ctx.close();
   });
 
-  test("desktop keeps every tool on an abstained answer", async ({ browser }) => {
+  test("desktop offers a refusal only the tools that work without a result, like a phone", async ({ browser }) => {
     const ctx = await browser.newContext({ viewport: DESKTOP });
     const page = await ctx.newPage();
     const answer = await open(page, "abstain", "cream");
-    expect(await tools(answer)).toEqual(ALL_ABSTAIN_TOOLS);
+    expect(await tools(answer)).toEqual(ABSTAIN_TOOLS);
+    await expect(answer.getByRole("button", { name: "More tools" })).toHaveCount(0);
+    await ctx.close();
+  });
+
+  test("desktop keeps every tool on an answer with rows, some behind More", async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: DESKTOP });
+    const page = await ctx.newPage();
+    const answer = await open(page, "demo", "cream");
+    const row = await tools(answer);
+    expect(row).toEqual(["Download Excel", "Chart", "View SQL", "Share answer", "More"]);
+    await answer.getByRole("button", { name: "More tools" }).click();
+    const rest = (await answer.getByTestId("answer-more-tools").locator("> *").allInnerTexts()).map((t) => t.trim());
+    expect([...row.slice(0, -1), ...rest].sort()).toEqual([...DEMO_TOOLS].sort());
     await ctx.close();
   });
 });
@@ -719,7 +711,7 @@ for (const mode of MODES) {
     test.describe(`desktop unchanged 1280x800 ${mode} ${kind}`, () => {
       test.use({ viewport: DESKTOP });
 
-      test("controls keep their DOM order and boxes from before the phone fix", async ({ page }) => {
+      test("controls keep their DOM order and boxes", async ({ page }) => {
         const answer = await open(page, kind, mode);
         const ref = REF_1280[`${kind}-${mode}`];
         const live = await answer.evaluate((root, sel) => {

@@ -104,18 +104,47 @@ test("Ontology tabs keep their 8px gap and the filter sits on the same row", asy
   expect(filter.height).toBe(32);
 });
 
-test("answer tools stay in the header row above the sentence", async ({ page }) => {
+test("the answer comes first, then one row of tools, and More opens the rest", async ({ page }) => {
   await page.goto("/");
   await page.getByPlaceholder(/Ask about your data/).fill("Top 5 selling SKUs by revenue");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
-  await expect(page.getByTestId("answer-message")).toBeVisible({ timeout: 20_000 });
-  // Both boxes in one frame: the thread may still be scrolling to the new answer.
-  const gap = await page.getByTestId("answer-message").evaluate((card) => {
-    const tool = [...card.querySelectorAll("button")].find((b) => b.textContent === "Download CSV")!;
-    const text = card.querySelector('[data-testid="answer-text"]')!;
-    return text.getBoundingClientRect().top - tool.getBoundingClientRect().bottom;
+  const answer = page.getByTestId("answer-message");
+  await expect(answer).toBeVisible({ timeout: 20_000 });
+  const row = answer.getByTestId("answer-actions").locator("> *");
+  expect(await row.allInnerTexts()).toEqual(["Download Excel", "Chart", "View SQL", "Share answer", "More"]);
+  // Both read in one frame: the thread may still be scrolling to the new answer.
+  const at = await answer.evaluate((card) => {
+    const text = card.querySelector('[data-testid="answer-text"]')!.getBoundingClientRect();
+    const tools = [...card.querySelector('[data-testid="answer-actions"]')!.children].map((e) => e.getBoundingClientRect().top);
+    return { gap: Math.min(...tools) - text.bottom, rows: new Set(tools.map(Math.round)).size };
   });
-  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(at.gap).toBeGreaterThanOrEqual(0);
+  expect(at.rows).toBe(1);
+
+  // Nothing is lost: from the keyboard, More opens every other tool by its name.
+  const csv = answer.getByRole("button", { name: "Download CSV" });
+  await expect(csv).toHaveCount(0);
+  const more = answer.getByRole("button", { name: "More tools" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  for (const name of ["Download CSV", "Download Word", "Download slides", "Insights", "Create app", "Power BI", "Superset", "Check accuracy", "Copilot prompts", "Show me why"]) {
+    await expect(answer.getByRole("button", { name })).toBeVisible();
+  }
+  for (const name of ["Trust runs", "Audit log"]) await expect(answer.getByRole("link", { name })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(csv).toBeFocused();
+});
+
+test("numbers line up on the right with one number of decimals", async ({ page }) => {
+  await page.goto("/");
+  await page.getByPlaceholder(/Ask about your data/).fill("Top 5 selling SKUs by revenue");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  const table = page.getByTestId("answer-message").getByTestId("rows-table").first();
+  await expect(table).toBeVisible({ timeout: 20_000 });
+  const cells = table.locator("tbody tr td:last-child");
+  expect(await cells.allInnerTexts()).toEqual(["8,312.50", "5,670.00", "3,915.00", "2,925.00", "2,640.00"]);
+  expect(await cells.first().evaluate((e) => getComputedStyle(e).textAlign)).toBe("right");
 });
 
 test("the thread still scrolls to the newest answer's foot, not its top", async ({ page }) => {

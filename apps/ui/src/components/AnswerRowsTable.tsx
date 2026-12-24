@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { formatCellValue } from "@/lib/formatCellValue";
+import { columnDecimals, formatCellValue } from "@/lib/formatCellValue";
 import { useIsLg } from "@/lib/viewport";
 
 type Props = {
@@ -75,11 +75,12 @@ export function AnswerRowsTable({
       setClientOffset(clamped);
     }
   };
+  // Read from every row held, not only the page shown, so paging does not change a column.
   const isNumeric = (c: string) =>
-    shown.every((r) => r[c] == null || typeof r[c] === "number") &&
-    shown.some((r) => typeof r[c] === "number");
-  // Phone only: numbers right-aligned and tabular; the first data column stays put.
-  const numCls = (c: string) => (isNumeric(c) ? " max-lg:text-right max-lg:tabular-nums" : "");
+    rows.every((r) => r[c] == null || typeof r[c] === "number") &&
+    rows.some((r) => typeof r[c] === "number");
+  const numCls = (c: string) => (isNumeric(c) ? " text-right tabular-nums" : "");
+  const decimals = Object.fromEntries(cols.map((c) => [c, columnDecimals(rows.map((r) => r[c]))]));
   // The sticky cell is opaque so columns scrolling under it never show through. Its colour is
   // inherited from its own row: below lg every row paints an opaque colour (the stripe is the
   // /40 surface blended over paper), so the sticky cell always matches the row it sits in.
@@ -134,11 +135,11 @@ export function AnswerRowsTable({
                   className={`${ci === 0 ? stickyTd : ""}border-b border-[var(--color-line)]/50 px-2 py-1 text-[var(--color-ink)]${numCls(c)}`}
                 >
                   {ci === 0 ? (
-                    <div className={capCls} title={cap(formatCellValue(row[c]))}>
-                      {formatCellValue(row[c])}
+                    <div className={capCls} title={cap(formatCellValue(row[c], decimals[c]))}>
+                      {formatCellValue(row[c], decimals[c])}
                     </div>
                   ) : (
-                    formatCellValue(row[c])
+                    formatCellValue(row[c], decimals[c])
                   )}
                 </td>
               ))}
