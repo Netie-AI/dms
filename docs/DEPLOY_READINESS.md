@@ -20,7 +20,7 @@ Hours are rough estimates of agent working time to close the gap, not counting r
 | Backup and restore | READY WITH LIMIT | Team install with Crew: restored with the Crew account; a failed check removed no good backup and marked the unit failed | DMS stops while files are copied. A data folder that is its own mount cannot be restored over (fails safely). Copying off the server is the customer's job | 1 |
 | Security | READY WITH LIMIT | Sign-in on; ports other than nginx on loopback; generated passwords; result files expire after 30 days; `pillow` and `pypdf` bumped | Cortex and OpenVault still have `filelock` CVEs; `pillow` has one with no fix. No signed releases | 4 |
 | Licences and ownership | NOT | Cortex and OpenVault are Apache-2.0; `psycopg` is LGPL; no AGPL or PyMuPDF found. The DMS repository is public with no licence file | Owner decides: private or not, and the terms a customer signs | 1 |
-| 12 people asking at once | READY WITH LIMIT | Team install, stand-in model: 24 asks at once all answered at 1 s and 8 s a model call (9 s and 29 s), 48 at 8 s all answered (53 s), none told busy | About 60 questions a minute: OpenVault checks Cortex's key at most 60 times a minute, fixed; above it asks are refused. A real model's token use was not measured | 4 |
+| 12 people asking at once | READY WITH LIMIT | Team install, stand-in model: 24 asks at once all answered at 1 s and 8 s a model call (9 s and 29 s), 48 at 8 s all answered (33 s). 200 at once: 60 answered, 140 told too busy, /health 200 throughout (slowest 10 s, 2 CPUs) | 60 in hand at once; OpenVault checks Cortex's key at most 60 times a minute. A real model's token use was not measured | 4 |
 | Crew | READY WITH LIMIT | In the team install: first owner and sign-in through HTTPS, another site's request refused, anonymous 401, in backup and restore | Signed-in use is tested separately; its own people list | 2 |
 
 ## Clean install, time per step (laptop VM, 4 cores, 3 GB)
@@ -80,7 +80,7 @@ Ask the customer's IT for a certificate for the name people will type (their int
 
 | Event, with asks in flight | What they saw | Back after |
 |---|---|---|
-| Reboot, 20 asks | 9 dropped connections, 11 "could not reach" or "busy"; everyone signs in again | 25 s from boot, unsealed at once |
+| Reboot, 20 asks | 9 dropped connections, 11 "could not reach" or "busy"; sign-ins now survive an API restart (12 of 12, 17 s) | 25 s from boot, unsealed at once |
 | Certificate renewal | Nothing: every ask that was accepted was answered | No outage |
 | Vault locked | 12 of 12: "The vault is locked, so I did not give a figure" | 12 s after unseal |
 | Disk full | 12 of 12: "This server cannot write to its disk" | 11 s after space was freed, no restart |
