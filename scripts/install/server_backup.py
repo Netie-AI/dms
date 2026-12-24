@@ -142,7 +142,8 @@ def restore(source: Path) -> None:
             as_postgres("pg_dump", "-Fc", "dms", stdout=out)
         for name in (*STATE_DIRS, "openvault-home"):
             (STATE / name).rename(aside / name)
-            origin = stage / "openvault-home" if name == "openvault-home" else stage / "state" / name
+            inside = name if name == "openvault-home" else f"state/{name}"
+            origin = stage / inside
             shutil.copytree(origin, STATE / name)
         for name in netie.CORTEX_STATE:
             origin = stage / "cortex-state" / name

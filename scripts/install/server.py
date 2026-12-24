@@ -298,13 +298,14 @@ def start_all(server: Server) -> bool:
 
 
 def tenant(server: Server) -> None:
+    name = server.cfg["company"].replace("'", "")
     as_netie(
         'set -a; . /etc/netie/db.env; set +a; export DATABASE_URL="postgresql://dms:'
         '${DMS_DB_PASSWORD}@127.0.0.1:5432/dms" DMS_TENANT_PROVISION=1; '
         "export PYTHONPATH=$PWD/apps/api:$PWD/packages/core:$PWD/packages/cortex_client:"
         "$PWD/packages/executor:$PWD/packages/ledger; "
         f".venv/bin/python scripts/ops/provision_tenant.py "
-        f"--tenant-id {server.cfg['tenant_id']} --name '{server.cfg['company'].replace(chr(39), '')}'",
+        f"--tenant-id {server.cfg['tenant_id']} --name '{name}'",
         DMS,
     )
     run(["runuser", "-u", "postgres", "--", "psql", "-qc", "ALTER ROLE dms NOCREATEROLE;"])
