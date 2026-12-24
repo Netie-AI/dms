@@ -346,6 +346,8 @@ class Install:
             DMS_SSO="1",
             DMS_SSO_BOOTSTRAP_FILE=str(self.secrets / "sso_users.txt"),
             DMS_SQLITE_SOURCE_ROOT=str(self.data / "sources"),
+            # Result files hold customer rows. In the data folder, not shared /tmp.
+            DMS_RESULT_STORE=str(self.data / "results"),
             DATABASE_URL=f"postgresql://dms:{password}@127.0.0.1:{self.port('postgres')}/dms",
             PYTHONPATH=os.pathsep.join(
                 [str(REPO / "apps" / "api")]

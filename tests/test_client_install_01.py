@@ -201,3 +201,12 @@ def test_doctor_names_a_taken_port(tmp_path, monkeypatch, capsys) -> None:
     _, inst = _installed(tmp_path, monkeypatch, running=False, taken=True, vault="open", keys=[])
     assert inst.doctor() is False
     assert "Port 5080 is taken by another program" in capsys.readouterr().out
+
+
+def test_installer_keeps_result_files_in_its_own_folder(tmp_path) -> None:
+    netie = _installer()
+    inst = netie.Install(tmp_path)
+    inst.cfg = {"ports": dict(netie.DEFAULT_PORTS), "tenant_id": "t", "steward_id": "s"}
+    inst.secrets = tmp_path
+    netie.write_private(tmp_path / "db_password", "x")
+    assert inst.dms_env()["DMS_RESULT_STORE"] == str(tmp_path / "results")
