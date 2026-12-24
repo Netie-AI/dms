@@ -65,7 +65,8 @@ def run(cmd: list[str], stdin: str | None = None, cwd: Path | None = None) -> st
 
 
 def as_netie(script: str, cwd: Path = PREFIX, stdin: str | None = None) -> str:
-    return run(["runuser", "-u", USER, "--", "bash", "-c", f"set -e; {script}"], stdin, cwd)
+    as_user = ["runuser", "-u", USER, "--", "env", f"HOME={STATE}"]
+    return run([*as_user, "bash", "-c", f"set -e; {script}"], stdin, cwd)
 
 
 def own(path: Path, mode: int) -> None:
