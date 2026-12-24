@@ -557,6 +557,10 @@ def _run_loop(state: _InplaceState, chat: Chat) -> float:
                 break
             state.seen_calls.add(key)
             payload, is_err, done = _dispatch_tool(state, call)
+            if state.repeat_ok:
+                # Told something about the statement: sending it again is a decision.
+                state.seen_calls.discard(key)
+                state.repeat_ok = False
             state.messages.append(_tool_result(call, payload, is_err))
             answered += 1
             if done:
@@ -801,6 +805,7 @@ def _handle_run_sql(
             res.sql_used, _space_source(state.catalog), told=told
         ),
         sql=statement,
+        key=key,
     )
     if unread:
         return unread
@@ -1135,6 +1140,8 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             return _stamp_meta(_restore(env, text=text, rows=[], served=False), state)
 
         beside = " ".join(item.line() for item in state.notices)
+        if state.left_out is not None:
+            beside = f"{beside} {state.left_out.left_out_line()}".strip()
         served_rows = _served_rows(state)
         said = say_each_currency(_served_text(state).strip(), served_rows, str(res.sql_used or ""))
         served_text = personal_output.say_withheld(state, f"{said}\n{beside}".strip())

@@ -1327,6 +1327,7 @@ class _Loop:
         self.unread_sql = ""
         self.unread_told: Finding | None = None
         self.left_out: Finding | None = None
+        self.undecided_told = False
         self.may_leave_out = False
         self._pending_basis: list[str] = []
         self.sql_nudge_asked = False
@@ -1830,6 +1831,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             told=told,
         ),
         sql=statement,
+        key=key,
     )
     if refused:
         return refused
@@ -1985,7 +1987,12 @@ def _tell_once(state: _Loop, key: str, behind: Behind) -> str:
 
 
 def _unread_cells(
-    state: _Loop, *, peek: bool, find: Callable[[Finding | None], Finding | None], sql: str
+    state: _Loop,
+    *,
+    peek: bool,
+    find: Callable[[Finding | None], Finding | None],
+    sql: str,
+    key: str,
 ) -> tuple[str, bool, bool] | None:
     """PARSE-COVERAGE-02 (dms#947): refuse a figure that leaves a filled cell out.
 
@@ -2007,6 +2014,17 @@ def _unread_cells(
         return None
     if state.may_leave_out and found.can_leave_out:
         state.left_out = found
+        return None
+    if found.kind == "undecided":
+        # Every cell was read. The writer hears once that M may be a size, and whatever it
+        # then sends is served with a line that says how M was read.
+        if not peek and not (found.as_size or state.undecided_told or state.picked):
+            state.undecided_told = state.repeat_ok = True
+            state.seen_sql.discard(key)
+            state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
+            return json.dumps({"error": found.hint()}), True, False
+        if not peek:
+            state.unread, state.left_out = None, found
         return None
     state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
     told = json.dumps({"error": found.hint()})

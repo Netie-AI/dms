@@ -21,8 +21,11 @@ question text and knows no column, table or data set:
 4. ``text_numbers.read_cell`` reads each of those cells a second way. A cell with no value
    was dropped, a cell with another value was misread (67.10 cast to 67 is one), and two
    currencies, or debits and credits, cannot be added. A blank cell is not a dropped cell.
-5. ``cost > '1000'`` on a column of numbers compares text. It is refused when some cell falls
-   on the other side than its number does. ``=`` and ``<>`` are left alone.
+5. ``cost > '1000'`` on a column of numbers compares text, and ``MAX(cost)`` or ``ORDER BY
+   cost LIMIT 1`` ranks it. Refused when a cell falls on the other side, or another cell comes
+   first, than the numbers say. ``=`` and ``<>`` are left alone.
+6. ``1.2M`` with no currency and no other size in the column is 1.2 or 1.2 million. The writer
+   is told once, and the figure says which was taken.
 
 A column that is not text costs no query. Text where every cell is a plain number costs one
 for each distinct thing read. A probe that cannot run falls back to the whole column; when
@@ -30,11 +33,10 @@ that cannot run either, or finds something, the figure is not served (fail close
 
 On by default. ``DMS_PARSE_COVERAGE=0`` turns it off: no probe runs and no text changes.
 
-Not covered: MAX, MIN or ORDER BY over text with no cast (TEXT-FIGURE-01 class A), text
-compared with another column, ``LIKE '2024%'`` on dates written two ways, a cast in a JOIN
-condition or a PIVOT, dates that parse two ways (03/04/2024), a column of ``1.2M`` where no
-cell carries a currency, and a column that writes ``1.200`` for 1200 with no other cell
-showing which it is.
+Not covered: a second ORDER BY key that is raw text, a sorted list with no LIMIT, ``LIKE
+'2024%'`` on dates written two ways, a cast in a JOIN condition or a PIVOT, dates that parse
+two ways (03/04/2024), and a column that writes ``1.200`` for 1200 with no other cell showing
+which it is.
 """
 
 from __future__ import annotations
@@ -68,6 +70,8 @@ REASON_NO_PARSEABLE_VALUE = "no_parseable_value"
 
 #: Distinct odd cells one probe reads. More: not checked, so not served.
 _CELLS_READ = 200_000
+#: Cells read first to see that a ranked or compared column holds names, not numbers.
+_SAMPLE = 200
 #: Example cells a sentence names.
 _EXAMPLES = 3
 _DIGITS = "0123456789"
@@ -112,6 +116,9 @@ class Finding:
     #: "none": a group with no readable cell. "unread": some cells were not read.
     #: "mixed": two currencies or units in one figure. "filter": a condition on the cast (or
     #: a list that shows it) met cells it could not read. "text": numbers compared as text.
+    #: "rank": numbers ranked as text, ``cells`` is (what came first, what should have).
+    #: "undecided": every cell was read, and ``1.2M`` may be 1.2 or 1.2 million. Not a
+    #: refusal: the figure is served and says which was taken (``note``).
     kind: str
     output: str
     #: ``relation.column``, or a phrase when it is not one column.
@@ -131,6 +138,10 @@ class Finding:
     cells: tuple[str, ...] = field(default=(), repr=False)
     #: The WHERE conditions of the SELECT that was checked, as text.
     conditions: frozenset[str] = field(default=frozenset(), repr=False)
+    #: "undecided" only: the SQL read the suffix as a size.
+    as_size: bool = False
+    #: "mixed" only: the cells were ranked, not added.
+    ranked: bool = False
 
     @property
     def unread(self) -> int:
@@ -170,13 +181,15 @@ class Finding:
         if self.kind == "mixed":
             return (
                 f"that column holds amounts written in {_and(self.marks)}, which cannot be "
-                "added into one figure"
+                f"{'ranked together' if self.ranked else 'added into one figure'}"
             )
         shown = self.examples()
         such = f", for example {_quoted(shown)}" if shown else ""
         if self.kind == "filter":
             cells = "1 cell" if self.unread == 1 else f"{self.unread} cells"
             return f"{cells} there could not be compared as {self._as()}{such}"
+        if self.kind == "rank":
+            return f"its cells are ranked as text, not as numbers{self._swapped()}"
         if self.kind == "text":
             return f"{self.unread} of its cells compare as text, not as a number{such}"
         return (
@@ -184,11 +197,26 @@ class Finding:
             f"{self._how()}as {self._as()}{such}"
         )
 
+    def _swapped(self) -> str:
+        shown = self.examples()
+        if len(self.cells) != 2 or len(shown) != 2:
+            return ""
+        return f", so '{self.cells[0]}' came where '{self.cells[1]}' should be"
+
     def _how(self) -> str:
         return "correctly " if self.misread else ""
 
     def hint(self) -> str:
         """What the writer model is told, once."""
+        if self.kind == "undecided":
+            return (
+                f"{REASON_NO_PARSEABLE_VALUE}: {self.output} reads {self.source}, which writes "
+                f"{_quoted(self.marks)} after numbers, and the SQL read them as if the letter "
+                "were not there. Nothing in the column says whether it means millions or "
+                "billions, or a unit. If a definition or the column name says it is a size, "
+                "multiply. If not, send the same SQL again: DMS says beside the figure how "
+                "the letter was read."
+            )
         if self.kind == "mixed":
             return (
                 f"{REASON_NO_PARSEABLE_VALUE}: {self.output} reads {self.source}, and "
@@ -197,6 +225,8 @@ class Finding:
             )
         if self.kind == "filter":
             told = f"{self.unread} of the cells it reads there did not come out as {self._as()}"
+        elif self.kind == "rank":
+            told = f"its cells are ranked as text{self._swapped()}: rank the number each states"
         elif self.kind == "text":
             told = (
                 f"{self.unread} of its cells compare as text, where '900' is more than '1000'"
@@ -209,7 +239,7 @@ class Finding:
                 f"{self._as()} or came out as a different one"
             )
         shown = self.examples()
-        such = f": {_quoted(shown)}" if shown else ""
+        such = f": {_quoted(shown)}" if shown and self.kind != "rank" else ""
         return (
             f"{REASON_NO_PARSEABLE_VALUE}: {self.output} reads {self.source}, and {told}{such}. "
             "The figure would be wrong, so it was not used. Write SQL that reads every way "
@@ -223,12 +253,17 @@ class Finding:
         if self.kind == "mixed":
             return (
                 f"The column {self.name} holds amounts written in {_and(self.marks)}, which "
-                "cannot be added together, so I did not give a figure. Ask for one of them, or "
-                "for a separate figure for each."
+                f"cannot be {'ranked' if self.ranked else 'added'} together, so I did not give a "
+                "figure. Ask for one of them, or for a separate figure for each."
             )
         shown = self.examples()
         such = f", for example {_quoted(shown)}" if shown else ""
         cells = "1 cell" if self.unread == 1 else f"{self.unread} cells"
+        if self.kind == "rank":
+            return (
+                f"I did not give a figure, because {self.name} was ranked as text, not as a "
+                f"number{self._swapped()}. Ask again, and say that {self.name} holds numbers."
+            )
         if self.kind == "text":
             return (
                 f"I did not give a figure, because {self.name} was compared as text, not as a "
@@ -273,7 +308,14 @@ class Finding:
         return self.kind in {"none", "unread"} and not self.stated and self.unread < self.filled
 
     def left_out_line(self) -> str:
-        """Said beside a figure the person chose to take without the cells."""
+        """Said beside a figure the person chose to take without the cells, or one that
+        rests on how a letter was read."""
+        if self.kind == "undecided":
+            taken = "as a size, millions or billions" if self.as_size else "as a unit, not a size"
+            return (
+                f"{_and(self.marks)} after a number in {self.name} was read {taken}. The data "
+                "does not say which it is."
+            )
         shown = self.examples()
         such = f" ({_quoted(shown)})" if shown else ""
         cells = "cell" if self.unread == 1 else "cells"
@@ -972,10 +1014,15 @@ def _may_read(root: Any, *, silent: bool) -> bool:
             return True
         if isinstance(node, exp.Anonymous) and node.name.upper() == "TRY_STRPTIME":
             return True
-        if isinstance(node, _ORDERED) and any(
-            _numeric_literal(side, silent=silent) is not None
-            for side in (node.this, *(node.args.get(k) for k in ("expression", "low", "high")))
+        if isinstance(node, _ORDERED) and (
+            all(_columns(side) for side in (node.this, node.args.get("expression")))
+            or any(
+                _numeric_literal(side, silent=silent) is not None
+                for side in (node.this, *(node.args.get(k) for k in ("expression", "low", "high")))
+            )
         ):
+            return True
+        if isinstance(node, exp.Max | exp.Min | exp.ArgMax | exp.ArgMin | exp.Order):
             return True
     return silent
 
@@ -1265,14 +1312,17 @@ def _targets(stmt: _Statement) -> list[_Target]:
 
 @dataclass(frozen=True)
 class _Compared:
-    """Text compared with a quoted number: ``cost > '1000'``."""
+    """Text compared with a quoted number (``cost > '1000'``) or with other text
+    (``cost > budget``)."""
 
     scope: Scope
     output: str
     test: exp.Expression
     side: exp.Expression
-    #: What the numbers would answer.
-    truth: Callable[[float], bool]
+    #: The other column, when it is not a literal.
+    other: exp.Expression | None
+    #: What the numbers would answer. The second one is unused beside a literal.
+    truth: Callable[[float, float], bool]
     conds: list[exp.Expression]
     relation: str | None
     column: str | None
@@ -1291,47 +1341,84 @@ def _compared(stmt: _Statement) -> list[_Compared]:
             if test.find_ancestor(exp.Select) is not select or _aggregated(test):
                 continue
             side, truth = _truth(test, silent=silent)
-            if side is None or truth is None or not _hands_text(side):
+            other: exp.Expression | None = None
+            if side is None and type(test) in _OPS and _columns(test.expression):
+                side, other, truth = test.this, test.expression, _OPS[type(test)]
+            if side is None or truth is None:
                 continue
-            cols = {c.sql().lower(): c for c in _columns(side)}
-            if len(cols) != 1 or any(_is_cast(n) for n in side.walk()):
-                continue
-            col = next(iter(cols.values()))
-            if not stmt._text(col, scope):
+            col = _text_column(stmt, side, scope)
+            if col is None or (other is not None and _text_column(stmt, other, scope) is None):
                 continue
             based = stmt.base(col, scope)
             kept = [c for c in base if not any(n is test for n in c.walk())]
             name = select.expressions[0].alias_or_name if select.expressions else ""
             out.append(
                 _Compared(
-                    scope, name or "this figure", test, side, truth, kept,
+                    scope, name or "this figure", test, side, other, truth, kept,
                     based[0] if based else None, based[1] if based else None,
                 )
             )
     return out
 
 
+_OPS: dict[type, Callable[[float, float], bool]] = {
+    exp.GT: operator.gt, exp.GTE: operator.ge, exp.LT: operator.lt, exp.LTE: operator.le,
+}  # fmt: skip
+
+
+def _text_column(stmt: _Statement, side: Any, scope: Scope) -> exp.Column | None:
+    """The one text column whose own text ``side`` hands on, uncast. None: not that."""
+    if not isinstance(side, exp.Expression) or _aggregated(side) or side.find(exp.Query):
+        return None
+    if not _hands_text(side) or any(_is_cast(n) for n in side.walk()):
+        return None
+    leaves = _arms(side) if isinstance(side, exp.Case | exp.If) else [side]
+    cols = {c.sql().lower(): c for leaf in leaves for c in _columns(leaf)}
+    if len(cols) != 1:
+        return None
+    col = next(iter(cols.values()))
+    return col if stmt._text(col, scope) else None
+
+
 def _truth(
     test: exp.Expression, *, silent: bool
-) -> tuple[exp.Expression | None, Callable[[float], bool] | None]:
+) -> tuple[exp.Expression | None, Callable[[float, float], bool] | None]:
     """(the text side, the comparison read as numbers)."""
     if isinstance(test, exp.Between):
         low = _numeric_literal(test.args.get("low"), silent=silent)
         high = _numeric_literal(test.args.get("high"), silent=silent)
         if low is None or high is None:
             return None, None
-        return test.this, lambda v: low <= v <= high
-    ops: dict[type, Callable[[float, float], bool]] = {
-        exp.GT: operator.gt, exp.GTE: operator.ge, exp.LT: operator.lt, exp.LTE: operator.le,
-    }
-    op = ops[type(test)]
+        return test.this, lambda v, _: low <= v <= high
+    op = _OPS[type(test)]
     right = _numeric_literal(test.expression, silent=silent)
     if right is not None:
-        return test.this, lambda v: op(v, right)
+        return test.this, lambda v, _: op(v, right)
     left = _numeric_literal(test.this, silent=silent)
     if left is not None:
-        return test.expression, lambda v: op(left, v)
+        return test.expression, lambda v, _: op(left, v)
     return None, None
+
+
+def _states(cell: Any, *, money: bool) -> Reading | None:
+    """The number a cell states, a code or a word with a number in it stating none."""
+    reading = read_cell(str(cell), money=money)
+    return reading if reading is not None and reading.known_mark else None
+
+
+def _names_only(
+    stmt: _Statement, select: exp.Select, side: exp.Expression, conds: list[exp.Expression]
+) -> bool:
+    """A first look at a few cells: none states a number, so text order is the right order.
+
+    It keeps ``ORDER BY name LIMIT 10`` over a long table to one short read."""
+    inner = exp.Select().select(exp.alias_(_varchar(side), "__pc_c", quoted=True))
+    built = _select_from(select, inner).where(_all([*conds, _filled(side)])).limit(_SAMPLE)
+    ctes = stmt.withs(select)
+    if ctes:
+        built.set("with_" if "with_" in built.arg_types else "with", exp.With(expressions=ctes))
+    rows = stmt.source.run(str(built.sql(dialect=stmt.source.dialect)))
+    return all(_states(r[0], money=False) is None for r in rows)
 
 
 def _judge_text(stmt: _Statement, c: _Compared) -> Finding | None:
@@ -1340,44 +1427,51 @@ def _judge_text(stmt: _Statement, c: _Compared) -> Finding | None:
     ``'300' > '1000'`` is true and ``'1,200' > '1000'`` is false. A column that mostly holds
     something else (codes, names) is compared as text on purpose.
     """
-    inner = exp.Select().select(
-        exp.alias_(_varchar(c.side), "__pc_c", quoted=True),
-        exp.alias_(
-            exp.Case()
-            .when(exp.paren(c.test.copy()), exp.Literal.number(1))
-            .else_(exp.Literal.number(0)),
-            "__pc_t",
-            quoted=True,
-        ),
+    select = c.scope.expression
+    sides = [c.side] if c.other is None else [c.side, c.other]
+    if any(_names_only(stmt, select, side, c.conds) for side in sides):
+        return None
+    names = [f"__pc_c{i}" for i in range(len(sides))]
+    inner = exp.Select()
+    for name, side in zip(names, sides, strict=True):
+        inner.append("expressions", exp.alias_(_varchar(side), name, quoted=True))
+    said_true = exp.Case().when(exp.paren(c.test.copy()), exp.Literal.number(1))
+    inner.append(
+        "expressions", exp.alias_(said_true.else_(exp.Literal.number(0)), "__pc_t", quoted=True)
     )
+    filled_in = [_filled(side) for side in sides]
     rows = stmt.source.run(
-        _grouped_sql(stmt, c.scope.expression, inner, [*c.conds, _filled(c.side)],
-                     ["__pc_c", "__pc_t"])
+        _grouped_sql(stmt, select, inner, [*c.conds, *filled_in], [*names, "__pc_t"])
     )
+    filled = stated = 0
+    numbers = [0] * len(sides)
+    bad: dict[str, int] = {}
+    marks: set[str] = set()
+    money = [_money(str(r[i]) for r in rows) for i in range(len(sides))]
+    for *cells, said, n in rows:
+        readings = [_states(v, money=m) for v, m in zip(cells, money, strict=True)]
+        filled += n
+        for i, reading in enumerate(readings):
+            numbers[i] += n if reading is not None else 0
+        left, right = readings[0], readings[-1]
+        if left is None or right is None:
+            wrong = bool(said)
+        else:
+            if c.other is not None and left.money and right.money and left.mark != right.mark:
+                marks |= {str(left.mark), str(right.mark)}
+            wrong = not any(
+                c.truth(v, w) == bool(said) for v in left.values for w in right.values
+            )
+        if wrong:
+            text = str(cells[0]).strip()
+            bad[text] = bad.get(text, 0) + n
+            stated += n if left is not None else 0
+    if any(2 * k < filled for k in numbers) or not (bad or marks):
+        return None
     if len(rows) > _CELLS_READ:
         raise Unchecked(c.output)
-    filled = numbers = stated = 0
-    bad: dict[str, int] = {}
-    money = _money(str(r[0]) for r in rows)
-    for cell, said, n in rows:
-        text = str(cell).strip()
-        reading = read_cell(text, money=money)
-        if reading is not None and not reading.known_mark:
-            reading = None
-        filled += n
-        numbers += n if reading is not None else 0
-        wrong = (
-            bool(said)
-            if reading is None
-            else not any(c.truth(v) == bool(said) for v in reading.values)
-        )
-        if wrong:
-            bad[text] = bad.get(text, 0) + n
-            stated += n if reading is not None else 0
-    if not bad or 2 * numbers < filled:
-        return None
     return Finding(
-        kind="text",
+        kind="mixed" if marks else "text",
         output=c.output,
         source=f"{c.relation}.{c.column}" if c.column else "the column it reads",
         relation=c.relation,
@@ -1387,14 +1481,213 @@ def _judge_text(stmt: _Statement, c: _Compared) -> Finding | None:
         dropped=0,
         misread=sum(bad.values()),
         stated=stated,
+        marks=tuple(sorted(marks)),
         cells=tuple(sorted(bad, key=lambda k: (-bad[k], k))),
         conditions=frozenset(k.sql() for k in c.conds),
+        ranked=bool(marks),
     )
 
 
+@dataclass(frozen=True)
+class _Rank:
+    """Rows picked by the order of raw text: ``MAX(cost)``, ``ORDER BY cost LIMIT 3``."""
+
+    scope: Scope
+    output: str
+    side: exp.Expression
+    descending: bool
+    #: The places of the order that are used. None: every place (a window's rank).
+    start: int
+    stop: int | None
+    conds: list[exp.Expression]
+    #: Each group is ranked on its own.
+    keys: list[exp.Expression]
+    #: ``ORDER BY MAX(cost)``: the ranked cells are one a group of this SELECT.
+    grouped: bool
+    relation: str | None
+    column: str | None
+
+
+def _whole(node: Any) -> int | None:
+    value = node.expression if isinstance(node, exp.Limit | exp.Offset) else None
+    return int(value.name) if isinstance(value, exp.Literal) and value.name.isdigit() else None
+
+
+def _ranked(stmt: _Statement) -> list[_Rank]:
+    out: list[_Rank] = []
+    seen: set[tuple[Any, ...]] = set()
+
+    def add(
+        scope: Scope,
+        output: str,
+        side: Any,
+        descending: bool,
+        places: tuple[int, int | None],
+        conds: list[exp.Expression],
+        keys: list[exp.Expression],
+    ) -> None:
+        grouped = isinstance(side, exp.Expression) and _aggregated(side)
+        raw = _picked(side) if grouped else side
+        if grouped and not isinstance(side, (exp.Max, exp.Min, exp.AnyValue, exp.IgnoreNulls)):
+            return
+        col = _text_column(stmt, raw, scope)
+        if col is None:
+            return
+        mark = (id(scope.expression), side.sql(), descending, places,
+                tuple(c.sql() for c in conds), tuple(k.sql() for k in keys))
+        if mark in seen:
+            return
+        seen.add(mark)
+        based = stmt.base(col, scope)
+        out.append(
+            _Rank(scope, output, side, descending, places[0], places[1], conds, keys, grouped,
+                  based[0] if based else None, based[1] if based else None)
+        )
+
+    for scope in stmt.scopes:
+        select = scope.expression
+        if not isinstance(select, exp.Select):
+            continue
+        where = select.args.get("where")
+        base = _conjuncts(where.this if where else None)
+        keys = [k for k in _group_keys(select) if not _aggregated(k)]
+        first = select.expressions[0].alias_or_name if select.expressions else ""
+        first = first or "this figure"
+        for agg in select.find_all(exp.Max, exp.Min, exp.ArgMax, exp.ArgMin, exp.First, exp.Last):
+            if agg.find_ancestor(exp.Select) is not select:
+                continue
+            home = agg.find_ancestor(exp.Alias)
+            output = home.alias if home is not None else first
+            conds, at = list(base), agg.parent
+            while isinstance(at, exp.IgnoreNulls | exp.RespectNulls):
+                at = at.parent
+            if isinstance(at, exp.Filter):
+                conds += _conjuncts(at.expression.this)
+                at = at.parent
+            split = list(keys)
+            if isinstance(at, exp.Window):
+                split += list(at.args.get("partition_by") or [])
+            top = (0, 1)
+            if isinstance(agg, exp.ArgMax | exp.ArgMin):
+                add(scope, output, agg.expression, isinstance(agg, exp.ArgMax), top, conds, split)
+            elif isinstance(agg, exp.Max | exp.Min):
+                side = agg.this
+                if isinstance(side, exp.Distinct) and side.expressions:
+                    side = side.expressions[0]
+                add(scope, output, side, isinstance(agg, exp.Max), top, conds, split)
+            elif isinstance(agg.this, exp.Order) and agg.this.expressions:
+                by = agg.this.expressions[0]
+                last = isinstance(agg, exp.Last)
+                add(scope, output, by.this, bool(by.args.get("desc")) != last, top, conds, split)
+        for window in select.find_all(exp.Window):
+            order = window.args.get("order")
+            if order is None or window.find_ancestor(exp.Select) is not select:
+                continue
+            by = order.expressions[0]
+            add(scope, first, by.this, bool(by.args.get("desc")), (0, None), base,
+                list(window.args.get("partition_by") or []))
+        order, limit = select.args.get("order"), _whole(select.args.get("limit"))
+        if order is not None and limit is not None:
+            skip = _whole(select.args.get("offset")) or 0
+            add(scope, first, _order_keys(select)[0], bool(order.expressions[0].args.get("desc")),
+                (skip, skip + limit), base, [])
+    return out
+
+
+def _judge_rank(stmt: _Statement, r: _Rank) -> Finding | None:
+    """The text order puts another number in a place than the numbers do.
+
+    ``'90'`` is the last of 300, 1200 and 90 as text. Judged on the places that are used, so
+    years and padded codes, which sort alike both ways, are served.
+    """
+    select = r.scope.expression
+    raw = _picked(r.side) if r.grouped else r.side
+    if _names_only(stmt, select, raw, r.conds):
+        return None
+    names = [f"__pc_g{i}" for i in range(len(r.keys))]
+    inner = exp.Select()
+    for name, key in zip(names, r.keys, strict=True):
+        inner.append("expressions", exp.alias_(key.copy(), name, quoted=True))
+    cell = exp.cast(r.side.copy(), "VARCHAR")
+    inner.append("expressions", exp.alias_(cell, "__pc_c", quoted=True))
+    if r.grouped:
+        by = _group_keys(select)
+        if by:
+            inner.set("group", exp.Group(expressions=[k.copy() for k in by]))
+        if select.args.get("having") is not None:
+            inner.set("having", select.args["having"].copy())
+    kept = [*r.conds, exp.not_(_null(raw))]
+    rows = stmt.source.run(_grouped_sql(stmt, select, inner, kept, [*names, "__pc_c"]))
+    money = _money(str(row[-2]) for row in rows if row[-2] is not None)
+    groups: dict[tuple[str, ...], list[tuple[str, Reading | None, int]]] = {}
+    filled = numbers = 0
+    for *group, text, n in rows:
+        if text is None:
+            continue
+        reading = _states(text, money=money)
+        groups.setdefault(tuple(str(k) for k in group), []).append((str(text), reading, n))
+        if str(text).strip():
+            filled += n
+            numbers += n if reading is not None else 0
+    if 2 * numbers < filled or not numbers:
+        return None
+    base = {
+        "output": r.output,
+        "source": f"{r.relation}.{r.column}" if r.column else "the column it reads",
+        "relation": r.relation,
+        "column": r.column,
+        "temporal": False,
+        "filled": filled,
+        "dropped": 0,
+        "misread": 0,
+        "conditions": frozenset(c.sql() for c in r.conds),
+    }
+    if len(rows) > _CELLS_READ:
+        # Too many to rank a second way. That the SQL ranks numbers as text is certain.
+        return Finding(kind="rank", stated=1, **base)  # type: ignore[arg-type]
+    for cells in groups.values():
+        units = {g.mark or "" for _t, g, _n in cells if g is not None}
+        if len(units - {""}) > 1 or units == {PERCENT, ""}:
+            marks = tuple(sorted(units - {""})) if len(units - {""}) > 1 else (PERCENT, "")
+            return Finding(kind="mixed", marks=marks, ranked=True, **base)  # type: ignore[arg-type]
+        swaps = [_swap(cells, r, at) for at in (0, -1)]
+        if all(s is not None for s in swaps):
+            return Finding(kind="rank", stated=1, cells=swaps[0] or (), **base)  # type: ignore[arg-type]
+    return None
+
+
+def _swap(
+    cells: list[tuple[str, Reading | None, int]], r: _Rank, at: int
+) -> tuple[str, ...] | None:
+    """(the cell in a used place, the one its number belongs to), or None: no difference.
+
+    ``at``: which reading of an undecided cell to take, the same one for every cell."""
+
+    def places(ranked: list[tuple[str, float | None, int]]) -> list[tuple[str, float | None]]:
+        out: list[tuple[str, float | None]] = []
+        for text, value, n in ranked:
+            room = n if r.stop is None else min(n, r.stop - len(out))
+            out += [(text, value)] * (1 if r.stop is None else room)
+            if r.stop is not None and len(out) >= r.stop:
+                break
+        return out[r.start :]
+
+    read = [(t, g.values[at] if g is not None else None, n) for t, g, n in cells]
+    by_text = places(sorted(read, key=lambda c: c[0], reverse=r.descending))
+    known = [c for c in read if c[1] is not None]
+    by_number = places(sorted(known, key=lambda c: c[1] or 0.0, reverse=r.descending))
+    for i, (text, value) in enumerate(by_text):
+        right = by_number[i] if i < len(by_number) else None
+        if right is None:
+            continue  # fewer numbers than places: the rest of the list is the rest
+        if value is None or value != right[1]:
+            return text.strip(), right[0].strip()
+    return None
+
+
 def _money(cells: Iterable[str]) -> bool:
-    """Some cell carries a currency mark, so the column is money."""
-    return any((r := read_cell(c)) is not None and r.money for c in cells)
+    """Some cell carries a currency mark or a plain size, so an M after a number is a size."""
+    return any((r := read_cell(c)) is not None and (r.money or r.sized) for c in cells)
 
 
 def _probe_sql(
@@ -1496,13 +1789,20 @@ def _grouped_sql(
     names: list[str],
 ) -> str:
     """``inner``'s columns over the rows ``select`` reads, each distinct row with its count."""
+    return _counted_sql(
+        stmt, _select_from(select, inner).where(_all(rows)), names, stmt.withs(select)
+    )
+
+
+def _select_from(select: exp.Select, inner: exp.Select) -> exp.Select:
+    """``inner`` over the FROM and JOINs of ``select``."""
     from_ = select.args.get("from_") or select.args.get("from")
     if from_ is None:
         raise Unchecked
     inner = inner.from_(from_.this.copy())
     inner.set("joins", [j.copy() for j in select.args.get("joins") or []])
     inner.set("laterals", [j.copy() for j in select.args.get("laterals") or []])
-    return _counted_sql(stmt, inner.where(_all(rows)), names, stmt.withs(select))
+    return inner
 
 
 def _counted_sql(
@@ -1544,6 +1844,7 @@ def _judge(
     money = _money(str(row[-4]) for row in rows if row[-4] is not None)
     #: group -> which side of the account -> the signs the SQL gave it
     sides: dict[tuple[Any, ...], dict[str, set[bool]]] = {}
+    letters: dict[str, bool] = {}  # an undecided letter -> read as a size
     for row in rows:
         *key, state, cell, value, whole, n = row
         group = tuple(str(k) for k in key)
@@ -1580,6 +1881,9 @@ def _judge(
             agrees(reading, got, step=t.atom.step)
             or (state == 0 and agrees(reading, full, step=t.atom.step))
         )
+        if right and reading is not None and reading.undecided:
+            used = full if state == 0 and full is not None else got
+            letters[text[-1]] = used is not None and abs(used) > 10 * abs(reading.values[0])
         if t.arg is None and (right or reading is None or not reading.known_mark):
             # Only the filter reads this cell. A cell that states no number is not one
             # the filter should have kept.
@@ -1629,6 +1933,10 @@ def _judge(
                             marks=named, **base),  # type: ignore[arg-type]
                     False,
                 )
+    if not bad and letters and not (comma and not dots):
+        note = Finding(kind="undecided", filled=filled, dropped=0, misread=0,
+                       marks=tuple(sorted(letters)), as_size=all(letters.values()), **base)  # type: ignore[arg-type]
+        return note, False
     if not bad:
         return None, comma and not dots
     cells = tuple(sorted(bad, key=lambda c: (-bad[c], c)))
@@ -1661,15 +1969,17 @@ def check(sql: str, source: Source, *, told: Finding | None = None) -> Finding |
         stmt.prepare()
         targets = _targets(stmt)
         compared = _compared(stmt)
+        ranked = _ranked(stmt)
     except Exception as exc:  # noqa: BLE001 - a statement we cannot walk is not vouched for
         raise Unchecked from exc
-    if not targets and not compared:
+    if not targets and not compared and not ranked:
         return None
     if source.prepare is not None:
         try:
             source.prepare(stmt.scopes)
         except Exception as exc:  # noqa: BLE001
-            raise Unchecked((targets or compared)[0].output) from exc
+            raise Unchecked((targets or compared or ranked)[0].output) from exc
+    note: Finding | None = None
     for t in targets:
         try:
             found = _run(stmt, t, told, column_only=False)
@@ -1678,16 +1988,21 @@ def check(sql: str, source: Source, *, told: Finding | None = None) -> Finding |
                 found = _run(stmt, t, told, column_only=True)
             except Exception as exc:  # noqa: BLE001 - a probe that cannot finish proves nothing
                 raise Unchecked(t.output) from exc
-        if found is not None:
+        if found is not None and found.kind == "undecided":
+            note = note or found
+        elif found is not None:
             return found
-    for c in compared:
+    checks: list[_Compared | _Rank] = [*compared, *ranked]
+    for item in checks:
         try:
-            found = _judge_text(stmt, c)
+            found = (
+                _judge_text(stmt, item) if isinstance(item, _Compared) else _judge_rank(stmt, item)
+            )
         except Exception as exc:  # noqa: BLE001 - see above
-            raise Unchecked(c.output) from exc
+            raise Unchecked(item.output) from exc
         if found is not None:
             return found
-    return None
+    return note
 
 
 def _run(
@@ -1903,7 +2218,8 @@ def no_parseable_value_reason(
         found = lake_finding(sql, warehouse, grantable=grantable, dialect=dialect)
     except Unchecked as exc:
         return unchecked_reason(exc.output)
-    return None if found is None else found.reason()
+    # ``undecided`` is a note beside the figure. These doors have no place for one.
+    return None if found is None or found.kind == "undecided" else found.reason()
 
 
 __all__ = [
