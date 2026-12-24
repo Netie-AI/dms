@@ -74,9 +74,8 @@ def test_pinned_asks_for_the_pin_and_accepts_it(
 ) -> None:
     _pin(monkeypatch, tmp_path, model=PINNED)
     sent: list[str] = []
-    reply = _ask(_model(sent, {"*": (200, f"claude-code/{PINNED}-20260929")}))
+    _ask(_model(sent, {"*": (200, PINNED)}))
     assert sent == [PINNED]
-    assert "model_fallback" not in reply
 
 
 @pytest.mark.parametrize("served", ["claude-haiku-5-5", None])
@@ -95,9 +94,10 @@ def test_gone_pin_uses_last_good_and_says_so(
 ) -> None:
     _pin(monkeypatch, tmp_path, model=PINNED, last_good=OLD)
     sent: list[str] = []
-    reply = _ask(_model(sent, {PINNED: (status, None), OLD: (200, OLD)}))
+    with model_pin.noting_fallback() as notes:
+        _ask(_model(sent, {PINNED: (status, None), OLD: (200, OLD)}))
     assert sent == [PINNED, OLD]
-    assert reply["model_fallback"] == f"{PINNED} -> {OLD}"
+    assert notes == [f"{PINNED} -> {OLD}"]
 
 
 def test_gone_pin_with_no_last_good_never_walks_to_another_model(
@@ -121,3 +121,62 @@ def test_a_pin_file_that_cannot_be_read_refuses(
     with pytest.raises(ov_chat.OvModelPin) as raised:
         _ask(_model([], {"*": (200, PINNED)}))
     assert raised.value.code == ov_chat.CODE_MODEL_PIN_INVALID
+
+
+@pytest.mark.parametrize(
+    ("pin", "served"),
+    [
+        ("claude-sonnet-4-20250514", "claude-sonnet-4-20261201"),
+        ("claude-sonnet-4-20250514", "claude-sonnet-4"),
+        ("openai/llama-3", "evil/llama-3"),
+        ("claude-sonnet-5-6", "claude-sonnet-5-6-mini"),
+    ],
+)
+def test_only_the_exact_id_is_the_pinned_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pin: str, served: str
+) -> None:
+    _pin(monkeypatch, tmp_path, model=pin)
+    with pytest.raises(ov_chat.OvModelPin):
+        _ask(_model([], {"*": (200, served)}))
+
+
+def test_an_alias_counts_only_when_the_pin_file_names_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "model_pin.json"
+    path.write_text(json.dumps({"model": PINNED, "aliases": {PINNED: [f"host/{PINNED}"]}}))
+    monkeypatch.setenv(model_pin.PIN_ENV, str(path))
+    assert _ask(_model([], {"*": (200, f"host/{PINNED}")}))
+
+
+def test_a_nameless_reply_is_not_given_the_asked_name() -> None:
+    reply = _ask(_model([], {"*": (200, None)}))
+    assert not reply.get("served_model")
+    assert not str(reply.get("model") or "")
+
+
+def test_a_lane_that_cannot_say_so_refuses_the_stand_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _pin(monkeypatch, tmp_path, model=PINNED, last_good=OLD)
+    sent: list[str] = []
+    with pytest.raises(ov_chat.OvModelPin) as raised:
+        ov_chat.post_chat(
+            {"messages": []},
+            egress=ov_chat.Egress(role="sql", sends=frozenset({ov_chat.Sends.QUESTION})),
+            post=_model(sent, {PINNED: (404, None), OLD: (200, OLD)}),
+        )
+    assert raised.value.code == ov_chat.CODE_MODEL_GONE and sent == [PINNED]
+
+
+@pytest.mark.parametrize("lane", ["ml_studio_and_forecast"])
+def test_the_studio_and_forecast_model_call_refuses_the_stand_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, lane: str
+) -> None:
+    import httpx
+    from dms_executor.ai_floor_direct import ov_chat as studio_chat
+
+    _pin(monkeypatch, tmp_path, model=PINNED, last_good=OLD)
+    monkeypatch.setattr(httpx, "post", _model([], {PINNED: (404, None), OLD: (200, OLD)}))
+    with pytest.raises(ov_chat.OvCallError):
+        studio_chat("sql", [{"role": "user", "content": "q"}], timeout=5.0)

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from dms_core.ids import mint_id
+from dms_core.model_pin import says_fallback
 from dms_core.people_map import space_map_store
 from dms_core.request_owner import sign_in_on
 
@@ -428,6 +429,7 @@ def _inplace_tools() -> list[dict[str, Any]]:
     ]
 
 
+@says_fallback
 def run_inplace_ask(
     question: str,
     *,

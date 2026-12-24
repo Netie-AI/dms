@@ -64,6 +64,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+from dms_core.model_pin import says_fallback
 from dms_core.request_owner import sign_in_on
 
 from dms_executor import answer_check, answer_declared, onto_struct, parse_coverage, personal_output
@@ -200,6 +201,7 @@ def system_prompt() -> str:
     return text
 
 
+@says_fallback
 def take_plain(
     question: str,
     *,
@@ -591,23 +593,19 @@ def pin_code(exc: BaseException) -> str:
 
 
 def say_model_pin(env: dict[str, Any], state: Any) -> dict[str, Any]:
-    """MODEL-PIN-01: a refused or a stand-in model is said on the answer."""
+    """MODEL-PIN-01: a refusal by the pin is said on the answer."""
     from dms_core.ov_chat import MODEL_PIN_TEXT
 
     code = getattr(state, "pin_code", "")
-    fallback = getattr(state, "model_fallback", "")
-    if not code and not fallback:
+    if not code or env.get("abstained") is not True:
         return env
     said = env.get("assumptions")
     if not isinstance(said, list):
         said = env["assumptions"] = []
-    if fallback:
-        said.append(f"model_fallback: {fallback}")
-    if code and env.get("abstained") is True:
-        said.append(f"model_error: {code}")
-        for key in ("text", "answer"):
-            if key in env:
-                env[key] = MODEL_PIN_TEXT[code]
+    said.append(f"model_error: {code}")
+    for key in ("text", "answer"):
+        if key in env:
+            env[key] = MODEL_PIN_TEXT[code]
     return env
 
 
@@ -1344,9 +1342,8 @@ class _Loop:
         #: what the last query marked as not answering would have measured
         self.not_held: str | None = None
         self.declared_no_sql: set[str] = set()
-        #: MODEL-PIN-01: why the pin refused, and a stand-in model that answered.
+        #: MODEL-PIN-01: why the pin refused.
         self.pin_code = ""
-        self.model_fallback = ""
         #: the plain reason of the exception that ended the ask, and of a repeated statement
         self.stop_code = ""
         self.repeated = ""
@@ -5526,8 +5523,6 @@ def _note_model(state: _Loop, reply: Mapping[str, Any]) -> None:
         state.served_provider = provider.strip()
     if isinstance(model, str) and model.strip():
         state.served_model = model.strip()
-    if reply.get("model_fallback"):
-        state.model_fallback = str(reply["model_fallback"])
     try:
         from cortex_client.compute import note_model_call
 

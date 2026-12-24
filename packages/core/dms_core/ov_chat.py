@@ -836,7 +836,7 @@ def _stamp_direct(reply: Any, hop: DirectHop) -> Any:
         provider = "claude-code"
     else:
         provider = "llm_direct"
-    raw_model = str(reply.get("served_model") or reply.get("model") or hop.model).strip()
+    raw_model = str(reply.get("served_model") or reply.get("model") or "").strip()
     if "/" in raw_model:
         head, _, tail = raw_model.partition("/")
         if not reply.get("served_provider"):
@@ -844,6 +844,9 @@ def _stamp_direct(reply: Any, hop: DirectHop) -> Any:
         raw_model = tail or raw_model
     if not str(reply.get("served_provider") or "").strip():
         reply["served_provider"] = provider
+    if not raw_model:
+        # The provider named no model. The asked name is not evidence of which ran.
+        return reply
     if not str(reply.get("served_model") or "").strip():
         reply["served_model"] = raw_model
     if not str(reply.get("model") or "").strip() or "/" not in str(reply.get("model") or ""):
@@ -938,8 +941,7 @@ def _post_direct(
                     continue
                 raise OvCallError(CODE_UNREADABLE, status=200)
             ok_hop = True
-            if model and not (reply.get("served_model") or reply.get("model")):
-                reply["model_unverified"] = True
+            reply["served_reported"] = reply.get("served_model") or reply.get("model") or ""
             _LOG.info(
                 "llm_direct hop=%s model=%s status=200 latency_ms=%.0f",
                 index,
@@ -958,16 +960,14 @@ def _post_direct(
 
 
 # ------------------------------------------------------------------ the call
-def post_chat(
-    body: Mapping[str, Any], **kwargs: Any
-) -> Any:
+def post_chat(body: Mapping[str, Any], **kwargs: Any) -> Any:
     """:func:`_post_chat`, held to the adopted model when a pin is set (MODEL-PIN-01).
 
     Off (no ``DMS_MODEL_PIN_FILE``) this is one plain pass through. Pinned, the
     direct hops carry the pinned name, the OpenVault path still sends none, and
-    a reply naming any other model is refused. A 404 or 410 for the pinned name
-    is answered by ``last_good`` with ``model_fallback`` on the reply, or
-    refused as ``model_gone``.
+    a reply naming any other model is refused. ``last_good`` stands in for a
+    pinned name that is gone only inside a lane that says so on its answer
+    (``model_pin.noting_fallback``). Everywhere else that is ``model_gone``.
     """
     try:
         pin = model_pin.load()
@@ -981,7 +981,7 @@ def post_chat(
     except OvCallError as exc:
         if exc.status not in (404, 410):
             raise
-        if not pin.last_good:
+        if not pin.last_good or not model_pin.can_say_fallback():
             raise OvModelPin(CODE_MODEL_GONE, status=exc.status) from None
         wanted = pin.last_good
         try:
@@ -991,14 +991,16 @@ def post_chat(
                 raise
             raise OvModelPin(CODE_MODEL_GONE, status=again.status) from None
     served = model_pin.served_name(reply)
-    if not model_pin.same(served, wanted):
-        if not model_pin.same(served, pin.last_good):
+    if not model_pin.same(served, wanted, pin):
+        if not model_pin.same(served, pin.last_good, pin):
             _LOG.warning("model_pin refused wanted=%s served=%s", wanted, served[:80] or "-")
             raise OvModelPin(CODE_MODEL_NOT_PINNED, status=200)
         wanted = pin.last_good
     if wanted != pin.model:
+        if not model_pin.can_say_fallback():
+            raise OvModelPin(CODE_MODEL_NOT_PINNED, status=200)
         _LOG.warning("model_pin fallback gone_or_other=%s used=%s", pin.model, wanted)
-        reply["model_fallback"] = f"{pin.model} -> {wanted}"
+        model_pin.note_fallback(f"{pin.model} -> {wanted}")
     return reply
 
 
