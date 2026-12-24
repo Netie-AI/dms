@@ -63,6 +63,8 @@ _LAKH = re.compile(r"\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?")
 _DOT_GROUPS = re.compile(r"\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:\.\d{3}){2,}")
 _DECIMAL_COMMA = re.compile(r"\d+,\d{1,2}|\d+,\d{4,}")
 _SPACED = re.compile(r"\d{1,3}(?:[ '\u2019]\d{3})+(?:[.,]\d+)?")
+#: ``RS622`` is a stock code. The rupee is written ``Rs``.
+_CODE = re.compile(r"(?:RS|RP)\d+")
 #: A plain decimal that is also a whole number with a dot for thousands.
 _DOT_OR_GROUP = re.compile(r"[+-]?\d{1,3}\.\d{3}")
 
@@ -134,7 +136,7 @@ def read_cell(text: str, *, money: bool = False) -> Reading | None:
     """
     raw = unicodedata.normalize("NFKC", str(text)).replace("\u2212", "-").strip()
     found = _CORE.search(raw)
-    if found is None:
+    if found is None or _CODE.fullmatch(raw):
         return None
     core, before, after = found.group(0), raw[: found.start()], raw[found.end() :]
     if before.lstrip("+-( ") == ".":
@@ -169,6 +171,8 @@ def read_cell(text: str, *, money: bool = False) -> Reading | None:
                 side = low
             elif low:
                 unknown.append(_one(low))
+    if unknown and before[-1:].isalpha() and after[:1].isalpha():
+        return None  # ``RM622XK``: letters run into both ends of the number, so it is a code
     known = mark is not None or not unknown
     if mark is None and unknown:
         mark = " ".join(unknown)

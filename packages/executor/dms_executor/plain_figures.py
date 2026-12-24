@@ -1531,7 +1531,7 @@ def recover(state: Any) -> bool:
     state.failed = ""
     _polish(state, rows, asked, masked_rows=cover)
     if unchecked:
-        lead = refusal_text(CHECK_UNAVAILABLE)
+        lead = f"{refusal_text(CHECK_UNAVAILABLE)} Straight from the query instead:"
         state.answer_src = f"{lead} {state.answer_src}".strip()
         state.answer = f"{lead} {state.answer}".strip()
     return True

@@ -30,6 +30,7 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.join_grain import Fanout, Grain
@@ -139,14 +140,12 @@ def measured_links(
     A number is found in any table numbered from 1, so two number columns are a link only
     when one name holds the other. A join that is not shown stays refused by rule 16.
     """
-    from dms_executor.join_probe import join_edges
-
     known = {
         frozenset({li.from_object.lower(), li.to_object.lower()}) for li in onto.links.values()
     }
     out: list[MeasuredLink] = []
     try:
-        edges = join_edges(sqlglot.parse_one(sql, read=SERVING_DIALECT), columns_of)
+        edges = _matched(sqlglot.parse_one(sql, read=SERVING_DIALECT), columns_of)
     except Exception as exc:  # noqa: BLE001 - what cannot be read stays refused
         log.info("measured_links could not read the join: %s", type(exc).__name__)
         return []
@@ -164,6 +163,84 @@ def measured_links(
                 out.append(link)
                 break
     return out
+
+
+#: (table, column) of two stored columns the statement holds equal.
+_Pair = tuple[str, str, str, str]
+
+
+def _matched(
+    tree: exp.Expression, columns_of: Mapping[str, set[str]]
+) -> dict[frozenset[str], list[_Pair]]:
+    """Stored columns a statement matches: joined, by IN, or from an inner query to its outer.
+
+    A column of a named step or a derived table is followed to the stored column it passes on.
+    """
+    out: dict[frozenset[str], list[_Pair]] = {}
+    for scope in traverse_scope(tree):
+        for node in scope.find_all(exp.EQ, exp.In):
+            left: Any = node.this
+            right: Any = node.expression if isinstance(node, exp.EQ) else None
+            inner = scope
+            if isinstance(node, exp.In):
+                query = node.args.get("query")
+                query = query.unnest() if isinstance(query, exp.Expression) else None
+                if not isinstance(query, exp.Select) or len(query.expressions) != 1:
+                    continue
+                right = query.expressions[0].unalias()
+                found = [s for s in scope.subquery_scopes if s.expression is query]
+                if not found:
+                    continue
+                inner = found[0]
+            if not (isinstance(left, exp.Column) and isinstance(right, exp.Column)):
+                continue
+            a, b = _stored(left, scope, columns_of), _stored(right, inner, columns_of)
+            if a is None or b is None or a[0] == b[0]:
+                continue
+            a, b = sorted((a, b))
+            pairs = out.setdefault(frozenset({a[0], b[0]}), [])
+            if (*a, *b) not in pairs:
+                pairs.append((*a, *b))
+    return out
+
+
+def _stored(
+    col: exp.Column, scope: Scope | None, columns_of: Mapping[str, set[str]], deep: int = 0
+) -> tuple[str, str] | None:
+    """The table and column a reference reads, or None when it is computed or unclear."""
+    name = col.name.lower()
+    while scope is not None and deep < 12:
+        named = {str(k).lower(): v for k, v in scope.sources.items()}
+        if col.table:
+            hits = [named[col.table.lower()]] if col.table.lower() in named else []
+        else:
+            hits = [v for v in named.values() if name in _outputs(v, columns_of)]
+        if len(hits) > 1:
+            return None
+        if hits:
+            source = hits[0]
+            if isinstance(source, exp.Table):
+                return _label(source), name
+            passed = [
+                p.unalias()
+                for p in getattr(source.expression, "expressions", [])
+                if p.alias_or_name.lower() == name
+            ]
+            if len(passed) != 1 or not isinstance(passed[0], exp.Column):
+                return None
+            return _stored(passed[0], source, columns_of, deep + 1)
+        scope, deep = scope.parent, deep + 1
+    return None
+
+
+def _label(table: exp.Table) -> str:
+    return ".".join(p for p in (table.db, table.name) if p).lower()
+
+
+def _outputs(source: exp.Table | Scope, columns_of: Mapping[str, set[str]]) -> set[str]:
+    if isinstance(source, exp.Table):
+        return columns_of.get(_label(source), set())
+    return {p.alias_or_name.lower() for p in getattr(source.expression, "expressions", [])}
 
 
 def _measure_link(
