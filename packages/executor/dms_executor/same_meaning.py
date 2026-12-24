@@ -365,6 +365,11 @@ def _has_aggregate(node: exp.Expression) -> bool:
     return any(_has_aggregate(child) for child in node.iter_expressions())
 
 
+def _constant(node: exp.Expression) -> bool:
+    """The same for every row: it sorts nothing and parts nothing."""
+    return node.find(exp.Column, exp.Query, exp.Window, exp.AggFunc) is None
+
+
 def _plain_letters(text: str) -> bool:
     """Letters every engine folds the same way: ASCII, Latin-1, Latin A, Greek, Cyrillic."""
     return all(
@@ -847,11 +852,15 @@ class _Writer:
         if not outside:
             text = word + ", ".join(listed) + text
             terms: list[str] = []
+            sorted_by: set[str] = set()  # SQL Server refuses the same term twice
             if isinstance(order, exp.Order):
                 _only(order, "expressions")
                 for term in order.expressions:
                     x, desc, first = self._term(term, items, scope, ctes)
-                    if x.lit is None:
+                    if x.sql not in sorted_by and not _constant(
+                        self._order_item(term.this, items, scope)
+                    ):
+                        sorted_by.add(x.sql)
                         terms.append(self.ordered(self.order_key(x).sql, desc, first))
                 if terms:
                     text += " ORDER BY " + ", ".join(terms)
@@ -868,12 +877,14 @@ class _Writer:
             hidden.append(f"{keep.sql} AS {self.ident('_keep')}")
             condition = self.as_test(_X(self.ident("_keep"), BOOL))
         terms_out: list[tuple[_X, bool, bool]] = []
+        sorted_by = set()
         if isinstance(order, exp.Order):
             _only(order, "expressions")
             for n, term in enumerate(order.expressions):
                 x, desc, first = self._term(term, items, scope, ctes)
-                if x.lit is not None:
+                if _constant(self._order_item(term.this, items, scope)) or x.sql in sorted_by:
                     continue
+                sorted_by.add(x.sql)
                 same = [i for i, s in enumerate(shown) if s.sql == x.sql]
                 if same:
                     name = cols[same[0]].sql_name
@@ -908,12 +919,15 @@ class _Writer:
             else:
                 names.append(name)
                 cols.append(col)
-        text = f"SELECT {', '.join(names)} FROM ({inner.sql}) AS {self.ident(self.fresh())}"
+        alias = self.ident(self.fresh())
+        text = f"SELECT {', '.join(names)} FROM ({inner.sql}) AS {alias}"
         if condition:
             text += f" WHERE {condition}"
         if terms:
+            # By the inner column: the bare name would be the output, which lost its mark.
             text += " ORDER BY " + ", ".join(
-                self.ordered(self.order_key(x).sql, desc, first) for x, desc, first in terms
+                self.ordered(self.order_key(replace(x, sql=f"{alias}.{x.sql}")).sql, desc, first)
+                for x, desc, first in terms
             )
         return _Rel(text + self._limit(node, sorted_=bool(terms)), cols)
 
@@ -1653,19 +1667,25 @@ class _Writer:
             x = self.value(part, scope, ctes)
             if x.t in {OTHER, SPAN, REAL} or x.folded:
                 raise NotSame("PARTITION BY a value of this type")
-            if x.lit is None:  # a constant parts nothing, and a number reads as a position
+            if not _constant(part):
                 keys.append(self.key(x).sql)
         if keys:
             parts.append("PARTITION BY " + ", ".join(keys))
         order = node.args.get("order")
+        terms: list[str] = []
+        kinds: set[str] = set()
+        sorted_by: set[str] = set()
         if isinstance(order, exp.Order):
             _only(order, "expressions")
-            terms = []
             for term in order.expressions:
                 _only(term, "this", "desc", "nulls_first")
                 x = self.value(term.this, scope, ctes)
-                if x.t in {OTHER, SPAN} or x.folded or x.lit is not None:
+                if x.t in {OTHER, SPAN} or x.folded:
                     raise NotSame("a window sorted by this")
+                if _constant(term.this) or x.sql in sorted_by:
+                    continue
+                sorted_by.add(x.sql)
+                kinds.add(x.t)
                 terms.append(
                     self.ordered(
                         self.order_key(x).sql,
@@ -1673,7 +1693,8 @@ class _Writer:
                         bool(term.args.get("nulls_first")),
                     )
                 )
-            parts.append("ORDER BY " + ", ".join(terms))
+            if terms:
+                parts.append("ORDER BY " + ", ".join(terms))
         spec = node.args.get("spec")
         if isinstance(spec, exp.WindowSpec):
             parts.append(self._frame(spec))
@@ -1684,10 +1705,12 @@ class _Writer:
         ranks = (exp.RowNumber, exp.Rank, exp.DenseRank, exp.Ntile, exp.Lag, exp.Lead)
         if (
             self.ranks_need_order
-            and not isinstance(order, exp.Order)
+            and not terms
             and isinstance(func, (*ranks, exp.FirstValue, exp.LastValue))
         ):
             parts.append("ORDER BY (SELECT NULL)")
+        if self.marks and TEXT in kinds and spec is None and not isinstance(func, ranks):
+            raise NotSame("a running total sorted by text on this server")
         over = f" OVER ({' '.join(parts)})"
         if isinstance(func, (exp.RowNumber, exp.Rank, exp.DenseRank)):
             _only(func)
@@ -2295,12 +2318,16 @@ class _TSQL(_Writer):
         return names.get(name, "VARP")
 
     def extreme(self, name: str, items: Sequence[str]) -> str:
-        # GREATEST is new in 2022. MAX over the values leaves NULLs out, as DuckDB does.
-        if any("(" in i and re.search(r"\b(SUM|COUNT_BIG|MIN|MAX|AVG)\(", i) for i in items):
-            raise NotSame(f"{name.lower()} over totals on this server")
-        rows = ", ".join(f"({i})" for i in items)
-        word = "MAX" if name == "GREATEST" else "MIN"
-        return f"(SELECT {word}(v) FROM (VALUES {rows}) AS t(v))"
+        # GREATEST is new in 2022, and there it is as here: a NULL is left out.
+        if len(items) > 3:
+            raise NotSame(f"{name.lower()} of more than three on this server")
+        best, sign = items[0], ">=" if name == "GREATEST" else "<="
+        for item in items[1:]:
+            best = (
+                f"CASE WHEN {best} IS NULL THEN {item} WHEN {item} IS NULL OR {best} {sign} {item} "
+                f"THEN {best} ELSE {item} END"
+            )
+        return best
 
     # -- dates
     def moment(self, text: str, t: str) -> _X:
@@ -2680,7 +2707,8 @@ def _f_abs(w: _Writer, n: Any, s: _Scope, c: Mapping[str, _Rel]) -> _X:
         raise NotSame(f"{n.key} of this type")
     if isinstance(n, exp.Abs):
         return _X(f"ABS({x.sql})", x.t, x.scale)
-    return _X(f"SIGN({x.sql})", INT, 0)
+    made = f"SIGN({x.sql})"  # MySQL's is a whole number, the others' has the type of x
+    return _X(made if w.dialect == MYSQL else f"CAST({made} AS bigint)", INT, 0)
 
 
 @_form(exp.Ceil, exp.Floor)

@@ -24,6 +24,13 @@ from dms_executor import same_meaning
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.same_meaning import MYSQL, POSTGRES, TSQL, NotSame, Server, Translated
 
+#: What the model is told, before it writes and again when a statement does not bind.
+WRITE_DUCKDB = (
+    "Write DuckDB SQL for every connected database; DMS writes it for the server with the same "
+    "meaning. Between two times, date_diff('hour', a, b) counts clock hours and "
+    "epoch(b - a) / 3600 is the exact number of hours."
+)
+
 _NOW_NAMES = frozenset({"now", "get_current_timestamp", "transaction_timestamp"})
 _TSQL_SESSION = (
     *("ANSI_NULLS ON", "ANSI_PADDING ON", "ANSI_WARNINGS ON", "ARITHABORT ON"),
@@ -156,8 +163,7 @@ def dry_run(sql: str, entries: Iterable[Mapping[str, Any]]) -> list[str]:
         return [str(row[0]) for row in con.execute(f"DESCRIBE {sql}").fetchall()]
     except duckdb.Error as exc:
         said = " ".join(str(exc).split("LINE 1:")[0].split())[:400]
-        hint = "Write DuckDB SQL. DMS writes it for the connected database."
-        raise _refused("sql_error", f"{said} {hint}") from None
+        raise _refused("sql_error", f"{said} {WRITE_DUCKDB}") from None
     finally:
         con.close()
 
@@ -212,6 +218,7 @@ def plain_error(exc: BaseException) -> Exception | None:
 
 
 __all__ = [
+    "WRITE_DUCKDB",
     "NotSame",
     "Translated",
     "covers",
