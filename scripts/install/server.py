@@ -190,10 +190,9 @@ def settings(server: Server, host: str, company: str) -> None:
     password = netie.secret_file(password_file, lambda: netie.secrets.token_urlsafe(18))
     users = ETC / "sso_users.txt"
     if not users.is_file():
-        hashed = run(
-            [str(DMS / ".venv" / "bin" / "python"), str(DMS / "scripts/ops/hash_sso_password.py")],
-            password,
-        ).strip()
+        # As the service user: importing the app as root leaves files it cannot replace.
+        script = ".venv/bin/python scripts/ops/hash_sso_password.py"
+        hashed = as_netie(script, DMS, password).strip()
         netie.write_private(
             users,
             f"tenant {cfg['tenant_id']} {cfg['company']}\n"
