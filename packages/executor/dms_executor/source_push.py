@@ -9,7 +9,6 @@ meaning DuckDB gives it. This module does the parts around that decision:
 * ``settle`` puts the session into the state the translation was measured in and reads
   which server it is.
 * ``pin_clock`` gives ``now()`` one value when parts of a statement run in two places.
-* ``refuse_large`` stops a fetch DMS should not hold, and says what to write instead.
 """
 
 from __future__ import annotations
@@ -24,11 +23,6 @@ from sqlglot import exp
 from dms_executor import same_meaning
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.same_meaning import MYSQL, POSTGRES, TSQL, NotSame, Server, Translated
-
-#: Cells (rows by columns) read into DMS for one table of one statement. Measured on
-#: 1,000,000 rows from MariaDB: 125 to 170 bytes a cell at the peak, and 1.5 to 9 seconds
-#: a million cells. The limit is therefore about 0.8 GB and up to 45 seconds.
-FETCH_CELLS = 5_000_000
 
 _NOW_NAMES = frozenset({"now", "get_current_timestamp", "transaction_timestamp"})
 _TSQL_SESSION = (
@@ -205,28 +199,6 @@ def pin_clock(tree: exp.Expression, at: datetime | None) -> exp.Expression:
     return tree.transform(fixed)
 
 
-def refuse_large(
-    count: Any, sql: str, width: int, *, dialect: str, source: str, what: str, why: str
-) -> None:
-    """Count what a fetch would bring, and refuse one DMS should not hold."""
-    if dialect == TSQL:
-        text = f"SELECT COUNT_BIG(*) AS n FROM ({sql}) AS q"
-    else:
-        text = f"SELECT COUNT(*) AS n FROM ({sql}) AS q"
-    _cols, rows = count(text)
-    n = int(rows[0][0])
-    if n * max(width, 1) <= FETCH_CELLS:
-        return
-    form = f"The database cannot work out {why} the way DMS does, so" if why else "So"
-    raise _refused(
-        "too_many_rows",
-        f"{form} DMS would have to read {n:,} rows of {what} from {source}. That is more than it "
-        f"reads for one question ({FETCH_CELLS // max(width, 1):,} rows at this width). Write it "
-        "with fewer rows: a date range or another filter in WHERE, or COUNT, SUM, AVG, MIN, MAX "
-        "with GROUP BY in a subquery, and this step over that result.",
-    )
-
-
 def plain_error(exc: BaseException) -> Exception | None:
     """A division by zero, said the same way for every server. None for anything else."""
     code = exc.args[0] if exc.args else None
@@ -240,7 +212,6 @@ def plain_error(exc: BaseException) -> Exception | None:
 
 
 __all__ = [
-    "FETCH_CELLS",
     "NotSame",
     "Translated",
     "covers",
@@ -249,7 +220,6 @@ __all__ = [
     "pin_clock",
     "plain_error",
     "read_clock",
-    "refuse_large",
     "settle",
     "translate",
     "translate_flat",

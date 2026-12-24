@@ -2166,20 +2166,6 @@ def _push_part(
             return None
         if any(c.name is None for c in made.columns):
             return None  # the outer query may use the name DuckDB gives it
-        inner = node.this if isinstance(node, exp.Subquery) else node
-        listing = isinstance(inner, exp.Select) and not (
-            inner.args.get("group") or inner.args.get("limit") or inner.find(exp.AggFunc)
-        )
-        if listing:
-            source_push.refuse_large(
-                lambda q: _exec_fetch_all(guard, q),
-                made.sql,
-                len(made.columns),
-                dialect=dialect,
-                source=cfg.name,
-                what="a subquery",
-                why="",
-            )
         try:
             _cols, rows = _exec_fetch_all(guard, made.sql)
         except Exception as exc:
@@ -2811,15 +2797,6 @@ def _push_flat_remote_table(
                 push_q = push_q.where(lf)
             made = _made(push_q)
             pushed_sql = made.sql if made else _render_for(push_q, dialect)
-            source_push.refuse_large(
-                lambda q: _exec_fetch_all(guard, q),
-                pushed_sql,
-                len(needed_cols),
-                dialect=dialect,
-                source=cfg.name,
-                what=str(info["name"]),
-                why=why,
-            )
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
         if made is not None:
             fetched_cols = [str(c.name) for c in made.columns]

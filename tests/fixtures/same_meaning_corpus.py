@@ -649,6 +649,9 @@ def bench(kind: str, admin: dict[str, Any]) -> Iterator[Bench]:
         duck = duckdb.connect(":memory:")
         duck.execute("CREATE SCHEMA erp")
         duck.execute("USE erp")
+        # The meaning, without the optimizer: DuckDB 1.5.6 makes date_trunc('quarter', x) <> d
+        # true where x is NULL, by rewriting it.
+        duck.execute("PRAGMA disable_optimizer")
         duck.execute("SET TimeZone = 'Asia/Kuala_Lumpur'")
         load(duck, "duckdb")
         if kind == "mysql":  # no true and false there: a flag is 0 or 1
@@ -735,7 +738,7 @@ def compare(at: Bench, idiom: Idiom) -> Verdict:
     try:
         res = execute_space_sql(idiom.sql, at.catalog)
     except InplaceQueryError as exc:
-        stopped = exc.code in {"divides_by_zero", "too_many_rows"}
+        stopped = exc.code == "divides_by_zero"
         expected = idiom.expected(at.kind) == STOP
         return Verdict(idiom, "right" if stopped and expected else "error", STOP, str(exc)[:300])
     except Exception as exc:  # noqa: BLE001 - whatever the server says is the finding

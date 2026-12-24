@@ -626,7 +626,7 @@ class _Writer:
                 raise NotSame("distinct single-precision numbers")
             scale = None if a.scale is None or b.scale is None else max(a.scale, b.scale)
             folded = a.folded or b.folded
-            keyed = t == TEXT and all(c.keyed or c.t == NULL for c in (a, b))
+            keyed = t in {TEXT, DBL} and all(c.keyed or c.t == NULL for c in (a, b))
             cols.append(_Col(a.name, a.sql_name, t, scale, folded=folded, keyed=keyed))
             if distinct and cols[-1].folded:
                 raise NotSame("lower() or upper() as a value")
@@ -800,7 +800,7 @@ class _Writer:
                 raise NotSame("a duration as a value")
             if x.folded:
                 raise NotSame("lower() or upper() as a value")
-            if x.t == TEXT and (distinct or texts == "key"):
+            if x.t in {TEXT, DBL} and (distinct or texts == "key"):
                 x = self.key(x, force=True)
             elif x.t == TEXT and texts == "beside":
                 x = self.joinable(x)
@@ -1350,7 +1350,9 @@ class _Writer:
         """Ties go away from zero, as DuckDB's do. The servers' own tie to even."""
         power = f"1e{abs(places)}"
         scaled = x if places == 0 else f"({x} {'*' if places > 0 else '/'} {self.e(power)})"
-        whole = f"(SIGN({scaled}) * FLOOR(ABS({scaled}) + 0.5))"
+        # + 0e0 turns -0 into 0, which MySQL would count as another value, and gives back
+        # the digits after the point that MySQL takes from what is worked out of a FLOOR.
+        whole = f"(SIGN({scaled}) * FLOOR(ABS({scaled}) + 0.5) + 0e0)"
         if places == 0:
             return whole
         return f"({whole} {'/' if places > 0 else '*'} {self.e(power)})"
@@ -1630,7 +1632,7 @@ class _Writer:
             return _X(f"SUM({distinct}{kept(self.total(x))}){over}", t, x.scale)
         if name is exp.Avg:
             if x.t not in _EXACT:
-                return _X(f"AVG({distinct}{kept(x.sql)}){over}", DBL)
+                return _X(f"AVG({distinct}{kept(self.double(x))}){over}", DBL)
             # DuckDB adds the exact amounts and divides once, in double. So does this.
             total = f"SUM({distinct}{kept(self.total(x))}){over}"
             count = f"{self.count_name}({distinct}{kept(x.sql)}){over}"
@@ -1651,7 +1653,8 @@ class _Writer:
             x = self.value(part, scope, ctes)
             if x.t in {OTHER, SPAN, REAL} or x.folded:
                 raise NotSame("PARTITION BY a value of this type")
-            keys.append(self.key(x).sql)
+            if x.lit is None:  # a constant parts nothing, and a number reads as a position
+                keys.append(self.key(x).sql)
         if keys:
             parts.append("PARTITION BY " + ", ".join(keys))
         order = node.args.get("order")
@@ -1768,6 +1771,8 @@ class _MySQL(_Writer):
         return _Col(name, name, t, scale, collation, wrap=wrap, prec=raw.get("precision"))
 
     def key(self, x: _X, *, force: bool = False) -> _X:
+        if x.t == DBL and not x.keyed and x.lit is None:
+            return replace(x, sql=f"({x.sql} + 0e0)", keyed=True)  # -0 and 0 are one value
         if x.t != TEXT or x.keyed or (x.lit is not None and not force):
             return x
         self.need_new("text")
@@ -1785,7 +1790,8 @@ class _MySQL(_Writer):
         return bool(a.stored) and a.stored == b.stored
 
     def double(self, x: _X) -> str:
-        return x.sql if x.t == DBL else f"({x.sql} + 0e0)"
+        # A stored DOUBLE(10,2) hands its two digits on to what is worked out of it.
+        return x.sql if x.t == DBL and x.stored is None else f"({x.sql} + 0e0)"
 
     def to_int(self, x: _X) -> str:
         return f"CAST({x.sql} AS SIGNED)"
@@ -2684,7 +2690,11 @@ def _f_floor(w: _Writer, n: Any, s: _Scope, c: Mapping[str, _Rel]) -> _X:
     if x.t not in _NUMBER:
         raise NotSame(f"{n.key} of this type")
     word = "CEILING" if isinstance(n, exp.Ceil) else "FLOOR"
-    return _X(f"{word}({x.sql})", DBL if x.t == REAL else x.t, 0 if x.t in _EXACT else None)
+    if x.t == INT:
+        return x
+    if x.t == DEC:
+        return _X(f"{word}({x.sql})", DEC, 0)
+    return _X(f"({word}({x.sql}) + 0e0)", DBL)  # as in round_double
 
 
 @_form(exp.Round)
@@ -2696,7 +2706,7 @@ def _f_round(w: _Writer, n: Any, s: _Scope, c: Mapping[str, _Rel]) -> _X:
         raise NotSame("this ROUND")
     if x.t in _EXACT:
         if x.t == INT and places >= 0:
-            return _X(x.sql, INT, 0)
+            return x
         scale = max(places, 0)
         if x.scale is not None:
             scale = min(scale, x.scale)

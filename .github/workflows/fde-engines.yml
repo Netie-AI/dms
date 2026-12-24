@@ -19,7 +19,7 @@ on:
       - "packages/executor/dms_executor/same_meaning.py"
       - "packages/executor/dms_executor/source_push.py"
       - "packages/executor/dms_executor/inplace_query.py"
-      - "tests/fixtures/same_meaning_corpus.py"
+      - "tests/fixtures/same_meaning_*.py"
       - "scripts/verify/fde_scenarios.py"
       - "scripts/fde/**"
       - "tests/fde_scenarios/**"
@@ -109,6 +109,10 @@ jobs:
             echo "Now:"
           fi
           ask
+          # Random statements, the same ones every run.
+          python tests/fixtures/same_meaning_fuzz.py postgresql 600 11 || bad=1
+          DMS_TEST_SOURCES_MY="$MYSQL_8" python tests/fixtures/same_meaning_fuzz.py mysql 600 12 || bad=1
+          DMS_TEST_SOURCES_MY="$MARIADB_11" python tests/fixtures/same_meaning_fuzz.py mysql 600 13 || bad=1
           exit $bad
       - name: Read-only logins
         run: |
@@ -208,6 +212,7 @@ jobs:
             echo "Now:"
           fi
           python tests/fixtures/same_meaning_corpus.py sqlserver
+          python tests/fixtures/same_meaning_fuzz.py sqlserver 600 14 -v
       - name: Load (SQL Server 2022)
         env:
           FDE_SOURCE_PASSWORD: "Ci-only-Mssql-2026!"
