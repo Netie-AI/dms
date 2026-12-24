@@ -191,14 +191,15 @@ for (const vp of [{ width: 844, height: 390 }, { width: 667, height: 375 }]) {
 test.describe("desktop 1280x800", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
+  // Measured again for #841 and #842: the rail is 28px wider and its buttons are 14px text.
   test("scope chip, Sources tab and composer sit exactly where they did before", async ({ page }) => {
     await open(page, "cream");
     await expect(page.getByTestId("scope-chip")).toHaveCount(1);
-    expect(await box(page.getByTestId("scope-chip"))).toEqual({ x: 104, y: 676, width: 768, height: 38 });
+    expect(await box(page.getByTestId("scope-chip"))).toEqual({ x: 118, y: 688, width: 768, height: 34 });
     await page.getByRole("button", { name: "Collapse sources" }).click();
-    expect(await box(page.getByTestId("scope-chip"))).toEqual({ x: 262, y: 676, width: 768, height: 38 });
+    expect(await box(page.getByTestId("scope-chip"))).toEqual({ x: 276, y: 688, width: 768, height: 34 });
     expect(await box(page.getByTestId("source-panel-open"))).toEqual({ x: 1244, y: 82, width: 36, height: 718 });
-    expect(await box(page.locator("form"))).toEqual({ x: 262, y: 722, width: 768, height: 66 });
+    expect(await box(page.locator("form"))).toEqual({ x: 276, y: 730, width: 768, height: 58 });
   });
 });
 

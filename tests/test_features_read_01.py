@@ -12,6 +12,10 @@ _FLAGS = (
     "DMS_ACTIONS",
     "DMS_FIGURE_DRILL",
     "DMS_ONTO_REVIEW_UI",
+    "DMS_FEEDBACK_LOOP",
+    "DMS_SKILLS",
+    "DMS_SKILL_RUNNER",
+    "DMS_ESTATE_CATALOG",
 )
 
 
@@ -44,6 +48,10 @@ def test_features_default_off(monkeypatch) -> None:
         "figure_drill": False,
         "onto_review_ui": False,
         "onto_review": False,
+        "feedback": False,
+        "skills": False,
+        "skill_runner": False,
+        "estate_catalog": False,
     }
 
 
@@ -58,6 +66,10 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_FIGURE_DRILL="true",
         DMS_ONTO_REVIEW_UI="true",
         DMS_ONTO_ASK="true",
+        DMS_FEEDBACK_LOOP="true",
+        DMS_SKILLS="true",
+        DMS_SKILL_RUNNER="true",
+        DMS_ESTATE_CATALOG="true",
     ) == {
         "ready_guide": False,
         "sign": False,
@@ -70,6 +82,10 @@ def test_features_reject_words(monkeypatch) -> None:
         "figure_drill": False,
         "onto_review_ui": False,
         "onto_review": False,
+        "feedback": False,
+        "skills": False,
+        "skill_runner": False,
+        "estate_catalog": False,
     }
 
 
@@ -93,6 +109,10 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_FIGURE_DRILL="1",
         DMS_ONTO_REVIEW_UI="1",
         DMS_ONTO_ASK="1",
+        DMS_FEEDBACK_LOOP="1",
+        DMS_SKILLS="1",
+        DMS_SKILL_RUNNER="1",
+        DMS_ESTATE_CATALOG="1",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -105,4 +125,8 @@ def test_features_digit_one(monkeypatch) -> None:
         "figure_drill": True,
         "onto_review_ui": True,
         "onto_review": True,
+        "feedback": True,
+        "skills": True,
+        "skill_runner": True,
+        "estate_catalog": True,
     }

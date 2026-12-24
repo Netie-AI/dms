@@ -323,7 +323,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     if (body.hint) setSpacesStorageHint(body.hint);
     setActiveSpaceIdState((prev) => {
-      // null is Company (default ACL), a real choice. Do not treat it as
+      // null is Company-wide, a real choice. Do not treat it as
       // uninitialized or the first Space fetch snaps the switcher back.
       if (prev === null) return prev;
       if (list.some((s) => s.id === prev) || createdSpaceIdsRef.current.includes(prev)) {

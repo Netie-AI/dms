@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useFeature } from "@/lib/features";
 
 /**
  * UX-FEEDBACK-01. Controls render only after GET status says the flag is on.
@@ -358,15 +359,17 @@ export function FeedbackBarView({
 }
 
 export function FeedbackBar(props: Omit<BarProps, "initialPanel">) {
+  const on = useFeature("feedback");
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
+    if (!on) return;
     const ac = new AbortController();
     void fetchFeedbackEnabled(ac.signal)
       .then(setEnabled)
       .catch(() => setEnabled(false));
     return () => ac.abort();
-  }, []);
-  if (!enabled) return null;
+  }, [on]);
+  if (!on || !enabled) return null;
   return <FeedbackBarView {...props} />;
 }
 
@@ -381,7 +384,7 @@ export function ReportProblemButton() {
         type="button"
         data-testid="report-problem"
         onClick={() => setOpen((value) => !value)}
-        className="border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-xs shadow-sm"
+        className="border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-sm shadow-sm"
       >
         Report a problem
       </button>
@@ -411,7 +414,7 @@ export function ReportProblemButton() {
             onChange={(event) => setNote(event.target.value)}
             className="min-h-16 w-full border border-[var(--color-line)] p-2 text-sm"
           />
-          <button type="submit" className="mt-2 border border-[var(--color-line)] px-2 py-1 text-xs">
+          <button type="submit" className="mt-2 border border-[var(--color-line)] px-2 py-1 text-sm">
             Send
           </button>
           {message ? <p className="mt-1 text-xs">{message}</p> : null}
@@ -422,15 +425,17 @@ export function ReportProblemButton() {
 }
 
 export function ReportProblem() {
+  const on = useFeature("feedback");
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
+    if (!on) return;
     const ac = new AbortController();
     void fetchFeedbackEnabled(ac.signal)
       .then(setEnabled)
       .catch(() => setEnabled(false));
     return () => ac.abort();
-  }, []);
-  if (!enabled) return null;
+  }, [on]);
+  if (!on || !enabled) return null;
   return <ReportProblemButton />;
 }
 
@@ -442,13 +447,14 @@ type ReviewRow = {
 };
 
 export function FeedbackReviewList() {
+  const on = useFeature("feedback");
   const [rows, setRows] = useState<ReviewRow[] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const load = () => {
     void fetchFeedbackEnabled()
-      .then(async (on) => {
-        if (!on) {
+      .then(async (ready) => {
+        if (!ready) {
           setRows(null);
           return;
         }
@@ -464,10 +470,10 @@ export function FeedbackReviewList() {
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    if (on) load();
+  }, [on]);
 
-  if (rows === null) return null;
+  if (!on || rows === null) return null;
 
   const approve = (id: string) => {
     void fetch(`/api/v1/feedback/reviews/${id}/approve`, { method: "POST" })
@@ -520,12 +526,14 @@ type AuditRow = {
 };
 
 export function FeedbackAuditList() {
+  const on = useFeature("feedback");
   const [rows, setRows] = useState<AuditRow[] | null>(null);
 
   useEffect(() => {
+    if (!on) return;
     void fetchFeedbackEnabled()
-      .then(async (on) => {
-        if (!on) {
+      .then(async (ready) => {
+        if (!ready) {
           setRows(null);
           return;
         }
@@ -538,9 +546,9 @@ export function FeedbackAuditList() {
         setRows(Array.isArray(body.rows) ? body.rows : []);
       })
       .catch(() => setRows(null));
-  }, []);
+  }, [on]);
 
-  if (rows === null) return null;
+  if (!on || rows === null) return null;
 
   return (
     <section data-testid="feedback-audit" className="mt-8 max-w-xl">

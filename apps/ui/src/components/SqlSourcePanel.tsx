@@ -100,9 +100,8 @@ export function SqlSourcePanel({
         Connector
       </p>
       <p className="mt-2 max-w-2xl text-sm text-[var(--color-ink-muted)]">
-        Point this Space at a database. Rows land in bronze with the source named.
-        The password is sent once with the request and is not stored. Extract-only
-        -- DMS does not query the source live.
+        Connect this Space to a database. Its rows are copied in, marked with where they came from.
+        The password is used once and is not stored. Nothing is written back to your database.
       </p>
       <form data-testid="sql-source-form" className="mt-4" onSubmit={(e) => void onSubmit(e)}>
         <fieldset className="flex flex-wrap gap-4 text-sm text-[var(--color-ink)]">
@@ -243,9 +242,9 @@ export function SqlSourcePanel({
             type="submit"
             disabled={busy || !host.trim() || !database.trim() || !user.trim()}
             data-testid="sql-source-submit"
-            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-white max-lg:text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
+            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
-            {busy ? "Extracting…" : "Extract into bronze"}
+            {busy ? "Copying…" : "Copy the rows in"}
           </button>
         </div>
       </form>
@@ -361,7 +360,7 @@ export function SqlSourceReceiptView({ receipt }: { receipt: SqlSourceReceipt })
           </ul>
           <button
             type="submit"
-            className="mt-2 border border-[var(--color-line)] px-3 py-1 text-xs"
+            className="mt-2 border border-[var(--color-line)] px-3 py-1 text-sm"
           >
             Save read-only grant
           </button>

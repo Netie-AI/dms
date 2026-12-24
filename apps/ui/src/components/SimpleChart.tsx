@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { formatCellValue } from "@/lib/formatCellValue";
+import { columnDecimals, formatCellValue } from "@/lib/formatCellValue";
 import type { ModelChartSpec } from "@/components/studio/chartSpec";
 import type { ChartSpec } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
@@ -34,7 +34,7 @@ function finiteCell(row: Record<string, unknown>, key: string): number | null {
 const PANEL =
   "mt-4 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3 max-lg:min-h-[200px]";
 // 11px on desktop as it always was; below lg nothing in a chart is under 12px.
-const TITLE_SIZE = "max-lg:text-xs lg:text-[11px]";
+const TITLE_SIZE = "text-xs";
 const TITLE = `mb-3 ${TITLE_SIZE} font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]`;
 // A negative value is hatched in the danger colour (a pattern, not only a colour), so it never
 // reads as a zero bar or as a positive one. Below lg only.
@@ -153,10 +153,11 @@ function BarLineChart({ chart, rows }: Props) {
   const max = Math.max(...vals, 1);
   // Below lg bars scale by magnitude so a negative value has a real size, not a 2px sliver.
   const absMax = Math.max(...vals.map(Math.abs), 1);
+  const decimals = columnDecimals(rows.map((r) => r[y]));
   const points: Point[] = rows.map((r, i) => {
     const raw = label(r[x]);
     const name = raw === "" ? "(no label)" : raw;
-    const shown = formatCellValue(r[y]) || "no value";
+    const shown = formatCellValue(r[y], decimals) || "no value";
     const neg = vals[i] < 0;
     return {
       name,
@@ -167,6 +168,9 @@ function BarLineChart({ chart, rows }: Props) {
       neg,
     };
   });
+  // Every ranked row has the same columns: the values get the width of the longest one.
+  const longest = Math.max(...points.map((p) => p.shown.length));
+  const rowColumns = `${isLg ? "10rem" : "7rem"} 1fr max(4.5rem, ${longest}ch)`;
   const picked = selected != null && selected < count ? selected : null;
   const toggle = (i: number) => setSelected((s) => (s === i ? null : i));
   const current = picked != null ? points[picked] : null;
@@ -176,8 +180,7 @@ function BarLineChart({ chart, rows }: Props) {
     return (
       <div data-testid="answer-chart" className={PANEL}>
         <p className={TITLE}>{title}</p>
-        {/* Text size sits on the li: index.css resets font on buttons, so a size utility on
-            the button itself would not apply and the row would render at the inherited 16px. */}
+        {/* Text size sits on the li, so the button and its row share it. */}
         <ul className="space-y-2">
           {points.map((p, i) => {
             const useNeg = !isLg && p.neg;
@@ -192,7 +195,8 @@ function BarLineChart({ chart, rows }: Props) {
                   aria-label={p.aria}
                   aria-pressed={on}
                   onClick={() => toggle(i)}
-                  className={`grid w-full grid-cols-[7rem_1fr_4.5rem] items-center gap-2 text-left max-lg:min-h-11 ${FOCUS} ${
+                  style={{ gridTemplateColumns: rowColumns }}
+                  className={`grid w-full items-center gap-2 text-left max-lg:min-h-11 ${FOCUS} ${
                     on ? "bg-[var(--color-accent-soft)]" : ""
                   }`}
                 >
@@ -209,7 +213,7 @@ function BarLineChart({ chart, rows }: Props) {
                   <span
                     className={`text-right tabular-nums text-[var(--color-ink-muted)] ${on ? "max-lg:text-[var(--color-ink)]" : ""}`}
                   >
-                    {isLg || p.shown !== "no value" ? money(p.value) : p.shown}
+                    {isLg && p.shown === "no value" ? money(p.value) : p.shown}
                   </span>
                 </button>
               </li>
