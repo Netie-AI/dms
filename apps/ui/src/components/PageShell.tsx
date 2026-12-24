@@ -123,7 +123,7 @@ function ErrorCopy({ error, onRetry }: { error: string; onRetry?: () => void }) 
         <button
           type="button"
           onClick={onRetry}
-          className="mt-2 border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+          className="mt-2 border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
         >
           Try again
         </button>
@@ -199,9 +199,9 @@ export function DependencyNotice({
       ? "border-[var(--color-danger)]/40 bg-[var(--color-surface)] text-[var(--color-danger)]"
       : "border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] text-[var(--color-warn)]";
   return (
-    <div className={`mt-4 border px-3 py-2.5 text-xs ${cls}`} {...rest}>
+    <div className={`mt-4 border px-3 py-2.5 text-sm ${cls}`} {...rest}>
       <p className="font-semibold">{title}</p>
-      {hint ? <p className="mt-1 opacity-90">{hint}</p> : null}
+      {hint ? <p className="mt-1">{hint}</p> : null}
     </div>
   );
 }

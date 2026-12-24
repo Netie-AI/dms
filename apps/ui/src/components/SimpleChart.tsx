@@ -34,7 +34,7 @@ function finiteCell(row: Record<string, unknown>, key: string): number | null {
 const PANEL =
   "mt-4 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3 max-lg:min-h-[200px]";
 // 11px on desktop as it always was; below lg nothing in a chart is under 12px.
-const TITLE_SIZE = "max-lg:text-xs lg:text-[11px]";
+const TITLE_SIZE = "text-xs";
 const TITLE = `mb-3 ${TITLE_SIZE} font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]`;
 // A negative value is hatched in the danger colour (a pattern, not only a colour), so it never
 // reads as a zero bar or as a positive one. Below lg only.
@@ -176,8 +176,7 @@ function BarLineChart({ chart, rows }: Props) {
     return (
       <div data-testid="answer-chart" className={PANEL}>
         <p className={TITLE}>{title}</p>
-        {/* Text size sits on the li: index.css resets font on buttons, so a size utility on
-            the button itself would not apply and the row would render at the inherited 16px. */}
+        {/* Text size sits on the li, so the button and its row share it. */}
         <ul className="space-y-2">
           {points.map((p, i) => {
             const useNeg = !isLg && p.neg;

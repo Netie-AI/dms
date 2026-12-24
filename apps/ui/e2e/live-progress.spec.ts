@@ -199,7 +199,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
   test("submitting an ask shows the ladder before any SSE event", async ({ page }) => {
     await mockApi(page, { events: "delay" });
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByTestId("ask-stages")).toBeVisible();
     await expect(page.getByText("Understanding your question")).toBeVisible();
@@ -211,7 +211,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
   test("an events-stream failure keeps the seeded ladder", async ({ page }) => {
     await mockApi(page, { events: "404" });
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByTestId("ask-stages")).toBeVisible();
     await expect(page.getByText("Understanding your question")).toBeVisible();
@@ -261,7 +261,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await mockApi(page, { events: "404" });
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByTestId("ask-stages")).toBeVisible();
     await expect(page.getByTestId("ask-breath")).toBeVisible();

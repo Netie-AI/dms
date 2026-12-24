@@ -13,7 +13,11 @@ from dms_core.control_plane.action_types import actions_enabled
 from dms_core.control_plane.ready_flow import guide_enabled
 from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
+from dms_core.skills.flag import enabled as skills_enabled
+from dms_core.skills.runner import enabled as skill_runner_enabled
 from fastapi import APIRouter
+
+from dms_api.routes import catalog, feedback
 
 router = APIRouter(prefix="/v1/features", tags=["features"])
 
@@ -43,4 +47,9 @@ def read_features() -> dict[str, bool]:
         # ONTO-CONFIRM-UX-01 / 124c: the steward's "not personal" confirm with preview.
         "onto_review_ui": _digit("DMS_ONTO_REVIEW_UI"),
         "onto_review": os.environ.get("DMS_ONTO_ASK", "0") == "1",
+        # STUDIO-UI-04: Studio asks these four here instead of probing a route that 404s.
+        "feedback": feedback.enabled(),
+        "skills": skills_enabled(),
+        "skill_runner": skill_runner_enabled(),
+        "estate_catalog": catalog.enabled(),
     }

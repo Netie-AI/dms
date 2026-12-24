@@ -2,6 +2,15 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-24 - Studio reads finished: rail, sizes, wording, no 404 probes (#841, #842, #843, #844)
+
+- **#841** The collapsed rail shows an icon and a name for each page. The phone tabs use the same icons.
+- **#842** Text is at least 12px at every width, answer text and buttons 14px or more. Controls are at least 32px high on a desktop, 44px on a phone or tablet. A visible focus ring, and white text no longer sits on the bright green fill in Operate mode.
+- **#843** No "mock" wording. Create app, doc and slides open a side panel that says what it makes and what to do next; it sits below the demo banner and never covers it. Doc and slides now save from a button in the panel, not on the menu click. ACL, DATABASE_URL, "envelope" and Space ids are plain words now, or gone. The Library folder names still come from the API.
+- **#844** `GET /v1/features` also reports `feedback`, `skills`, `skill_runner` and `estate_catalog`. Studio asks for those routes only when they are on. `GET /v1/auth/me` is still asked on each load and answers 404 while sign-in is off: that is the sign-in check and was left alone.
+- **Fixed.** The Sources pane showed each source's share (1 divided by the number of sources) as an amount in RM. It now shows the row count only.
+- **Fixed.** The upload receipt and Runs say what was found in a file in sentences. A loaded file is never told to load again, and the storage note that could name another Space is not shown.
+
 ## 2026-12-23 - HARNESS-BUDGET-01: model calls work inside a daily limit with DMS_HARNESS_SEC=1
 
 - **Fixed.** OpenVault serves no tenant budget route, so the flag refused every Cortex generate call, and the main model path (`post_chat`) was not checked at all. Now every model call DMS sends is checked. When OpenVault answers 404, DMS counts calls per tenant per UTC day (`DMS_BUDGET_CALLS_PER_DAY`, default 200) in `model_calls.sqlite` beside the warehouse file. Any other OpenVault failure still refuses. A founder decision (F23) still stands on whether OpenVault should own this.

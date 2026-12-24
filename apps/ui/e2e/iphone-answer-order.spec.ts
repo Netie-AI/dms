@@ -180,20 +180,20 @@ const ABSTAIN = {
 
 const ENVELOPES: Record<Kind, Record<string, unknown>> = { demo: DEMO, abstain: ABSTAIN };
 
-const PHONE_ABSTAIN_TOOLS = ["Share answer", "Trust runs", "⟨audit⟩"];
+const PHONE_ABSTAIN_TOOLS = ["Share answer", "Trust runs", "Audit record"];
 const ALL_ABSTAIN_TOOLS = [
-  "⟨sql⟩",
+  "View SQL",
   "Download Excel",
   "Power BI",
   "Superset",
   "Share answer",
   "Check accuracy",
   "Trust runs",
-  "⟨sources⟩",
-  "⟨audit⟩",
+  "Sources",
+  "Audit record",
 ];
 const DEMO_TOOLS = [
-  "⟨sql⟩",
+  "View SQL",
   "Download CSV",
   "Download Excel",
   "Power BI",
@@ -203,7 +203,7 @@ const DEMO_TOOLS = [
   "Trust runs",
   "Copilot prompts",
   "Show me why",
-  "⟨audit⟩",
+  "Audit record",
 ];
 
 /** [tag, name, x, y, width, height] relative to the answer card, in DOM order. */
@@ -218,7 +218,7 @@ const REF_1280: Record<string, Ref> = {
     outline: ["div::generated — check ", "div:audit-receipt:Include / exclude ", "p:answer-text:Total outbound rev", "div:rows-block:#metricrevenue_myr", "div:answer-chart:Total outbound rev", "details:answer-details:Detailsoutbound tr"],
     focus: [
       ["button", "generated — check sources", 17, 17, 188, 24],
-      ["button", "⟨sql⟩", 379, 17, 33, 24],
+      ["button", "View SQL", 379, 17, 33, 24],
       ["button", "Download CSV", 420, 17, 108, 24],
       ["button", "Download Excel", 536, 17, 114, 24],
       ["button", "Power BI", 658, 17, 63, 24],
@@ -228,7 +228,7 @@ const REF_1280: Record<string, Ref> = {
       ["a", "Trust runs", 316, 53, 53, 16],
       ["button", "Copilot prompts", 377, 49, 118, 24],
       ["button", "Show me why", 503, 49, 100, 24],
-      ["a", "⟨audit⟩", 611, 53, 37, 16],
+      ["a", "Audit record", 611, 53, 37, 16],
       ["button", "RM 25,654.50", 235, 194, 105, 29],
       ["g", "total_revenue: 25,654.5", 216, 382, 336, 1036],
       ["summary", "Details", 17, 1447, 734, 17],
@@ -239,7 +239,7 @@ const REF_1280: Record<string, Ref> = {
     outline: ["div::generated — check ", "div:audit-receipt:Include / exclude ", "p:answer-text:Total outbound rev", "div:rows-block:#metricrevenue_myr", "div:answer-chart:Total outbound rev", "details:answer-details:Detailsoutbound tr"],
     focus: [
       ["button", "generated — check sources", 17, 17, 196, 25],
-      ["button", "⟨sql⟩", 394, 18, 35, 24],
+      ["button", "View SQL", 394, 18, 35, 24],
       ["button", "Download CSV", 437, 18, 113, 24],
       ["button", "Download Excel", 17, 50, 121, 24],
       ["button", "Power BI", 146, 50, 67, 24],
@@ -249,7 +249,7 @@ const REF_1280: Record<string, Ref> = {
       ["a", "Trust runs", 538, 54, 57, 16],
       ["button", "Copilot prompts", 17, 82, 121, 24],
       ["button", "Show me why", 146, 82, 106, 24],
-      ["a", "⟨audit⟩", 259, 86, 37, 16],
+      ["a", "Audit record", 259, 86, 37, 16],
       ["button", "RM 25,654.50", 248, 243, 111, 29],
       ["g", "total_revenue: 25,654.5", 168, 431, 336, 1036],
       ["summary", "Details", 17, 1496, 638, 17],
@@ -260,15 +260,15 @@ const REF_1280: Record<string, Ref> = {
     outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "div:audit-receipt:Include / exclude ", "p:answer-text:I cannot certify a", "div::Try one of these i", "details:answer-details:DetailsGEN-01: ins"],
     focus: [
       ["button", "no answer — on purpose", 17, 17, 170, 24],
-      ["button", "⟨sql⟩", 309, 17, 33, 24],
+      ["button", "View SQL", 309, 17, 33, 24],
       ["button", "Download Excel", 350, 17, 114, 24],
       ["button", "Power BI", 472, 17, 63, 24],
       ["button", "Superset", 542, 17, 65, 24],
       ["button", "Share answer", 615, 17, 96, 24],
       ["button", "Check accuracy", 17, 49, 114, 24],
       ["a", "Trust runs", 139, 53, 53, 16],
-      ["button", "⟨sources⟩", 200, 49, 68, 24],
-      ["a", "⟨audit⟩", 277, 53, 37, 16],
+      ["button", "Sources", 200, 49, 68, 24],
+      ["a", "Audit record", 277, 53, 37, 16],
       ["button", "What is our total spend by suppl", 30, 370, 338, 38],
       ["button", "What is total stock value by cat", 374, 370, 295, 38],
       ["button", "Top 5 selling SKUs by revenue", 30, 414, 236, 38],
@@ -283,15 +283,15 @@ const REF_1280: Record<string, Ref> = {
     outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "div:audit-receipt:Include / exclude ", "p:answer-text:I cannot certify a", "div::Try one of these i", "details:answer-details:DetailsGEN-01: ins"],
     focus: [
       ["button", "no answer — on purpose", 17, 17, 178, 25],
-      ["button", "⟨sql⟩", 323, 18, 35, 24],
+      ["button", "View SQL", 323, 18, 35, 24],
       ["button", "Download Excel", 365, 18, 121, 24],
       ["button", "Power BI", 494, 18, 67, 24],
       ["button", "Superset", 569, 18, 68, 24],
       ["button", "Share answer", 17, 50, 103, 24],
       ["button", "Check accuracy", 128, 50, 122, 24],
       ["a", "Trust runs", 259, 54, 57, 16],
-      ["button", "⟨sources⟩", 324, 50, 73, 24],
-      ["a", "⟨audit⟩", 405, 54, 37, 16],
+      ["button", "Sources", 324, 50, 73, 24],
+      ["a", "Audit record", 405, 54, 37, 16],
       ["button", "What is our total spend by suppl", 30, 371, 355, 38],
       ["button", "What is total stock value by cat", 30, 415, 309, 38],
       ["button", "Top 5 selling SKUs by revenue", 345, 415, 252, 38],
@@ -414,7 +414,7 @@ async function openEverything(page: Page, answer: Locator) {
   );
   const strip = answer.getByTestId("answer-actions");
   await answer.getByRole("button", { name: /generated — check sources/ }).click();
-  await strip.getByText("⟨sql⟩", { exact: true }).click();
+  await strip.getByText("View SQL", { exact: true }).click();
   await strip.getByText("Copilot prompts", { exact: true }).click();
   await strip.getByText("Check accuracy", { exact: true }).click();
   await strip.getByText("Download Excel", { exact: true }).click();
@@ -523,8 +523,8 @@ for (const size of [PHONE, SE]) {
       const answer = await open(page, "abstain", "cream");
       const strip = answer.getByTestId("answer-actions");
       await strip.getByText("Share answer", { exact: true }).click();
-      await expect(strip.getByText(/Envelope copied|Copy failed/)).toBeVisible();
-      await expect(strip.getByText("⟨audit⟩", { exact: true })).toHaveAttribute("href", /\/(audit|trust)/);
+      await expect(strip.getByText(/Answer copied|Copy failed/)).toBeVisible();
+      await expect(strip.getByText("Audit record", { exact: true })).toHaveAttribute("href", /\/(audit|trust)/);
       await strip.getByText("Trust runs", { exact: true }).click();
       await expect(page).toHaveURL(/\/trust/);
     });
@@ -555,7 +555,7 @@ for (const size of [PHONE, SE]) {
           token: "rcfexample",
         },
       });
-      expect(await tools(answer)).toEqual(["⟨sql⟩", "Share answer", "Trust runs", "⟨sources⟩", "⟨audit⟩"]);
+      expect(await tools(answer)).toEqual(["View SQL", "Share answer", "Trust runs", "Sources", "Audit record"]);
       await expect(answer.getByTestId("chat-reconfirm-yes")).toBeVisible();
       await expect(answer.getByTestId("chat-reconfirm-no")).toBeVisible();
       expect(firstInversion(await controls(answer))).toBeNull();

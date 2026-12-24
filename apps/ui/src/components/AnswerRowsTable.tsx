@@ -97,7 +97,7 @@ export function AnswerRowsTable({
     >
       <div className="relative">
       <div ref={scroller} data-testid="rows-scroller" className="max-lg:overflow-x-auto">
-      <table data-testid="rows-table" className="min-w-full border-collapse text-left text-xs">
+      <table data-testid="rows-table" className="min-w-full border-collapse text-left text-sm">
         <thead className="bg-[var(--color-paper-2)]">
           <tr>
             <th className="w-8 border-b border-[var(--color-line)] px-2 py-1.5 font-medium text-[var(--color-ink-muted)]">
@@ -155,7 +155,7 @@ export function AnswerRowsTable({
         />
       )}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-line)] px-2 py-1.5 text-[var(--color-ink-muted)] max-lg:text-xs lg:text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-line)] px-2 py-1.5 text-[var(--color-ink-muted)] text-xs">
         <p>
           {isLg ? "Showing " : "Rows "}
           {start}

@@ -333,8 +333,8 @@ const ANSWER_MUST = [
   "Details",
   "RM 25,654.50",
   /^SKU-ALPHA: /,
-  /^⟨sql⟩$/,
-  /^⟨audit⟩$/,
+  /^View SQL$/,
+  /^Audit record$/,
 ];
 
 const STATES: State[] = [

@@ -8,6 +8,7 @@ import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import {
   isAbstain,
+  namedAbstainReason,
   readAccess,
   readClarify,
   serverSpaceIds,
@@ -40,7 +41,7 @@ import {
   rowsToCsv,
   xlsxDownloadName,
 } from "@/lib/rowsToCsv";
-import { plainReceiptWhy, visibleReason } from "@/lib/reasonCopy";
+import { plainReceiptWhy, plainShownReason, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
 import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
@@ -430,6 +431,8 @@ export function AnswerMessage({
   const offer = reconfirmCard(envelope);
   const clarify = readClarify(envelope);
   const access = readAccess(envelope);
+  // The clarify card already asks this sentence, so it is not repeated around the card.
+  const asked = clarify?.question.trim();
 
   async function pickReading(reading: ClarifyReading) {
     if (!clarify || cardBusy) return;
@@ -515,7 +518,7 @@ export function AnswerMessage({
       onClick={() => setShowLayer((s) => !s)}
       aria-expanded={showLayer}
       title="What does this badge mean?"
-      className="cursor-pointer"
+      className="inline-flex cursor-pointer items-center"
     >
       <Badge kind={envelope.badge} />
     </button>
@@ -538,16 +541,16 @@ export function AnswerMessage({
     <button
       type="button"
       onClick={() => setShowSql((s) => !s)}
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
     >
-      ⟨sql⟩
+      View SQL
     </button>
     )}
     {rows.length > 0 && (
       <button
         type="button"
         onClick={() => void downloadRowsCsv()}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download CSV
       </button>
@@ -556,7 +559,7 @@ export function AnswerMessage({
       <button
         type="button"
         onClick={() => void downloadRowsXlsx()}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download Excel
       </button>
@@ -567,7 +570,7 @@ export function AnswerMessage({
         type="button"
         data-testid="answer-word"
         onClick={() => downloadDocx(envelope)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download Word
       </button>
@@ -575,7 +578,7 @@ export function AnswerMessage({
         type="button"
         data-testid="answer-slides"
         onClick={() => downloadPptx(envelope)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download slides
       </button>
@@ -587,7 +590,7 @@ export function AnswerMessage({
           if (chart instanceof HTMLElement) chart.scrollIntoView({ block: "nearest" });
           else setExportErr("No chart. This answer has no rows to plot.");
         }}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Chart
       </button>
@@ -599,7 +602,7 @@ export function AnswerMessage({
           if (block instanceof HTMLElement) block.scrollIntoView({ block: "nearest" });
           else setExportErr("No insights on this answer.");
         }}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Insights
       </button>
@@ -607,7 +610,7 @@ export function AnswerMessage({
         type="button"
         data-testid="answer-create-app"
         onClick={() => setShowApp((open) => !open)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Create app
       </button>
@@ -617,7 +620,7 @@ export function AnswerMessage({
       <button
         type="button"
         onClick={() => void loadBi("powerbi")}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Power BI
       </button>
@@ -626,7 +629,7 @@ export function AnswerMessage({
       <button
         type="button"
         onClick={() => void loadBi("superset")}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Superset
       </button>
@@ -635,11 +638,11 @@ export function AnswerMessage({
       type="button"
       onClick={() => {
         void copyText(shareEnvelopePayload(envelope)).then((ok) => {
-          setShareNote(ok ? "Envelope copied" : "Copy failed");
+          setShareNote(ok ? "Answer copied" : "Copy failed");
           window.setTimeout(() => setShareNote(null), 1600);
         });
       }}
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
     >
       {shareNote ?? "Share answer"}
     </button>
@@ -650,14 +653,14 @@ export function AnswerMessage({
         const r = checkAnswerTotals(envelope);
         setCheckNote(r.message);
       }}
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
     >
       Check accuracy
     </button>
     )}
     <Link
       to="/trust"
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
     >
       Trust runs
     </Link>
@@ -665,7 +668,7 @@ export function AnswerMessage({
       <button
         type="button"
         onClick={() => setShowCopilot((s) => !s)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Copilot prompts
       </button>
@@ -679,7 +682,7 @@ export function AnswerMessage({
         onClick={() => {
           if (!drillBusy) void runDrillthrough();
         }}
-        className="text-xs text-[var(--color-accent)] underline-offset-2 hover:underline aria-disabled:opacity-50"
+        className="text-sm text-[var(--color-accent)] underline-offset-2 hover:underline aria-disabled:opacity-50"
       >
         {drillBusy ? "Drilling…" : "Show me why"}
       </button>
@@ -687,18 +690,18 @@ export function AnswerMessage({
       <button
         type="button"
         onClick={() => setSourcePanelOpen(true)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
-        ⟨sources⟩
+        Sources
       </button>
     ) : null}
     {envelope.audit_id && (
       <a
         href={ceoSafeHref(productMode, "/audit")}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
         title={envelope.audit_id}
       >
-        ⟨audit⟩
+        Audit record
       </a>
     )}
     </>
@@ -711,7 +714,7 @@ export function AnswerMessage({
   );
   const abstainNote = (
     <>
-      <AbstainNote envelope={envelope} />
+      {plainShownReason(namedAbstainReason(envelope)) === asked ? null : <AbstainNote envelope={envelope} />}
       {clarify ? (
         <ClarifyCard block={clarify} busy={cardBusy} error={cardError} onPick={pickReading} />
       ) : null}
@@ -733,10 +736,10 @@ export function AnswerMessage({
         <p className="text-sm font-medium text-[var(--color-ink)]">
           {layerCopy(envelope).headline}
         </p>
-        <p className="mt-1 text-xs leading-relaxed text-[var(--color-ink-muted)]">
+        <p className="mt-1 text-sm leading-relaxed text-[var(--color-ink-muted)]">
           {layerCopy(envelope).detail}
         </p>
-        <p className="mt-2 flex flex-wrap gap-3 text-xs">
+        <p className="mt-2 flex flex-wrap gap-3 text-sm">
           <Link
             to={ceoSafeHref(productMode, "/ontology")}
             className="tap-pad text-[var(--color-accent)] hover:underline"
@@ -763,7 +766,7 @@ export function AnswerMessage({
     <>
     {checkNote && (
       <p
-        className={`mb-3 border px-3 py-2 text-xs max-lg:mt-3 max-lg:mb-0 ${
+        className={`mb-3 border px-3 py-2 text-sm max-lg:mt-3 max-lg:mb-0 ${
           checkNote.startsWith("Mismatch")
             ? "border-[var(--color-danger)]/40 text-[var(--color-danger)]"
             : "border-[var(--color-line)] text-[var(--color-ink-muted)]"
@@ -782,7 +785,7 @@ export function AnswerMessage({
     {receipt && (
       <div
         data-testid="audit-receipt"
-        className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5 text-xs text-[var(--color-ink-muted)] max-lg:mt-4 max-lg:mb-0"
+        className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5 text-sm text-[var(--color-ink-muted)] mt-4 max-lg:mb-0"
       >
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em]">
           Include / exclude / unsure
@@ -800,9 +803,9 @@ export function AnswerMessage({
     )}
     </>
   );
-  const answerText = (
+  const answerText = prose.trim() === asked ? null : (
     <>
-    <p data-testid="answer-text" className="text-[1.05rem] leading-relaxed text-[var(--color-ink)]">
+    <p data-testid="answer-text" className="mt-3 text-[1.05rem] leading-relaxed text-[var(--color-ink)]">
       {renderWithValues(prose, envelope.values, selectValue)}
     </p>
     {insights.length > 0 && (
@@ -845,8 +848,8 @@ export function AnswerMessage({
                   }}
                   className={
                     isYes
-                      ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--color-accent)]"
-                      : "border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]"
+                      ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2.5 py-1.5 text-sm font-semibold text-[var(--color-accent)]"
+                      : "border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-left text-sm hover:border-[var(--color-accent)]"
                   }
                 >
                   {isYes && confirmLeft != null && confirmLeft > 0
@@ -860,11 +863,11 @@ export function AnswerMessage({
           })}
         </ul>
         {isExclusionConfirm && confirmLeft != null && confirmLeft > 0 && (
-          <p className="mt-2 text-xs text-[var(--color-ink-muted)]">
+          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
             Yes cancels automatically in {confirmLeft}s — then the unfiltered top ranking runs.
           </p>
         )}
-        <p className="mt-2 flex flex-wrap gap-3 text-xs">
+        <p className="mt-2 flex flex-wrap gap-3 text-sm">
           <Link
             to={ceoSafeHref(productMode, "/ontology")}
             className="tap-pad text-[var(--color-accent)] hover:underline"
@@ -892,7 +895,7 @@ export function AnswerMessage({
         </p>
         <p className="mt-2 text-sm text-[var(--color-ink)]">{prose}</p>
         {rows.length > 0 ? <AnswerRowsTable rows={rows} /> : (
-          <p className="mt-2 text-xs text-[var(--color-ink-muted)]">This answer has no rows to show in the app.</p>
+          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">This answer has no rows to show in the app.</p>
         )}
         {envelope.chart && rows.length > 0 ? <SimpleChart chart={envelope.chart} rows={rows} /> : null}
       </section>
@@ -918,7 +921,7 @@ export function AnswerMessage({
         </p>
         <ol className="mt-2 space-y-2">
           {COPILOT_PROMPTS.map((p, i) => (
-            <li key={i} className="flex gap-2 text-xs text-[var(--color-ink)]">
+            <li key={i} className="flex gap-2 text-sm text-[var(--color-ink)]">
               <span className="shrink-0 text-[var(--color-ink-muted)]">{i + 1}.</span>
               <span className="flex-1">{p}</span>
               <button
@@ -941,31 +944,30 @@ export function AnswerMessage({
       </div>
     )}
     {showSql && envelope.sql_used && (
-      <pre className="mt-3 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-3 text-xs text-[var(--color-ink-muted)]">
+      <pre className="mt-3 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-3 text-sm text-[var(--color-ink-muted)]">
         {envelope.sql_used}
       </pre>
     )}
     {exportErr && (
-      <p className="mt-3 text-xs text-[var(--color-danger)]">Export: {exportErr}</p>
+      <p className="mt-3 text-sm text-[var(--color-danger)]">Export: {exportErr}</p>
     )}
     {biPanel && biFocus && biStub(biPanel, biFocus) && (
       <div className="mt-3 border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-3 py-2.5">
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-warn)]">
-          {biFocus === "powerbi" ? "Power BI" : "Superset"} -- envelope stub
+          {biFocus === "powerbi" ? "Power BI" : "Superset"} starter file
         </p>
-        <p className="mt-1 text-xs text-[var(--color-ink)]">
+        <p className="mt-1 text-sm text-[var(--color-ink)]">
           {biPanelHeadline(biPanel, biFocus)}
         </p>
-        <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-          {biPanel.row_count} {biPanel.source_table} row(s) copied from this ask.
-          No metrics invented. Not a live connector.
+        <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
+          {biPanel.row_count} row(s) copied from this answer. It is a copy, not a live connection.
         </p>
-        <ul className="mt-2 list-inside list-disc text-xs text-[var(--color-ink)]">
+        <ul className="mt-2 list-inside list-disc text-sm text-[var(--color-ink)]">
           {biStub(biPanel, biFocus)!.needs_you.map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>
-        <p className="mt-2 flex flex-wrap gap-3 text-xs">
+        <p className="mt-2 flex flex-wrap gap-3 text-sm">
           <button
             type="button"
             className="text-[var(--color-accent)] underline-offset-2 hover:underline"
@@ -991,7 +993,7 @@ export function AnswerMessage({
       </div>
     )}
     {drillErr && (
-      <p className="mt-3 text-xs text-[var(--color-danger)]">Drill-through: {drillErr}</p>
+      <p className="mt-3 text-sm text-[var(--color-danger)]">Drill-through: {drillErr}</p>
     )}
     {drillRows && (
       <div className="mt-3">
@@ -1001,7 +1003,7 @@ export function AnswerMessage({
         {drillRows.length ? (
           <AnswerRowsTable rows={drillRows} />
         ) : (
-          <p className="mt-2 text-xs text-[var(--color-ink-muted)]">No drill rows returned.</p>
+          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">No drill rows returned.</p>
         )}
       </div>
     )}
@@ -1015,7 +1017,7 @@ export function AnswerMessage({
         className="mt-4 border border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-3.5"
       >
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
-          Reconfirm
+          Please confirm
         </p>
         {offer.reason && offer.reason !== envelope.text.trim() ? (
           <p data-testid="chat-reconfirm-reason" className="mt-2 text-sm leading-relaxed text-[var(--color-ink)]">
@@ -1060,7 +1062,7 @@ export function AnswerMessage({
           </button>
         </div>
         {confirmError ? (
-          <p data-testid="chat-reconfirm-error" className="mt-2 text-xs text-[var(--color-danger)]">
+          <p data-testid="chat-reconfirm-error" className="mt-2 text-sm text-[var(--color-danger)]">
             {confirmError}
           </p>
         ) : null}
@@ -1091,11 +1093,11 @@ export function AnswerMessage({
           {abstainNote}
           {layerPanel}
           {checkPanel}
-          {receiptPanel}
           {answerText}
           {ontoBits}
           {abstainChips}
           {rowsAndChart}
+          {receiptPanel}
           {toolPanels}
           {reconfirmCardEl}
           {detailsPanel}

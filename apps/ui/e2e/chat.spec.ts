@@ -7,13 +7,13 @@ test.describe("Chat experience", () => {
       page.getByRole("heading", { name: /Ask (about your|your company's) data/ }),
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Top 5 selling SKUs by revenue" })).toBeVisible();
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await expect(page.getByText(/DMS API unreachable/i)).toHaveCount(0);
   });
 
   test("suggested ask returns an envelope, never a blank thread", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByText("API · ok")).toBeVisible();
+    await expect(page.getByText("Connected")).toBeVisible();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByText("Top 5 selling SKUs by revenue").first()).toBeVisible();
     await expect(page.getByText("Thinking…")).toHaveCount(0, { timeout: 20_000 });
