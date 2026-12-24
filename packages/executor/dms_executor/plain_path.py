@@ -3890,11 +3890,19 @@ def _normalize_left_join_sql(
                             elif ro in left_joins and ro != j_al and lo == j_al:
                                 chained_parent[j_al] = (ro, rc.name, lc.name, j_tbl)
 
-        projected_left = {
-            own_a
+        # LEFT-ZERO-01: "COALESCE(SUM(s.qty), 0)" says the rows without a match are wanted, so
+        # a filter on s belongs in ON. Without it the statement means what it says: moving the
+        # filter listed every order, blank, for "orders of customers in the north".
+        shown_left = [
+            (own_a, col.find_ancestor(exp.Coalesce, exp.Select))
             for expr in sel.expressions
             for col in expr.find_all(exp.Column)
             if (own_a := _col_owner(col)) in left_joins
+        ]
+        projected_left = {
+            own_a
+            for own_a, _under in shown_left
+            if all(isinstance(u, exp.Coalesce) for o, u in shown_left if o == own_a)
         }
 
         where_node = sel.args.get("where")

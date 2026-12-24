@@ -165,3 +165,58 @@ def test_off_the_flag_the_join_stays_refused(space: Any, monkeypatch: pytest.Mon
 def test_a_link_the_rows_do_not_show_is_refused(space: Any, sql: str) -> None:
     with pytest.raises(InplaceQueryError, match="unverified_join"):
         _run(space, sql)
+
+
+#: 60 buyers, 50 of them with two deals each. Ten have none.
+_NONE = 10
+
+
+@pytest.mark.parametrize(
+    ("sql", "rows"),
+    [
+        pytest.param(
+            "SELECT COUNT(*) AS n FROM erp.buyers b LEFT JOIN crm.deals d "
+            "ON d.erp_ref = b.cust_code WHERE d.deal_no IS NULL",
+            [(_NONE,)],
+            id="buyers_without_deals",
+        ),
+        pytest.param(
+            "SELECT COUNT(*) AS n FROM erp.buyers b "
+            "WHERE b.cust_code NOT IN (SELECT d.erp_ref FROM crm.deals d)",
+            [(_NONE,)],
+            id="not_in",
+        ),
+        pytest.param(
+            "SELECT COUNT(*) AS n FROM erp.buyers b WHERE NOT EXISTS "
+            "(SELECT 1 FROM crm.deals d WHERE d.erp_ref = b.cust_code)",
+            [(_NONE,)],
+            id="not_exists",
+        ),
+        pytest.param(
+            "WITH hot AS (SELECT DISTINCT erp_ref AS c FROM crm.deals WHERE qty > 40), "
+            "small AS (SELECT DISTINCT cust_code AS c FROM erp.buyers WHERE seats < 48) "
+            "SELECT COUNT(*) AS n FROM hot JOIN small ON hot.c = small.c",
+            [(7,)],
+            id="both_conditions_in_named_steps",
+        ),
+        pytest.param(
+            "SELECT b.region, COUNT(*) AS n FROM erp.buyers b WHERE (SELECT COUNT(*) "
+            "FROM crm.deals d WHERE d.erp_ref = b.cust_code) > 1 GROUP BY 1 ORDER BY 1",
+            [("North", 25), ("South", 25)],
+            id="a_count_per_buyer",
+        ),
+    ],
+)
+def test_membership_across_two_systems(space: Any, sql: str, rows: list[Any]) -> None:
+    got, said = _run(space, sql)
+    assert got == rows
+    assert len(said) == 1
+
+
+def test_membership_on_codes_that_do_not_match_is_refused(space: Any) -> None:
+    sql = (
+        "SELECT COUNT(*) AS n FROM erp.buyers b "
+        "WHERE b.cust_code NOT IN (SELECT d.half_ref FROM crm.deals d)"
+    )
+    with pytest.raises(InplaceQueryError, match="unverified_join"):
+        _run(space, sql)

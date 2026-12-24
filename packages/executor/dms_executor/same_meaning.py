@@ -625,11 +625,9 @@ class _Writer:
             if distinct and t == REAL:
                 raise NotSame("distinct single-precision numbers")
             scale = None if a.scale is None or b.scale is None else max(a.scale, b.scale)
-            cols.append(
-                _Col(
-                    a.name, a.sql_name, t, scale, folded=a.folded or b.folded, keyed=within == "key"
-                )
-            )
+            folded = a.folded or b.folded
+            keyed = t == TEXT and all(c.keyed or c.t == NULL for c in (a, b))
+            cols.append(_Col(a.name, a.sql_name, t, scale, folded=folded, keyed=keyed))
             if distinct and cols[-1].folded:
                 raise NotSame("lower() or upper() as a value")
         word = {exp.Union: "UNION", exp.Except: "EXCEPT", exp.Intersect: "INTERSECT"}[type(node)]
@@ -2275,7 +2273,16 @@ class _TSQL(_Writer):
         return f"({x.sql} % NULLIF({y.sql}, 0))"
 
     def exact_int_div(self, x: str, by: int) -> str:
-        return f"({x} / {by})"
+        return f"({x} / CAST({by} AS bigint))"  # a long number is a decimal here
+
+    def clock(self, unit: str, x: _X) -> str:
+        if x.t == DATE or unit not in {"millisecond", "microsecond"}:
+            return super().clock(unit, x)
+        seconds = f"CAST({super().clock('second', x)} AS bigint)"
+        micro = self.part("microsecond", x)
+        if unit == "microsecond":
+            return f"({seconds} * 1000000 + {micro})"
+        return f"({seconds} * 1000 + {micro} / 1000)"
 
     def spread(self, name: str) -> str:
         names = {"STDDEV_SAMP": "STDEV", "STDDEV_POP": "STDEVP", "VAR_SAMP": "VAR"}
