@@ -29,9 +29,17 @@ def union(spans: list[tuple[float, float]]) -> float:
 def main() -> None:
     work = Path(sys.argv[1])
     since = float(sys.argv[2])
-    until = float(sys.argv[3]) if len(sys.argv) > 3 else 1e12
+    until = float(sys.argv[3]) if len(sys.argv) > 3 else 1e12  # under 10000: that many asks
     res = [r for r in rows(work / "results.jsonl") if since <= r["at"] < until]
-    lane = [x for x in rows(work / "lane.jsonl") if since - 5 <= x["at"] < until + 300]
+    lane = [x for x in rows(work / "lane.jsonl") if x["at"] >= since - 5]
+    if len(sys.argv) > 3 and until < 10000:
+        res = [r for r in rows(work / "results.jsonl") if r["at"] >= since]
+        res = sorted(res, key=lambda r: r["at"])[: int(until)]
+        until = 1e12
+    print("cross-person leaks", sum(bool(r["leaks"]) for r in res))
+    for r in res:
+        if r["outcome"] not in ("right", "right_after_asking", "no_answer"):
+            print("check", r["outcome"], r["who"], r["intent"], str(r.get("why"))[:40])
     secs = sorted(r["seconds"] for r in res)
     print("asks", len(res), "median", med(secs), "p95", secs[int(0.95 * (len(secs) - 1))],
           dict(collections.Counter(r["outcome"] for r in res)))
