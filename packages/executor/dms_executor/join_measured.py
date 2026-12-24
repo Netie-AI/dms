@@ -1,0 +1,195 @@
+"""Rows decide a join on a connected database (``DMS_JOIN_MEASURED``, off unless ``1``).
+
+Two faults on the connected-database path, both refusing correct SQL:
+
+- The fan-out check asked the Space's own lake file whether a key is unique. A
+  connected table is not in that file, so every key without a declared primary
+  key read as not unique. ``source_unique`` asks the source that holds the table.
+- Rule 16 (``unverified_join_reason``) refuses a statement by its shape: a fan or
+  chasm trap, repeated parent rows, a subquery it does not walk. The upload path
+  accepts such a statement when every join is on a key it knows and the rows do
+  not repeat what is added up. ``shape_refusal`` runs those same two checks here.
+
+Nothing here accepts a join without a key: each one must be on a link whose
+parent side was measured unique in the source. A statement either check cannot
+finish keeps rule 16's refusal.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Callable, Mapping
+from typing import Any
+
+import sqlglot
+from sqlglot import exp
+
+from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.join_grain import Fanout, Grain
+from dms_executor.ontology import Ontology
+
+FLAG = "DMS_JOIN_MEASURED"
+
+#: Rule 16 refusals about the statement's shape. An undeclared link is not one.
+_SHAPES = (
+    "fan_trap",
+    "chasm_trap",
+    "parent_rows_repeat",
+    "subquery_shape",
+    "join_kind",
+    "derived_table_over_join",
+)
+
+log = logging.getLogger(__name__)
+
+Unique = Callable[[Mapping[str, Any], frozenset[str]], bool]
+#: Rows a statement returns, and how many of them differ. None when it cannot run.
+Counts = Callable[[exp.Expression], "tuple[int, int] | None"]
+
+
+def enabled(env: Mapping[str, str] | None = None) -> bool:
+    return (os.environ if env is None else env).get(FLAG) == "1"
+
+
+def is_shape(why: str) -> bool:
+    return str(why).partition(":")[2].strip().startswith(_SHAPES)
+
+
+def source_unique(catalog: Mapping[str, Any]) -> Unique:
+    """Whether a table's columns name one row, measured where the table lives."""
+    from dms_executor.inplace_query import _verify_parent_key_unique
+
+    known: dict[tuple[str, frozenset[str]], bool] = {}
+
+    def unique(info: Mapping[str, Any], keys: frozenset[str]) -> bool:
+        names = {str(c["name"]).lower(): str(c["name"]) for c in info.get("columns") or []}
+        if not keys or not keys <= set(names):
+            return False
+        at = (str(info["name"]).lower(), keys)
+        if at not in known:
+            known[at] = _verify_parent_key_unique(catalog, info, [names[k] for k in sorted(keys)])
+        return known[at]
+
+    return unique
+
+
+def shape_refusal(
+    sql: str,
+    why: str,
+    onto: Ontology,
+    catalog: Mapping[str, Any],
+    *,
+    unique: Unique,
+    counts: Counts,
+) -> str | None:
+    """``why`` again, or None when keys and rows show the statement is safe."""
+    if not is_shape(why):
+        return why
+    try:
+        return None if _safe(sql, onto, catalog, unique, counts) else why
+    except Exception as exc:  # noqa: BLE001 - what cannot be checked stays refused
+        log.info("join_measured could not finish: %s", type(exc).__name__)
+        return why
+
+
+def _safe(
+    sql: str, onto: Ontology, catalog: Mapping[str, Any], unique: Unique, counts: Counts
+) -> bool:
+    from dms_executor.plain_path import _evaluate_join_and_union
+    from dms_executor.total_guard import one_row_select
+
+    tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+    if _unreadable(tree):
+        return False
+    refused, _bases = _evaluate_join_and_union(
+        sql, space_id=str(catalog["space_id"]), mapped=_mapped(onto, catalog)
+    )
+    if refused:
+        return False
+
+    tables = catalog["tables"]
+
+    def table(node: exp.Table) -> tuple[str, list[str], Callable[[frozenset[str]], bool]]:
+        full = ".".join(p for p in (node.db, node.name) if p).lower()
+        info = tables.get(full)
+        if info is None:
+            named = [t for t in tables.values() if str(t["bare_name"]).lower() == full]
+            if len(named) != 1:
+                raise LookupError(full)
+            info = named[0]
+        columns = [str(c["name"]).lower() for c in info.get("columns") or []]
+        return str(info["name"]).lower(), columns, lambda keys: unique(info, keys)
+
+    try:
+        rel = Grain(tree, table, lambda s: one_row_select(s) is True).query(tree)
+    except Fanout:
+        return False
+    if rel.single or _grouped(tree):
+        return True
+    # A list of rows. Columns of two sides that both repeat are pairs nobody asked
+    # for; one repeated side is a list only while no row comes back twice.
+    shown = frozenset(r for value in rel.cols.values() for term in value for r in term)
+    if not rel.repeated:
+        return True
+    if len(shown) > 1 and shown <= rel.repeated:
+        return False
+    found = counts(tree)
+    return found is not None and found[0] == found[1]
+
+
+def _unreadable(tree: exp.Expression) -> bool:
+    """Shapes where a repeated row changes the answer without a total to show it."""
+    if tree.find(exp.Window, exp.Offset, exp.Anonymous, exp.AnonymousAggFunc) is not None:
+        return True
+    # SUM(DISTINCT x) drops equal amounts of different rows.
+    return any(
+        isinstance(agg.this, exp.Distinct) and not isinstance(agg, exp.Count)
+        for agg in tree.find_all(exp.AggFunc)
+    )
+
+
+def _grouped(tree: exp.Expression) -> bool:
+    while isinstance(tree, (exp.Paren, exp.Subquery)):
+        tree = tree.this
+    return isinstance(tree, exp.Select) and bool(
+        tree.args.get("group") or tree.args.get("distinct")
+    )
+
+
+def _mapped(onto: Ontology, catalog: Mapping[str, Any]) -> dict[str, Any]:
+    """The upload path's schema map, holding only links measured many-to-one."""
+    single: list[dict[str, str]] = []
+    several: list[dict[str, Any]] = []
+    for name, link in onto.links.items():
+        if link.cardinality != "many_to_one":
+            continue
+        basis = f"source_key({name})"
+        if len(link.from_columns) == 1:
+            single.append(
+                {
+                    "child": link.from_object,
+                    "column": link.from_columns[0],
+                    "parent": link.to_object,
+                    "ref_column": link.to_columns[0],
+                    "basis": basis,
+                }
+            )
+        else:
+            several.append(
+                {
+                    "child": link.from_object,
+                    "columns": list(link.from_columns),
+                    "parent": link.to_object,
+                    "ref_columns": list(link.to_columns),
+                    "partial": list(link.to_columns),
+                    "basis": basis,
+                }
+            )
+    return {
+        "dialect": SERVING_DIALECT,
+        "tables": {k: v for k, v in catalog["tables"].items() if v.get("kind") != "people_map"},
+        "plausible_links": single,
+        "composite_links": several,
+        "path": None,
+    }

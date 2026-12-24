@@ -17,7 +17,7 @@ from typing import Any
 from dms_core.ids import mint_id
 from dms_core.people_map import space_map_store
 
-from dms_executor import answer_check
+from dms_executor import answer_check, join_measured
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -665,6 +665,7 @@ def _handle_run_sql(
         state.catalog.get("warehouse"),
         str(state.mapped.get("dialect") or state.catalog.get("dialect") or ""),
         tables=state.mapped.get("tables") or state.catalog.get("tables"),
+        measure=join_measured.source_unique(state.catalog) if join_measured.enabled() else None,
     )
     if fanout:
         if not getattr(state, "fanout_asked", False):

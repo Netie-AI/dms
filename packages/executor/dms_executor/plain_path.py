@@ -1579,8 +1579,11 @@ def join_fanout_reason(
     warehouse: Path | None,
     dialect: str,
     tables: Mapping[str, Any] | None = None,
+    measure: Callable[[Mapping[str, Any], frozenset[str]], bool] | None = None,
 ) -> str | None:
     """Why a total over a join can count one row twice, or None (``join_grain``).
+
+    ``measure`` asks the database that holds the table, for one that is not in ``warehouse``.
 
     Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
     map: the 2x class.
@@ -1621,6 +1624,8 @@ def join_fanout_reason(
                 return False
             if _dim_keys_unique_in_catalog(info, set(keys)):
                 return True
+            if measure is not None and isinstance(info, Mapping) and info.get("in_place"):
+                return measure(info, keys)
             return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys))
 
         return base, columns, unique

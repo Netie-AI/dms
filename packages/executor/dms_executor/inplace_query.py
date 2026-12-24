@@ -48,7 +48,7 @@ from dms_core.people_map import (
 from dms_core.pii import Masker
 from sqlglot import exp
 
-from dms_executor import mysql_dialect
+from dms_executor import join_measured, mysql_dialect
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.drivers.limits import STATEMENT_TIMEOUT_S
 from dms_executor.lake_registry import connect_readonly_file, open_lake
@@ -1992,7 +1992,45 @@ def _check_cross_source_joins(
     # Unverified inferred links stay an abstain / ask-back. A no-error from
     # _evaluate_join_and_union that came from fewer than two physical tables
     # (or from plausible_links being non-empty) must not green a strict miss.
-    return unverified_join_reason(sql, onto, violations, columns_of=columns_of)
+    why = unverified_join_reason(sql, onto, violations, columns_of=columns_of)
+    if why and join_measured.enabled():
+        return join_measured.shape_refusal(
+            sql,
+            why,
+            onto,
+            catalog,
+            unique=join_measured.source_unique(catalog),
+            counts=lambda tree: _row_counts(tree, catalog, referenced),
+        )
+    return why
+
+
+def _row_counts(
+    tree: exp.Expression, catalog: Mapping[str, Any], referenced: Mapping[str, dict[str, Any]]
+) -> tuple[int, int] | None:
+    """(rows, different rows) of ``tree`` in the one connected source it reads, else None."""
+    homes = {str(e["source_id"]) for e in referenced.values()}
+    if len(homes) != 1 or not all(e.get("in_place") for e in referenced.values()):
+        return None
+    src = homes.pop()
+    cfg = catalog["configs_by_id"][src]
+    own = {k: v for k, v in catalog["tables"].items() if v.get("source_id") == src}
+    body = tree.sql(dialect=SERVING_DIALECT)
+    out: list[int] = []
+    needed = {str(e["remote_table"]) for e in referenced.values()}
+    with open_readonly_source(
+        cfg, secret_resolver=catalog.get("secret_resolver"), tables=needed
+    ) as guard:
+        dialect = _target_dialect(cfg, guard)
+        for text in (
+            f"SELECT COUNT(*) AS n FROM ({body}) AS q",
+            f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT * FROM ({body}) AS q) AS d",
+        ):
+            probe = sqlglot.parse_one(text, read=SERVING_DIALECT)
+            pushed, _names = _rewrite_for_single_source(probe, cfg, own, dialect)
+            _, rows = _exec_fetch_all(guard, pushed)
+            out.append(int(rows[0][0]))
+    return out[0], out[1]
 
 
 # ------------------------------------------------------------------ pushdown execution
