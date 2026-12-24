@@ -94,7 +94,18 @@ _DOB_COL = re.compile(
 # company, so ``_nm`` counts only for staff.
 _PAY_COL = re.compile(
     r"(?i)(?:^|_)(?:basic_?sal|salary|salaries|wages?|gaji|gross_?pay|net_?pay|"
-    r"take_?home(?:_?pay)?|remuneration)(?:_(?:amt|amount|rm|myr|annual|monthly|mth|pa))?$"
+    r"take_?home(?:_?pay)?|remuneration|ctc)(?:_(?:amt|amount|rm|myr|annual|monthly|mth|pa))?$"
+)
+# Other parts of pay. These words also name prices and ledger lines, so they count
+# only in a table about people or their pay.
+_PAY_EXTRA = re.compile(
+    r"(?i)(?:^|_)(?:commission|hourly_?rate|hourly_?pay|daily_?rate|allowance|bonus|"
+    r"overtime_?pay|ot_pay|epf|socso|eis|pcb|cpf)s?"
+    r"(?:_(?:e[er]|amt|amount|rm|myr|pay|annual|monthly|mth|pa))*$"
+)
+_PAY_CONTEXT = re.compile(
+    r"(?i)(?:^|_)(?:emp|employee|staff|personnel|hr|payroll|payslip|salary|salaries|"
+    r"remuneration|compensation|commission)s?(?:_|$)"
 )
 _PAY_TABLE = re.compile(r"(?i)payroll|payslip|salar|remuneration|compensation")
 _PAY_PART = re.compile(
@@ -497,7 +508,11 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
     if _DOB_COL.search(col):
         return "dob"
     bare = str(table or "").replace('"', "").replace("`", "").split(".")[-1]
-    if bare and (_PAY_COL.search(col) or (_PAY_TABLE.search(bare) and _PAY_PART.match(col))):
+    if bare and (
+        _PAY_COL.search(col)
+        or (_PAY_TABLE.search(bare) and _PAY_PART.match(col))
+        or (_PAY_CONTEXT.search(bare) and _PAY_EXTRA.search(col))
+    ):
         return "pay"
     if _STAFF_NAME_COL.search(col) or (_STAFF_TABLE.search(bare) and _BARE_NAME_COL.match(col)):
         return "name"

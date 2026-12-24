@@ -1014,6 +1014,8 @@ def _catalog(session: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
+    from dms_core.pii import column_is_pii
+
     from dms_executor.sql_loop import run_readonly
 
     name = str(row.get("name") or "")
@@ -1027,6 +1029,9 @@ def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
         col_name = col.get("name")
         typ = col.get("type")
         if not isinstance(col_name, str) or not _IDENT.fullmatch(col_name):
+            continue
+        # Min, max and common values of a personal column are single people's values.
+        if column_is_pii(col_name, table=name):
             continue
         quoted = _q(col_name)
         if isinstance(typ, str) and _numeric_type(typ):

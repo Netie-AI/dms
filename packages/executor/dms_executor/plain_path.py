@@ -1745,8 +1745,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "empty_result"
         empty = {"columns": result["columns"], "rows": [], "row_count": 0}
         return json.dumps(empty), True, True
-    lineage = _output_lineage(state, statement)
-    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
+    rows, masked, lineage = mask_result(state, statement, rows)
     if not rows:
         state.sql_failures += 1
         state.sql = statement
@@ -1767,24 +1766,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             True,
             stop,
         )
-    if UNMASK_ALL in state.unmask_columns:
-        # Nothing later may write one person's pay: not the recovery sentence,
-        # not the row narrative, not the served rows.
-        hidden = [
-            {
-                key: cover[key] if str(cover.get(key, "")).startswith(_PAY_TOKEN) else value
-                for key, value in row.items()
-            }
-            for row, cover in zip(rows, masked, strict=True)
-        ]
-        if hidden != rows:
-            rows = hidden
-            if result.get("result"):
-                # The result handle must not give back what the answer withheld.
-                from dms_executor.result_store import store_rows
+    if UNMASK_ALL in state.unmask_columns and result.get("result") and rows != result["rows"]:
+        # The result handle must not give back what the answer withheld.
+        from dms_executor.result_store import store_rows
 
-                again = store_rows(list(result["columns"]), rows, sql=statement)
-                result = {**result, "result": again.public()}
+        again = store_rows(list(result["columns"]), rows, sql=statement)
+        result = {**result, "result": again.public()}
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
@@ -5121,6 +5108,32 @@ def _note_ungranted(state: _Loop, table: str) -> None:
         state.ungranted.append(table)
 
 
+def mask_result(
+    state: _Loop,
+    sql: str,
+    rows: list[dict[str, Any]],
+    run: Callable[[str], list[list[Any]]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], _Lineage]:
+    """The one door an executed result passes, on an upload or a connected database.
+
+    Returns the rows the answer may be built from, the rows the model may see,
+    and the lineage. ``run`` executes a counting probe where the data is.
+    """
+    lineage = _output_lineage(state, sql, run)
+    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
+    if UNMASK_ALL in state.unmask_columns:
+        # Nothing later may write one person's pay: not the recovery sentence,
+        # not the row narrative, not the served rows.
+        rows = [
+            {
+                key: cover[key] if str(cover.get(key, "")).startswith(_PAY_TOKEN) else value
+                for key, value in row.items()
+            }
+            for row, cover in zip(rows, masked, strict=True)
+        ]
+    return rows, masked, lineage
+
+
 def _mask_cell(
     masker: Any,
     table: str,
@@ -5224,7 +5237,9 @@ class _Lineage:
 _UNTRACED = "\x00untraced"
 
 
-def _output_lineage(state: _Loop, sql: str) -> _Lineage:
+def _output_lineage(
+    state: _Loop, sql: str, run: Callable[[str], list[list[Any]]] | None = None
+) -> _Lineage:
     """Source columns per output, from ``sql_currency.served_column_sources``."""
     from dms_core.pii import classify_column
 
@@ -5282,13 +5297,14 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
     }
     path, dialect = state.mapped.get("path"), str(state.mapped.get("dialect") or "")
 
-    def run(probe: str) -> list[list[Any]]:
+    def run_here(probe: str) -> list[list[Any]]:
         result, _ = _execute(Path(str(path)), dialect, probe, store=False)
         return [list(dict(row).values()) for row in (result or {}).get("rows") or []]
 
+    probe_with = run or (run_here if path else None)
     totals = (
-        pay_totals(sql, {t: list(c) for t, c in schema.items()}, run, dialect=dialect)
-        if path and dialect
+        pay_totals(sql, {t: list(c) for t, c in schema.items()}, probe_with, dialect=dialect)
+        if probe_with and dialect
         else frozenset()
     )
     return _Lineage(sources, reads_pii, text_columns, totals)

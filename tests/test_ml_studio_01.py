@@ -759,3 +759,21 @@ def test_pay_is_planned_over_only_as_a_total_over_several_people(
         card = execute_run(question="q", space_id="sp_finance", chat=_planner(sql, []))
         assert card["status"] == "refused", sql
         assert card["reason"] in {"pii_column", "row_level_grain"}, sql
+
+
+def test_a_column_wildcard_is_read_as_the_columns_it_expands_to() -> None:
+    from dms_executor.pay_totals import unsafe_pay_read
+
+    cols = {"payroll": ["emp_no", "pay_mth", "gross_pay"]}
+    for sql in (
+        "SELECT emp_no, MAX(COLUMNS('gross.*')) FROM payroll GROUP BY emp_no",
+        "SELECT MAX(COLUMNS(*)) FROM payroll",
+        "SELECT * FROM payroll",
+    ):
+        assert unsafe_pay_read(sql, cols, lambda _s: [[9]], dialect="duckdb"), sql
+    assert not unsafe_pay_read(
+        "SELECT pay_mth, COUNT(*) AS n FROM payroll GROUP BY pay_mth",
+        cols,
+        lambda _s: [[9]],
+        dialect="duckdb",
+    )

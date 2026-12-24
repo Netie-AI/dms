@@ -2,12 +2,14 @@
 
 A pay column is personal data row by row, and HR still reports on payroll by
 department. An output is such a total only when the data proves it: every pay
-value reaches it through SUM or AVG, no filter or grouping names a person, and
-every group it returns covers at least ``MIN_PEOPLE`` different people.
-Anything this module cannot read is not a total, so it stays masked.
+value reaches it through SUM or AVG of pay and constants alone, no filter or
+grouping names a person, and in every group it returns at least ``MIN_PEOPLE``
+different people contribute a non-zero amount. Anything this module cannot read
+is not a total, so it stays masked.
 
-Ceiling: two totals over overlapping groups can still be subtracted. Closing
-that needs query history, which a single statement does not have.
+Ceiling: two totals over overlapping groups can still be subtracted (all staff,
+then all staff outside a one-person department). Closing that needs query
+history, which a single statement does not have.
 """
 
 from __future__ import annotations
@@ -23,6 +25,34 @@ MIN_PEOPLE = 3
 _PERSON_KEY = re.compile(
     r"(?i)(?:^|_)(?:(?:emp|employee|staff|worker|person)_?(?:no|id|code|cd)|employee|staff|worker)$"
 )
+
+
+#: What may stand inside SUM or AVG over pay: pay columns and constants, added,
+#: scaled or rounded. A comparison, another column or a function that drops
+#: values could weight one person out of the crowd, so none is allowed.
+_PLAIN_AMOUNT = (
+    exp.Column,
+    exp.Identifier,
+    exp.Literal,
+    exp.Add,
+    exp.Sub,
+    exp.Mul,
+    exp.Div,
+    exp.Neg,
+    exp.Paren,
+    exp.Cast,
+    exp.DataType,
+    exp.DataTypeParam,
+    exp.Coalesce,
+    exp.Round,
+)
+
+
+def _expands_columns(tree: exp.Expression) -> bool:
+    """``*`` or ``COLUMNS(...)``: the columns read are not written out."""
+    if tree.find(exp.Columns):
+        return True
+    return any(not isinstance(star.parent, exp.Count) for star in tree.find_all(exp.Star))
 
 
 def unsafe_pay_read(
@@ -47,6 +77,8 @@ def unsafe_pay_read(
             for column in columns_of[table]
             if classify_column(str(column), [], table=table) == "pay"
         }
+        if pay and _expands_columns(tree):
+            return True
         if not any(c.name.casefold() in pay for c in tree.find_all(exp.Column)):
             return False
         if not isinstance(tree, exp.Select):
@@ -148,20 +180,40 @@ def _totals(
                 return none
 
     safe: set[str] = set()
+    amounts: list[exp.Expression] = []
     for projection in tree.selects:
         pay = [c for c in projection.find_all(exp.Column) if kind(c) == "pay"]
         if not pay:
             continue
         if projection.find(exp.Case) or projection.find(exp.If) or projection.find(exp.Filter):
             continue
-        if all(isinstance(c.find_ancestor(exp.AggFunc), exp.Sum | exp.Avg) for c in pay):
+        holders = [c.find_ancestor(exp.AggFunc) for c in pay]
+        if not all(isinstance(node, exp.Sum | exp.Avg) for node in holders):
+            continue
+        arguments = [node.this for node in holders if node is not None]
+        if all(
+            isinstance(node, _PLAIN_AMOUNT) and (
+                not isinstance(node, exp.Column) or kind(node) == "pay"
+            )
+            for argument in arguments
+            for node in argument.walk()
+        ):
             safe.add(projection.alias_or_name.casefold())
+            amounts.extend(arguments)
     if not safe:
         return none
     probe = tree.copy()
-    people = exp.Count(
-        this=exp.Distinct(expressions=[exp.column(keys[0], table=aliases[0])])
-    )
+    key = exp.column(keys[0], table=aliases[0])
+
+    def contributors(amount: exp.Expression) -> exp.Expression:
+        """People whose value in this aggregate is neither missing nor zero."""
+        counts = exp.and_(
+            exp.Not(this=exp.Is(this=exp.Paren(this=amount.copy()), expression=exp.Null())),
+            exp.NEQ(this=exp.Paren(this=amount.copy()), expression=exp.Literal.number(0)),
+        )
+        return exp.Count(
+            this=exp.Distinct(expressions=[exp.case().when(counts, key.copy())])
+        )
     group = probe.args.get("group")
     if group is not None:
         # GROUP BY 1 or an output alias points at a projection that is leaving.
@@ -174,10 +226,14 @@ def _totals(
                 item = by_name.get(item.name.casefold(), item)
             resolved.append((item.this if isinstance(item, exp.Alias) else item).copy())
         group.set("expressions", resolved)
-    probe.set("expressions", [exp.alias_(people, "n")])
+    probe.set(
+        "expressions",
+        [exp.alias_(contributors(amount), f"n{at}") for at, amount in enumerate(amounts)],
+    )
     for clause in ("order", "limit", "offset", "having", "distinct"):
         probe.set(clause, None)
-    fewest = run(f"SELECT MIN(n) FROM ({probe.sql(dialect=dialect)}) q")
-    if not fewest or fewest[0][0] is None or int(fewest[0][0]) < MIN_PEOPLE:
+    lows = ", ".join(f"MIN(n{at})" for at in range(len(amounts)))
+    fewest = run(f"SELECT {lows} FROM ({probe.sql(dialect=dialect)}) q")
+    if not fewest or any(n is None or int(n) < MIN_PEOPLE for n in fewest[0]):
         return none
     return frozenset(safe)

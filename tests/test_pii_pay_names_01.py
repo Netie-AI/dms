@@ -114,6 +114,15 @@ def test_a_total_over_several_people_stays_a_figure(lake: Path) -> None:
         "select sum(gross_pay) filter (where emp_no = 'E4') as figure from payroll",
         "with x as (select gross_pay from payroll where emp_no = 'E4') "
         "select sum(gross_pay) as figure from x",
+        # A total whose weights or contributors come down to fewer than three people.
+        "select sum(gross_pay * (emp_no = 'E4')::int) as figure from payroll",
+        "select sum(p.gross_pay * (e.dept_cd = 'ADMIN')::int) as figure " + JOIN,
+        "select sum(coalesce(nullif(gross_pay * (emp_no = 'E4')::int, 0), 0)) as figure "
+        "from payroll",
+        "select sum(nullif(gross_pay, 4100)) - sum(gross_pay) as figure from payroll",
+        "select sum(gross_pay * (gross_pay > 7000)::int) as figure from payroll",
+        "select sum(greatest(gross_pay - 6300, 0)) as figure from payroll",
+        "select sum(gross_pay // 7000) * 7000 as figure from payroll",
     ],
 )
 def test_one_persons_pay_is_masked(lake: Path, sql: str) -> None:
@@ -189,3 +198,29 @@ def test_the_asker_is_not_shown_one_persons_pay_without_a_grant(
     shown = json.dumps([env["text"], env["rows"], env.get("chart"), kept], default=str)
     assert "7400" not in shown and "7,400" not in shown, shown
     assert "DMSMASK_pay_" in shown or env["abstained"] is True
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("bronze.x_emp_mst", "commission"),
+        ("bronze.x_emp_mst", "hourly_rate"),
+        ("bronze.x_emp_mst", "allowance"),
+        ("bronze.x_emp_mst", "bonus_amt"),
+        ("bronze.x_emp_mst", "epf_er"),
+        ("bronze.x_payroll", "socso_ee"),
+        ("bronze.x_staff", "cpf"),
+        ("bronze.x_sales_commission", "commission_amt"),
+        ("bronze.x_contracts", "ctc"),
+    ],
+)
+def test_other_parts_of_pay_are_pay(table: str, column: str) -> None:
+    assert classify_column(column, [], table=table) == "pay"
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [("bronze.x_hire_rate_card", "hourly_rate"), ("bronze.x_gl", "bank_commission_gl_code")],
+)
+def test_a_price_is_not_pay(table: str, column: str) -> None:
+    assert classify_column(column, [], table=table) is None
