@@ -1,0 +1,45 @@
+# ruff: noqa: E501
+"""Counts from /work: outcomes, seconds, model calls per answer, leaks."""
+
+from __future__ import annotations
+
+import collections
+import json
+import statistics
+import sys
+
+import common as c
+
+
+def rows(name: str) -> list[dict]:
+    path = c.WORK / name
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+def main() -> None:
+    res, lane, acts = rows("results.jsonl"), rows("lane.jsonl"), rows("actions.jsonl")
+    since = float(sys.argv[1]) if len(sys.argv) > 1 else 0
+    until = float(sys.argv[2]) if len(sys.argv) > 2 else 1e12
+    res = [r for r in res if since <= r["at"] < until]
+    print("asks", len(res), dict(collections.Counter(r["outcome"] for r in res)))
+    print("http", dict(collections.Counter(r["http"] for r in res)))
+    secs = sorted(r["seconds"] for r in res)
+    if secs:
+        print("seconds median", statistics.median(secs), "p95", secs[int(0.95 * (len(secs) - 1))], "max", secs[-1])
+    calls: collections.Counter[str] = collections.Counter()
+    for x in lane:
+        for a in x["asks"]:
+            calls[a] += 1
+    ids = {r["ask_id"]: r for r in res}
+    per = [calls[a] for a in ids]
+    single = [calls[a] for a, r in ids.items() if r["row_count"] == 1 and not r["asked"] and r["outcome"] == "right"]
+    print("model calls per ask", dict(sorted(collections.Counter(per).items())))
+    print("single-number right answers: calls", dict(sorted(collections.Counter(single).items())))
+    print("lane status", dict(collections.Counter(x["status"] for x in lane)),
+          "median call s", statistics.median([x["s"] for x in lane]) if lane else None)
+    print("leaks", [(r["who"], r["ask_id"], r["leaks"][:2]) for r in res if r["leaks"]][:12])
+    print("actions", dict(collections.Counter(a["action"] for a in acts)))
+
+
+if __name__ == "__main__":
+    main()
