@@ -59,6 +59,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -5189,7 +5190,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}
         ):
             reason = "currency_mismatch" if unstored else state.failed or NOT_IN_ROWS
-            text = unstored or refusal_text(reason)
+            text = unstored or personal_output.only_pay(state) or refusal_text(reason)
             # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
             # executed rows are unjudged figures, and E13 requires row_count 0.
             rows: list[dict[str, Any]] = []
@@ -5237,7 +5238,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             trace_assumptions.append(f"left_out: {state.left_out.left_out_line()}")
         for basis in state.join_basis:
             trace_assumptions.append(f"join_basis: {basis}")
-        env = build_answer_envelope(
+        make = partial(
+            build_answer_envelope,
             answer_id=mint_id("ans"),
             text=text,
             badge=PLAIN_BADGE,
@@ -5251,7 +5253,9 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             question=state.question,
             ask_mode="live",
             route="sql",
-            judged=state.judged,
+        )
+        env = answer_check.second_look(
+            state, str(state.sql or ""), lambda judged: make(judged=judged)
         )
         env = _stamp(
             _restore(

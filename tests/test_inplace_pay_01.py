@@ -28,7 +28,11 @@ PEOPLE = [
 
 
 def _ask(
-    rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sql: str  # noqa: F811
+    rig: Any,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+    said: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     fx = build_trading_company_space(rig.client, tmp_path)
     root = tmp_path / "src"
@@ -63,7 +67,7 @@ def _ask(
         seen[:] = messages
         if script:
             return script.pop(0)
-        return _call("return_answer", {"direct_answer": "See the rows.", "figures": []})
+        return _call("return_answer", said or {"direct_answer": "See the rows.", "figures": []})
 
     out = run_inplace_ask(
         "what is the pay",
@@ -112,3 +116,17 @@ def test_a_total_over_three_people_is_still_answered(
     assert env["abstained"] is False, env["text"]
     assert env["rows"] == [{"total": 23073}]
     assert "pay is private" not in env["text"]
+
+
+def test_a_refused_answer_about_pay_says_that_pay_is_private(
+    rig: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """It said the answer named a figure that is not in the result. The reader had asked for one."""
+    sql = "SELECT gross_pay FROM hr_db.payroll WHERE emp_nm = 'Ivy Ng'"
+    said = {"direct_answer": "Her pay is 9999.", "figures": []}
+    env, _sent = _ask(rig, tmp_path, monkeypatch, sql, said)
+
+    assert env["abstained"] is True
+    assert env["rows"] == []
+    assert env["text"].startswith("Not shown because pay is private: gross pay.")
+    assert "9999" not in env["text"] and "7407" not in env["text"]

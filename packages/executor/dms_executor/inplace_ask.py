@@ -11,6 +11,7 @@ import json
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -1147,7 +1148,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}
         ):
             reason = "currency_mismatch" if unstored else state.failed or NOT_IN_ROWS
-            text = unstored or refusal_text(reason)
+            text = unstored or personal_output.only_pay(state) or refusal_text(reason)
             env = build_abstain(
                 reason=reason,
                 question=state.question,
@@ -1180,7 +1181,8 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")
         grounded = [t for s in res.sources_touched for t in s.get("tables", [])]
-        env = build_answer_envelope(
+        make = partial(
+            build_answer_envelope,
             answer_id=mint_id("ans"),
             text=served_text,
             badge=PLAIN_BADGE,
@@ -1197,7 +1199,9 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             question=state.question,
             ask_mode="live",
             route="sql",
-            judged=state.judged,
+        )
+        env = answer_check.second_look(
+            state, str(res.sql_used or ""), lambda judged: make(judged=judged)
         )
         env = _stamp_meta(_restore(env, text=served_text, rows=served_rows, served=True), state)
         if env.get("abstained") is True:

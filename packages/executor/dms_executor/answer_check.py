@@ -5,6 +5,10 @@ question's words for its shape or its filter (grouped or ranked, single figure,
 negated, named year) are not run on a result this check passed. Every SQL gate
 and the figure check still run. A check that cannot be read passes nothing, so
 those gates stay in force.
+
+``refused`` asks the check only when one of those gates is about to withhold a
+result, so an ordinary answer costs no extra call. "Due before 23 December 2026,
+I don't need 2025 on its own" was withheld for naming 2025 (JUDGE-REFUSED-01).
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 FLAG = "DMS_JUDGE_GATES"
@@ -27,6 +31,31 @@ log = logging.getLogger(__name__)
 def enabled(env: Mapping[str, str] | None = None) -> bool:
     bag = os.environ if env is None else env
     return bag.get(FLAG) == "1"
+
+
+def on_refusal(env: Mapping[str, str] | None = None) -> bool:
+    return (os.environ if env is None else env).get(FLAG) == "refused"
+
+
+#: What each gate that reads the question's words writes on the envelope it withholds.
+_WORD_GATES = ("(E10/FF-01)", "(E11/FF-02)", "(E12/ANS-02)", "history: all-time pad")
+
+
+def second_look(state: Any, sql: str, make: Callable[[bool], dict[str, Any]]) -> dict[str, Any]:
+    """The envelope ``make(judged)`` builds, asked about once if only words withheld it."""
+    env = make(state.judged)
+    if state.judged or not on_refusal() or env.get("abstained") is not True:
+        return env
+    notes = [str(a) for a in env.get("assumptions") or ()]
+    if state.judge_chat is None or not any(n.endswith(_WORD_GATES) for n in notes):
+        return env
+    masked = state.rows_masked or []
+    columns = list(masked[0]) if masked else []
+    answers, _why = _verdict(state, sql, columns, masked, len(state.rows or ()))
+    if answers is not True:
+        return env
+    state.judged = True
+    return make(True)
 
 
 def apply(
@@ -82,8 +111,8 @@ def _verdict(
         content = (
             f"<question>\n{_xml(state.question)}\n</question>\n"
             + (
-                f"<picked_reading>\n{_xml(state.picked)}\n</picked_reading>\n"
-                if state.picked
+                f"<picked_reading>\n{_xml(picked)}\n</picked_reading>\n"
+                if (picked := getattr(state, "picked", None))
                 else ""
             )
             +

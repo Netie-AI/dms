@@ -656,6 +656,15 @@ def _pay_line(state: Any) -> str:
     return f"Not shown because pay is private: {', '.join(covered)}. {_ASK_ADMIN}"
 
 
+def only_pay(state: Any) -> str:
+    """What to say when every cell of the result is pay the reader may not see, or ""."""
+    from dms_executor.plain_path import _PAY_TOKEN, _served_rows
+
+    cells = [v for row in _served_rows(state) for v in row.values() if v is not None]
+    hidden = bool(cells) and all(isinstance(v, str) and v.startswith(_PAY_TOKEN) for v in cells)
+    return _pay_line(state) if hidden else ""
+
+
 def say_withheld(state: Any, text: str) -> str:
     """The served text with no withheld value in it, and one sentence naming the columns."""
     text = f"{text}\n{_pay_line(state)}".strip()
