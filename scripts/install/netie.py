@@ -9,7 +9,8 @@ Everything it creates lives in one data folder (default ~/netie). Secrets are
 mode-600 files there and are never printed. The vault passphrase is typed by a
 person and is never stored.
 
-Commands: install, unseal, start, stop, status, doctor, land, uninstall.
+Commands: install, unseal, start, stop, status, doctor, land, backup, restore,
+uninstall.
 Stdlib only, so the system python3 (3.10 or newer) can run it.
 """
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import glob
+import hashlib
 import json
 import os
 import secrets
@@ -27,6 +29,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -48,10 +51,23 @@ DEFAULT_PORTS = {
     "cortex": 8010,
     "dms": 8090,
     "studio": 8088,
+    "crew": 8020,
 }
 # Model calls DMS allows per tenant per day (DMS_BUDGET_CALLS_PER_DAY, HARNESS-BUDGET-01).
 DEFAULT_CALLS_PER_DAY = 200
 REFUSED_OV_PORT = 5000
+# The exact commits this release was proven with. An install never follows a moving
+# branch; upgrading Cortex or OpenVault is a new pin in a new DMS release.
+REPO_REFS = {
+    "cortex": "a419d6d5c3cf29cf0634bedc909a8061548bfd41",
+    "openvault": "57c8cde3fa532a702a1491ee958686833f5ee959",
+}
+# What Cortex writes inside its own checkout. A backup must carry it.
+CORTEX_STATE = ("data/engine", "packs/data")
+BACKUP_PARTS = (
+    MARKER, "config.json", "route_policy.json", "secrets", "openvault-home",
+    "warehouse", "sources", "results", "pgdata", "crew",
+)  # fmt: skip
 PACKAGES = ("core", "cortex_client", "executor", "ledger", "ao_vendor", "create_docs")
 ADMIN_EMAIL = "admin@netie.local"
 SAMPLE_CSV = (
@@ -143,12 +159,25 @@ class Install:
         src = self.data / "src"
         for name, url in REPOS.items():
             given = overrides.get(name) or self.cfg.get(f"{name}_dir")
+            if given and Path(given).resolve() == src / name:
+                given = None
             path = Path(given).resolve() if given else src / name
-            if not path.is_dir():
-                say(f"  cloning {name}")
-                self.sh(["git", "clone", "-q", "--depth", "1", url, str(path)], f"clone-{name}")
+            if not given and pinned_head(path) != REPO_REFS[name]:
+                # A new install, or a release that pins another commit.
+                say(f"  fetching {name} at {REPO_REFS[name][:8]}")
+                path.mkdir(parents=True, exist_ok=True)
+                git = ["git", "-C", str(path)]
+                self.sh([*git, "init", "-q"], f"clone-{name}")
+                self.sh(
+                    [*git, "fetch", "-q", "--depth", "1", url, REPO_REFS[name]], f"fetch-{name}"
+                )
+                self.sh([*git, "checkout", "-q", "FETCH_HEAD"], f"checkout-{name}")
             self.cfg[f"{name}_dir"] = str(path)
         self.save()
+        restored = self.data / "cortex-state"
+        if restored.is_dir():
+            shutil.copytree(restored, self.cfg["cortex_dir"], dirs_exist_ok=True)
+            shutil.rmtree(restored)
         say("  Python environments (a few minutes on the first run)")
         sync = ["uv", "sync", "--frozen", "--python", "3.11"]
         self.sh(sync, "sync-cortex", cwd=Path(self.cfg["cortex_dir"]))
@@ -165,15 +194,19 @@ class Install:
         self.build_studio()
 
     def build_studio(self) -> None:
-        """Build the web page in the data folder, so the code checkout stays clean."""
+        """Build the web page in the data folder, and again when its source changes."""
         ui = self.data / "ui"
-        if (ui / "dist" / "index.html").is_file():
-            return
+        source = tree_digest(REPO / "apps" / "ui")
+        built = ui / ".built-from"
+        if (ui / "dist" / "index.html").is_file() and built.is_file():
+            if built.read_text(encoding="utf-8") == source:
+                return
         say("  Studio (the web page)")
-        skip = shutil.ignore_patterns("node_modules", "dist", "test-results")
-        shutil.copytree(REPO / "apps" / "ui", ui, ignore=skip, dirs_exist_ok=True)
+        shutil.rmtree(ui, ignore_errors=True)
+        shutil.copytree(REPO / "apps" / "ui", ui, ignore=shutil.ignore_patterns(*UI_SKIP))
         self.sh(["npm", "ci", "--no-audit", "--no-fund"], "studio-packages", cwd=ui)
         self.sh(["npm", "run", "build"], "studio-build", cwd=ui)
+        write_private(built, source)
 
     def sh(self, cmd: list[str], log: str, cwd: Path | None = None, env=None, stdin=None) -> None:
         path = self.logs / f"{log}.log"
@@ -210,6 +243,7 @@ class Install:
             "cortex": "CortexOS.api.main",
             "dms": "dms_api.app",
             "studio": "vite",
+            "crew": "CortexOS.crew",
         }
         return pid if marker[name] in cmdline else None
 
@@ -236,6 +270,10 @@ class Install:
             try:
                 _HTTP.open(self.url(name) + health, timeout=5).read()
                 return
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401:  # up, and asking for sign-in
+                    return
+                time.sleep(0.25)
             except OSError:
                 time.sleep(0.25)
         tail = "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:])
@@ -346,6 +384,8 @@ class Install:
             DMS_SSO="1",
             DMS_SSO_BOOTSTRAP_FILE=str(self.secrets / "sso_users.txt"),
             DMS_SQLITE_SOURCE_ROOT=str(self.data / "sources"),
+            # Result files hold customer rows. In the data folder, not shared /tmp.
+            DMS_RESULT_STORE=str(self.data / "results"),
             DATABASE_URL=f"postgresql://dms:{password}@127.0.0.1:{self.port('postgres')}/dms",
             PYTHONPATH=os.pathsep.join(
                 [str(REPO / "apps" / "api")]
@@ -518,12 +558,40 @@ class Install:
             "/",
         )  # fmt: skip
 
+    def start_crew(self) -> None:
+        """Netie Crew, from the same pinned Cortex checkout. Sign-in is on."""
+        if not self.cfg.get("crew"):
+            return
+        root = Path(self.cfg["cortex_dir"])
+        env = self.base_env()
+        env.update(
+            CREW_SIGNIN="1",
+            CREW_DATA_DIR=str(self.data / "crew"),
+            CREW_PORT=str(self.port("crew")),
+            CREW_ENGINE_URL=self.url("cortex"),
+            OPENVAULT_BASE_URL=self.url("openvault"),
+        )
+        (self.data / "crew").mkdir(mode=0o700, exist_ok=True)
+        self.spawn(
+            "crew",
+            [str(root / ".venv" / "bin" / "python"), "-m", "CortexOS.crew",
+             "--port", str(self.port("crew"))],
+            root,
+            env,
+            "/health",
+        )  # fmt: skip
+
+    def services(self) -> tuple[str, ...]:
+        base = ("openvault", "cortex", "dms", "studio")
+        return (*base, "crew") if self.cfg.get("crew") else base
+
     def prove_health(self) -> None:
         status, body = call("GET", self.url("studio") + "/api/health")
         deps = body.get("dependencies", {}) if isinstance(body, dict) else {}
         checks = {
             "Studio reaches DMS": status == 200,
-            "database is Postgres": body.get("backend") == "postgres",
+            "database is Postgres": body.get("backend") == "postgres"
+            and body.get("database", {}).get("reachable") is not False,
             "Cortex reachable": bool(deps.get("cortex", {}).get("ok")),
             "OpenVault reachable": bool(deps.get("openvault", {}).get("ok")),
         }
@@ -598,10 +666,11 @@ class Install:
         self.start_cortex()
         self.start_dms()
         self.start_studio()
+        self.start_crew()
         return True
 
     def stop(self) -> None:
-        for name in ("studio", "dms", "cortex", "openvault"):
+        for name in ("crew", "studio", "dms", "cortex", "openvault"):
             pid = self.alive(name)
             if not pid:
                 continue
@@ -639,7 +708,7 @@ class Install:
             ok("database is running")
         else:
             bad("The database is not running.", f"{this} start")
-        for name in ("openvault", "cortex", "dms", "studio"):
+        for name in self.services():
             port = self.port(name)
             if self.alive(name) and port_busy(port):
                 ok(f"{name} is running on port {port}")
@@ -650,6 +719,14 @@ class Install:
                 )
             else:
                 bad(f"{name} is not running.", f"{this} start (logs: {self.logs})")
+        free = shutil.disk_usage(self.data).free / 1e9
+        if free >= 1:
+            ok(f"{free:.0f} GB of disk free")
+        else:
+            bad(
+                f"The disk is nearly full ({free * 1000:.0f} MB free). Questions will be refused.",
+                f"free space on the disk holding {self.data}",
+            )
         if not self.alive("openvault"):
             return False
         state = self.vault_state()
@@ -715,6 +792,83 @@ class Install:
                 (self.cfg["tenant_id"], day),
             ).fetchone()
         return int(row[0]) if row else 0
+
+
+UI_SKIP = ("node_modules", "dist", "test-results")
+
+
+def tree_digest(root: Path) -> str:
+    """One hash over the files of a source folder, build output left out."""
+    digest = hashlib.sha256()
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in UI_SKIP)
+        for name in sorted(files):
+            path = Path(folder) / name
+            digest.update(str(path.relative_to(root)).encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
+def backup(inst: Install, target: Path) -> None:
+    """Stop, then write everything a restore needs into one private tar file."""
+    if target.exists():
+        raise Stop(f"{target} already exists. Pick a new file name.")
+    inst.stop()
+    cortex = Path(inst.cfg["cortex_dir"])
+    with tarfile.open(target, "w:gz") as out:
+        for part in BACKUP_PARTS:
+            if (inst.data / part).exists():
+                out.add(inst.data / part, arcname=part)
+        for landed in inst.data.glob("landed-*.json"):
+            out.add(landed, arcname=landed.name)
+        for part in CORTEX_STATE:
+            if (cortex / part).is_dir():
+                out.add(cortex / part, arcname=f"cortex-state/{part}")
+    os.chmod(target, 0o600)
+    say(f"Backup written to {target}. It holds passwords, keys and customer data:")
+    say("keep it encrypted and off this machine. The vault passphrase is not in it.")
+    say("Services are stopped. Run 'start' to bring them back.")
+
+
+def restore(inst: Install, source: Path) -> None:
+    """Unpack a backup into an empty data folder. 'install' then rebuilds the code."""
+    if inst.data.exists() and any(inst.data.iterdir()):
+        raise Stop(f"{inst.data} is not empty. Restore only into a new folder.")
+    inst.data.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tarfile.open(source) as tar:
+        if hasattr(tarfile, "data_filter"):
+            tar.extractall(inst.data, filter="data")
+        else:
+            raise Stop("This python3 cannot unpack a backup safely. Use 3.10.12 or newer.")
+    os.chmod(inst.data / "pgdata", 0o700)
+    cfg = json.loads(inst.config_path.read_text(encoding="utf-8"))
+    for key in ("cortex_dir", "openvault_dir"):
+        # The code is fetched again at the pinned commit, under the new folder.
+        if Path(cfg.get(key, "")).parent.name == "src":
+            cfg.pop(key)
+    write_private(inst.config_path, json.dumps(cfg, indent=2) + "\n")
+    say(f"Restored into {inst.data}. Now run 'install' to fetch the code and start it.")
+
+
+def pinned_head(path: Path) -> str:
+    """The commit a checkout is on, or empty when there is none."""
+    if not (path / ".git").is_dir():
+        return ""
+    done = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )  # fmt: skip
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def pinned_head_as(user: str, path: Path) -> str:
+    """``pinned_head`` for a checkout another user owns (git refuses it to root)."""
+    if not (path / ".git").is_dir():
+        return ""
+    done = subprocess.run(
+        ["runuser", "-u", user, "--", "git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )  # fmt: skip
+    return done.stdout.strip() if done.returncode == 0 else ""
 
 
 def find_pg_bin(explicit: str | None) -> str | None:
@@ -798,6 +952,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     install = sub.add_parser("install", help="install, start, check, create the first Space")
     install.add_argument("--company", default="My Company")
+    install.add_argument("--crew", action="store_true", help="also run Netie Crew, sign-in on")
     install.add_argument(
         "--calls-per-day", type=int, help=f"model calls allowed per day, {DEFAULT_CALLS_PER_DAY}"
     )
@@ -815,6 +970,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     for name in ("unseal", "start", "stop", "status", "doctor"):
         sub.add_parser(name)
     sub.add_parser("uninstall").add_argument("--yes", action="store_true")
+    for name in ("backup", "restore"):
+        sub.add_parser(name, help=f"{name} from or to one file").add_argument("path")
     return parser.parse_args(argv)
 
 
@@ -833,6 +990,9 @@ def chosen_file(args: argparse.Namespace, inst: Install) -> Path | None:
 
 def run(args: argparse.Namespace) -> int:
     inst = Install(Path(args.data).expanduser().resolve())
+    if args.command == "restore":
+        restore(inst, Path(args.path).expanduser().resolve())
+        return 0
     if args.command == "install":
         inst.data.mkdir(mode=0o700, parents=True, exist_ok=True)
         if any(inst.data.iterdir()) and not (inst.data / MARKER).is_file():
@@ -854,6 +1014,8 @@ def run(args: argparse.Namespace) -> int:
         inst.cfg.setdefault("company", " ".join(args.company.split()) or "My Company")
         if args.calls_per_day is not None:
             inst.cfg["calls_per_day"] = max(0, args.calls_per_day)
+        if args.crew:
+            inst.cfg["crew"] = True
         say("1/4 checking requirements")
         inst.check_requirements(args.pg_bin)
         inst.save()
@@ -871,12 +1033,16 @@ def run(args: argparse.Namespace) -> int:
         say(f"Open {inst.url('studio')} in a browser on this machine.")
         say(f"Sign-in: {ADMIN_EMAIL}, password in {inst.secrets / 'admin_password'}")
         say("After a restart: run 'start', then type the vault passphrase.")
+        if inst.cfg.get("crew"):
+            say(f"Crew: {inst.url('crew')}. First owner: use the setup code in")
+            say(f"  {inst.data / 'crew' / 'signin-setup-code.txt'}")
         say("Questions need a model provider key in OpenVault. See what is missing with:")
         say(f"  python3 {Path(__file__).resolve()} --data {inst.data} doctor")
         return 0
     if not inst.cfg:
         raise Stop(f"Nothing installed in {inst.data}. Run 'install' first.")
-    inst.cfg["ports"].setdefault("studio", DEFAULT_PORTS["studio"])
+    for name in ("studio", "crew"):
+        inst.cfg["ports"].setdefault(name, DEFAULT_PORTS[name])
     if args.command == "unseal":
         inst.start_openvault()
         inst.unseal()
@@ -888,10 +1054,12 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "stop":
         inst.stop()
     elif args.command == "status":
-        for name in ("openvault", "cortex", "dms", "studio"):
+        for name in inst.services():
             say(f"  {name}: {'running' if inst.alive(name) else 'stopped'}")
         if inst.alive("openvault"):
             say(f"  vault: {inst.vault_state()}")
+    elif args.command == "backup":
+        backup(inst, Path(args.path).expanduser().resolve())
     elif args.command == "doctor":
         return 0 if inst.doctor() else 1
     elif args.command == "land":

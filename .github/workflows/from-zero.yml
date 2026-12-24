@@ -1,0 +1,25 @@
+# Install from nothing and answer the sample question (STAND-IN model, no secrets).
+name: from-zero
+on:
+  push:
+    branches: ["claude/release-*", "release/**", "claude/deploy-ready"]
+  pull_request:
+    branches: [main]
+    paths: ["scripts/install/**", "scripts/verify/from_zero.py", ".github/workflows/from-zero.yml"]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  from-zero:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: astral-sh/setup-uv@v6
+      - name: Install from nothing and ask the sample question
+        run: python3 scripts/verify/from_zero.py --data "$RUNNER_TEMP/netie"

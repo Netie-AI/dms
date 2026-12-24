@@ -63,9 +63,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from dms_executor import answer_check, onto_struct
+from dms_executor import answer_check, answer_declared, onto_struct, parse_coverage, personal_output
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
+from dms_executor.parse_coverage import Finding, lake_finding
 from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
 from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
 from dms_executor.plain_askback import join_help, suggest_question
@@ -240,19 +242,24 @@ def take_plain(
 
 #: The reading a person picked on this ask, and the statement checked for it.
 _PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
+#: The card this reading came from named the cells its figure leaves out (dms#947).
+_LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
 
 
 @contextmanager
-def picked_reading(reading: str, sql: str) -> Iterator[None]:
+def picked_reading(reading: str, sql: str, leaves_out: bool = False) -> Iterator[None]:
     """Ask the question again as the picked reading, running its statement first.
 
     The question keeps its own words, so no check reads the reading's text as a
     new question. The statement goes through every run_sql check like any other.
+    ``leaves_out``: the person was told which cells it leaves out and chose that.
     """
     token = _PICKED.set((reading, sql))
+    told = _LEAVES_OUT.set(leaves_out)
     try:
         yield
     finally:
+        _LEAVES_OUT.reset(told)
         _PICKED.reset(token)
 
 
@@ -363,6 +370,7 @@ def run_plain(
     )
     state.judge_chat = caller
     state.picked = chosen[0] if chosen else ""
+    state.may_leave_out = bool(chosen) and _LEAVES_OUT.get()
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -391,6 +399,9 @@ def run_plain(
             state.failed = ""
             state.sql_failures = 0
             state.lookalike_told = state.shared_told = state.repeat_ok = False
+            if not chosen:
+                # The model has not seen what the remembered statement was refused for.
+                state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
         if state.rows:
             can_skip = (
@@ -413,11 +424,13 @@ def run_plain(
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
         state.model_error = f"{type(exc).__name__} {getattr(exc, 'code', '')}".strip()
+        state.pin_code = pin_code(exc)
+        state.stop_code = _stop_code(exc)
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
     cost += state.judge_cost
-    env = _envelope(state, space_id=space_id, session_id=session_id)
+    env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
     _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -542,12 +555,18 @@ MODEL_SILENT = (
     "The AI model did not answer, so no figure was worked out and none was made up. "
     "Ask again in a minute, and if it keeps happening, tell your administrator."
 )
+#: Said instead when OpenVault reports its vault sealed, for example after a restart.
+VAULT_LOCKED = (
+    "The vault is locked, so no AI model can be called and no figure was worked out. "
+    "Ask your administrator to unlock it."
+)
 #: Reasons that are a model or a time failure. A Yes/No cannot settle any of them.
 MODEL_FAILURES = frozenset(
     {
         "OvCallError",
         "OvBusy",
         "OvBudgetStop",
+        "OvModelPin",
         "TenantBudgetDenied",
         "model_unreachable",
         "tenant_budget_denied",
@@ -557,6 +576,33 @@ MODEL_FAILURES = frozenset(
 )
 #: Set when this ask's model call was missing and the ask fell through to other paths.
 _MISSED: ContextVar[bool] = ContextVar("dms_plain_model_missed", default=False)
+
+
+def pin_code(exc: BaseException) -> str:
+    from dms_core.ov_chat import OvModelPin
+
+    return exc.code if isinstance(exc, OvModelPin) else ""
+
+
+def say_model_pin(env: dict[str, Any], state: Any) -> dict[str, Any]:
+    """MODEL-PIN-01: a refused or a stand-in model is said on the answer."""
+    from dms_core.ov_chat import MODEL_PIN_TEXT
+
+    code = getattr(state, "pin_code", "")
+    fallback = getattr(state, "model_fallback", "")
+    if not code and not fallback:
+        return env
+    said = env.get("assumptions")
+    if not isinstance(said, list):
+        said = env["assumptions"] = []
+    if fallback:
+        said.append(f"model_fallback: {fallback}")
+    if code and env.get("abstained") is True:
+        said.append(f"model_error: {code}")
+        for key in ("text", "answer"):
+            if key in env:
+                env[key] = MODEL_PIN_TEXT[code]
+    return env
 
 
 def begin_model_miss() -> None:
@@ -594,6 +640,17 @@ def _is_model_miss(exc: BaseException) -> bool:
     if not isinstance(exc, OvCallError):
         return False
     return exc.timed_out or exc.code in _miss_codes()
+
+
+def _stop_code(exc: BaseException) -> str:
+    """The ``plain_reasons`` code of a model call that raised."""
+    from dms_core.ov_chat import CODE_DEADLINE, OvBusy, OvCallError, busy_reason
+
+    if isinstance(exc, OvBusy):
+        return busy_reason(exc.retry_after_s)
+    if isinstance(exc, OvCallError) and (exc.timed_out or exc.code == CODE_DEADLINE):
+        return "model_timeout"
+    return reason_code(type(exc).__name__)
 
 
 def _once_more(inner: Chat) -> Chat:
@@ -823,6 +880,9 @@ def _build_map(
                 values = [_mask_cell(masker, table, cname, raw) for raw in raws]
                 shown = ", ".join(_cell(value) for value in values) or "-"
                 lines.append(f"  {cname} {col['type']}{mark} {label}: {shown}")
+                written = _written_note(db, table, cname, str(col["type"]), raws)
+                if written:
+                    lines.append(f"    {written}")
                 link_cols.append(
                     (cname, str(col["type"]), bool(col.get("pk")), [_cell(v) for v in values])
                 )
@@ -986,6 +1046,22 @@ def _linked_prefix(
         len(meta["left_tables"]),
     )
     return "\n\n".join(parts), meta
+
+
+def _written_note(db: Any, table: str, column: str, kind: str, seen: Sequence[str]) -> str:
+    """How a text column that holds numbers writes them, for its schema line (dms#947)."""
+    if not parse_coverage.enabled() or not any(
+        t in kind.upper() for t in ("CHAR", "TEXT", "STRING")
+    ):
+        return ""
+    return parse_coverage.written_note(
+        lambda q: db.con.execute(q).fetchall(),
+        db._ref(table),
+        relation=table,
+        column=column,
+        seen=seen,
+        dialect=db.dialect,
+    )
 
 
 def _column_values(db: Any, table: str, column: str, kind: str) -> tuple[list[str], str]:
@@ -1232,6 +1308,13 @@ class _Loop:
         self.join_basis: list[str] = []
         #: the last "these two tables have no link" refusal, while nothing has answered
         self.unlinked: str = ""
+        #: PARSE-COVERAGE-02 (dms#947): why the last figure over cast text was refused, the
+        #: statement, the first such finding, and the cells a served figure leaves out
+        self.unread: Finding | None = None
+        self.unread_sql = ""
+        self.unread_told: Finding | None = None
+        self.left_out: Finding | None = None
+        self.may_leave_out = False
         self._pending_basis: list[str] = []
         self.sql_nudge_asked = False
         self.about = False
@@ -1240,8 +1323,24 @@ class _Loop:
         self.reading_sql_told = False
         self.last_gate = ""
         self.model_error = ""
+        # What the model declared about its result (answer_declared).
+        self.measures = ""
+        self.sentence = ""
+        #: what the last query marked as not answering would have measured
+        self.not_held: str | None = None
+        self.declared_no_sql: set[str] = set()
+        #: MODEL-PIN-01: why the pin refused, and a stand-in model that answered.
+        self.pin_code = ""
+        self.model_fallback = ""
+        #: the plain reason of the exception that ended the ask, and of a repeated statement
+        self.stop_code = ""
+        self.repeated = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
+        if personal_output.enabled():
+            # DMS_PII_BY_DATA: the prompt's sample tokens are never turned back into values.
+            # ``withhold`` gives back the ones in an output this asker may see.
+            getattr(mapped.get("masker"), "_raw_by_token", {}).clear()
 
 
 def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
@@ -1297,7 +1396,7 @@ def _say_why(env: dict[str, Any], state: _Loop) -> None:
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
-    tools = [*_tool_defs(), _about_tool(), _spellings_tool()]
+    tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1345,6 +1444,7 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
             break
     else:
         state.failed = state.failed or "tool_cap"
+    answer_declared.close(state)
     return cost
 
 
@@ -1364,6 +1464,9 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
     if name == "run_sql":
+        declined = answer_declared.on_run_sql(state, args)
+        if declined:
+            return declined
         return _run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _peek_sql(state, str(args.get("sql") or ""))
@@ -1441,6 +1544,7 @@ def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
         "message": clean(args.get("message")) or _UNSTATED[why],
         "readings": shown[:3],
         "statements": statements[:3],
+        "closest": clean(args.get("closest_question")) if why == "not_in_data" else "",
     }
 
 
@@ -1649,9 +1753,16 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
     if key in state.seen_sql:
+        # What the first run was refused for is the reason. That it was sent twice is not.
+        state.repeated = state.failed
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
+    by_data = personal_output.enabled()
+    if by_data:
+        probe = personal_output.refuse_probe(state, statement, peek=peek)
+        if probe:
+            return probe[0], True, probe[1]
     statement, why, cited = _clear(state, statement)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
@@ -1695,6 +1806,20 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             # One more turn: the refusal is about the statement's shape.
             return json.dumps({"error": why, "how_to_fix": fix}), True, state.sql_failures > 2
         return json.dumps({"error": why}), True, state.sql_failures > 1
+    refused = _unread_cells(
+        state,
+        peek=peek,
+        find=lambda told: lake_finding(
+            statement,
+            Path(state.mapped["path"]),
+            grantable=state.grants,
+            dialect=state.mapped["dialect"],
+            told=told,
+        ),
+        sql=statement,
+    )
+    if refused:
+        return refused
     if not peek:
         from dms_executor.value_lookalikes import left_out
 
@@ -1731,7 +1856,11 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     try:
         # A peek's rows are never served, so nothing could ever fetch a stored copy.
         result, err = _execute(
-            state.mapped["path"], state.mapped["dialect"], statement, store=not peek
+            state.mapped["path"],
+            state.mapped["dialect"],
+            statement,
+            # DMS_PII_BY_DATA stores the rows after the personal outputs are withheld.
+            store=not peek and not by_data,
         )
     except Exception as exc:  # noqa: BLE001
         err = f"{type(exc).__name__}: {str(exc)[:400]}"
@@ -1739,7 +1868,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     state.executes += 1
     if err or result is None:
         state.sql_failures += 1
-        state.failed = err or "execute_failed"
+        state.failed = personal_output.error_text(state, statement, err or "execute_failed")
         stop = state.sql_failures > 1
         return json.dumps({"error": state.failed}), True, stop
     rows = result["rows"]
@@ -1771,7 +1900,15 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             True,
             stop,
         )
-    if UNMASK_ALL in state.unmask_columns and result.get("result") and rows != result["rows"]:
+    if by_data and not peek:
+        nothing = personal_output.nothing_left(state)
+        if nothing:
+            return nothing, True, True
+        from dms_executor.result_store import store_rows
+
+        kept = store_rows(list(result["columns"]), rows, sql=statement)
+        result = {**result, "result": kept.public()}
+    elif UNMASK_ALL in state.unmask_columns and result.get("result") and rows != result["rows"]:
         # The result handle must not give back what the answer withheld.
         from dms_executor.result_store import store_rows
 
@@ -1802,6 +1939,40 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         if refused:
             return refused
     return json.dumps(payload, default=str), False, True
+
+
+def _unread_cells(
+    state: _Loop, *, peek: bool, find: Callable[[Finding | None], Finding | None], sql: str
+) -> tuple[str, bool, bool] | None:
+    """PARSE-COVERAGE-02 (dms#947): refuse a figure that leaves a filled cell out.
+
+    The writer is told once which cells, and writes again. A second refusal ends the ask,
+    and the person gets the count, the examples and the choices (``_unread_envelope``).
+    """
+    if not parse_coverage.enabled():
+        return None
+    state.left_out = None
+    try:
+        found = find(state.unread_told)
+    except parse_coverage.Unchecked as exc:
+        state.sql_failures += 1
+        state.failed = parse_coverage.unchecked_reason(exc.output)
+        return json.dumps({"error": state.failed}), True, state.sql_failures > 1
+    if found is None:
+        if not peek:
+            state.unread = None
+        return None
+    if state.may_leave_out and found.can_leave_out:
+        state.left_out = found
+        return None
+    state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
+    told = json.dumps({"error": found.hint()})
+    if peek:
+        return told, True, False
+    again = state.unread_told is not None
+    state.unread, state.unread_sql = found, sql
+    state.unread_told = state.unread_told or found
+    return told, True, again
 
 
 def _no_data_total(sql: str, dialect: str | None, rows: Sequence[Mapping[str, Any]]) -> bool:
@@ -1876,12 +2047,7 @@ def _compose_rows_preview(masked: Sequence[Mapping[str, Any]]) -> list[dict[str,
 def _try_deterministic_compose(state: _Loop) -> bool:
     from decimal import Decimal
 
-    from dms_executor.plain_figures import (
-        _TABLE_SENTENCE,
-        _number,
-        narrative_from_rows,
-        recover,
-    )
+    from dms_executor.plain_figures import _number, recover
 
     rows = state.rows or []
     if len(rows) != 1 or len(rows[0]) != 1:
@@ -1897,8 +2063,8 @@ def _try_deterministic_compose(state: _Loop) -> bool:
         return False
     if Decimal("0") < abs(number) < Decimal("1"):
         return False
-    summary = narrative_from_rows(rows, masked, question=state.question)
-    if not summary or summary == _TABLE_SENTENCE:
+    if not answer_declared.scalar_sentence(state, number):
+        # Nothing says in words what this figure is, so the model words it next.
         return False
     return recover(state)
 
@@ -1954,6 +2120,8 @@ def _compose(state: _Loop, chat: Chat) -> float:
     )
     reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     _note_model(state, reply)
+    if answer_declared.on_answer(state, reply):
+        return _cost(reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
         # A check that cannot run fails closed: settle dropped the answer.
@@ -1980,6 +2148,8 @@ def _compose(state: _Loop, chat: Chat) -> float:
         state.failed = first_fail
         return _cost(reply) + spent
     _note_model(state, repair)
+    if answer_declared.on_answer(state, repair):
+        return _cost(reply) + _cost(repair) + spent
     ok, again = settle(state, repair, chat)
     if ok:
         # The repair passed the same checks as a first answer, so the first
@@ -2070,6 +2240,11 @@ def clear_kept_sql(
     if not why:
         why = join_fanout_reason(
             statement, warehouse, str(mapped.get("dialect") or ""), tables=mapped.get("tables")
+        )
+    if not why and parse_coverage.enabled():
+        # New rows may hold a cell the kept cast cannot read (dms#947).
+        why = parse_coverage.no_parseable_value_reason(
+            statement, warehouse, grantable=grantable, dialect=str(mapped.get("dialect") or "")
         )
     return statement, why
 
@@ -4124,8 +4299,16 @@ def _tool_defs() -> list[dict[str, Any]]:
                     },
                     "description": "Up to three readings to pick from; empty when not_in_data.",
                 },
+                "closest_question": {
+                    "type": "string",
+                    "description": (
+                        "When not_in_data: the closest question the granted data can answer, "
+                        "in the person's language, with no figures. Empty when nothing is "
+                        "close, or when several_readings."
+                    ),
+                },
             },
-            ["why", "message", "readings"],
+            ["why", "message", "readings", "closest_question"],
         ),
     ]
 
@@ -4318,9 +4501,12 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "digits (110,277.31) in. Prefer a name column over an id for chart_hint.x. "
                 "A quantity already in the rows may be written as digits. A quantity "
                 "that is not in the rows stops the answer. "
-                "Do not call this until run_sql has returned."
+                "Do not call this until run_sql has returned. "
+                "When answers_question is false, direct_answer says in plain words what "
+                "the data does not hold, with no figures."
             ),
             {
+                "answers_question": answer_declared.answer_field(),
                 "direct_answer": {"type": "string"},
                 "explanation": {"type": "string"},
                 "chart_hint": {"type": "string"},
@@ -4331,7 +4517,7 @@ def _answer_tool() -> list[dict[str, Any]]:
                     "description": "Every quantity the answer states. figures[0] is {f1}.",
                 },
             },
-            ["direct_answer", "figures"],
+            ["answers_question", "direct_answer", "figures"],
         )
     ]
 
@@ -4555,6 +4741,7 @@ def _retry_e4_from_rows(
     if not recover(state):
         return env
     text = f"{lead}\n{_served_text(state).strip()}".strip()
+    text = personal_output.say_withheld(state, text)
     rows = _served_rows(state)
     rebuilt = build_answer_envelope(
         answer_id=mint_id("ans"),
@@ -4585,9 +4772,14 @@ def _retry_e4_from_rows(
 
 
 def ungranted_text(table: str) -> str:
-    return (
+    """What the person reads. An ungranted table's name is not theirs to read, so the plain
+    sentence says who grants it and leaves the name out, as every other door does."""
+    from dms_executor.plain_reasons import plain_text
+
+    return plain_text(
+        "plain_ask_back",
         f"This question needs the table {table}, which this Space has not granted, so no "
-        "figure was worked out. Ask your administrator to grant it, then ask again."
+        "figure was worked out. Ask your administrator to grant it, then ask again.",
     )
 
 
@@ -4612,12 +4804,169 @@ def _unlinked_text(reason: str, mapped: Mapping[str, Any]) -> str:
     return " ".join([said, *notes])
 
 
+#: More distinct cells than this are not listed in one statement.
+_CELLS_SHOWN = 50
+
+
+def _unread_envelope(
+    state: _Loop,
+    found: Finding,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+    offer: bool = True,
+) -> dict[str, Any]:
+    """PARSE-COVERAGE-02 (dms#947): no figure, how many cells of how many, and the choices.
+
+    The first choice runs the refused statement as it stands, with the cells it leaves out
+    said beside the figure. It is offered only when each of them came out as nothing: a
+    cell read as another number is not one a person can choose to leave out.
+    """
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+    from dms_executor.clarify import save_question_readings
+    from dms_executor.envelope import attach_clarify_block
+
+    env = build_abstain(
+        reason=parse_coverage.REASON_NO_PARSEABLE_VALUE,
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text=found.text(),
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=[found.reason()],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="abstain",
+    )
+    readings: list[dict[str, Any]] = []
+    if offer and found.can_leave_out:
+        cells = "cell" if found.unread == 1 else "cells"
+        readings.append(
+            {
+                "text": f"Give the figure without the {found.unread} {cells} in {found.name} "
+                "that could not be read",
+                "sql": state.unread_sql,
+                "leaves_out": True,
+            }
+        )
+    if (
+        offer
+        and found.kind != "mixed"
+        and found.examples()
+        and len(found.cells) <= _CELLS_SHOWN
+        and state.mapped.get("dialect") == SERVING_DIALECT
+    ):
+        ref = ".".join(_quote_ident(part) for part in str(found.relation).split("."))
+        cast = f"TRIM(CAST({_quote_ident(str(found.column))} AS VARCHAR))"
+        listed = ", ".join("'" + c.replace("'", "''") + "'" for c in found.cells)
+        readings.append(
+            {
+                "text": f"Show me the rows where {found.name} could not be read",
+                "sql": f"SELECT * FROM {ref} WHERE {cast} IN ({listed})",
+            }
+        )
+    if not readings:
+        return env
+    clarify_id = mint_id("clr")
+    for n, item in enumerate(readings, 1):
+        item.update(
+            id=f"r{n}",
+            sql_preview="",
+            ask_question=f"{state.question} ({item['text']})",
+            plain=True,
+        )
+    attach_clarify_block(env, question=state.question, readings=readings, clarify_id=clarify_id)
+    save_question_readings(
+        clarify_id,
+        question=state.question,
+        readings=readings,
+        space_id=space_id,
+        session_id=session_id,
+        tables=None,
+    )
+    return env
+
+
+def _asked_envelope(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    """The model's question back, or its word that the data does not hold the answer."""
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+
+    asked = state.asked or {}
+    closest = str(asked.get("closest") or "")
+    several = asked["why"] == "several_readings"
+    reason = "two_readings" if several else "plain_not_in_data"
+    env = build_abstain(
+        reason=reason,
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text="\n".join(part for part in (asked["message"], closest) if part),
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=[reason],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="needs_clarification" if several else "abstain",
+    )
+    if several:
+        texts = asked["readings"] or [asked["message"]]
+        statements = asked.get("statements") or [""] * len(texts)
+        from dms_executor.clarify import save_question_readings
+        from dms_executor.envelope import attach_clarify_block
+
+        clarify_id = mint_id("clr")
+        # A pick re-asks the question with the reading, not the reading alone.
+        readings = [
+            {
+                "id": f"r{n}",
+                "text": text,
+                "sql_preview": "",
+                "ask_question": f"{state.question} ({text})",
+                # Server side only: a pick asks the same question as this
+                # reading and runs this statement first.
+                "plain": True,
+                "sql": sql,
+            }
+            for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
+        ]
+        attach_clarify_block(
+            env, question=state.question, readings=readings, clarify_id=clarify_id
+        )
+        # A pick answers this card; an unstored card returned 404.
+        save_question_readings(
+            clarify_id,
+            question=state.question,
+            readings=readings,
+            space_id=space_id,
+            session_id=session_id,
+            tables=None,
+        )
+    if closest:
+        # The reconfirm step mints the Yes token; Yes runs it through the normal ask.
+        env["reconfirm"] = {"suggested_question": closest}
+    return env
+
+
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import build_answer_envelope
 
+    private = personal_output.refusal(state, session_id=session_id)
+    if private is not None:
+        return _stamp(private, state)
     if state.spelled and not state.rows:
         return _spellings_envelope(state, space_id=space_id, session_id=session_id)
     if state.about and not state.rows:
@@ -4639,57 +4988,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         return _stamp(env, state)
     if state.asked and not state.rows:
-        several = state.asked["why"] == "several_readings"
-        reason = "two_readings" if several else "plain_not_in_data"
-        env = build_abstain(
-            reason=reason,
-            question=state.question,
-            stage="plain",
-            answer_id=mint_id("ans"),
-            text=state.asked["message"],
-            values=[],
-            rows=[],
-            sql_used=None,
-            assumptions=[reason],
-            space_id=space_id,
-            session_id=session_id,
-            ask_mode="live",
-            route="needs_clarification" if several else "abstain",
-        )
-        if several:
-            texts = state.asked["readings"] or [state.asked["message"]]
-            statements = state.asked.get("statements") or [""] * len(texts)
-            from dms_executor.clarify import save_question_readings
-            from dms_executor.envelope import attach_clarify_block
-
-            clarify_id = mint_id("clr")
-            # A pick re-asks the question with the reading, not the reading alone.
-            readings = [
-                {
-                    "id": f"r{n}",
-                    "text": text,
-                    "sql_preview": "",
-                    "ask_question": f"{state.question} ({text})",
-                    # Server side only: a pick asks the same question as this
-                    # reading and runs this statement first.
-                    "plain": True,
-                    "sql": sql,
-                }
-                for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
-            ]
-            attach_clarify_block(
-                env, question=state.question, readings=readings, clarify_id=clarify_id
-            )
-            # A pick answers this card; an unstored card returned 404.
-            save_question_readings(
-                clarify_id,
-                question=state.question,
-                readings=readings,
-                space_id=space_id,
-                session_id=session_id,
-                tables=None,
-            )
-        return _stamp(env, state)
+        return _stamp(_asked_envelope(state, space_id=space_id, session_id=session_id), state)
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
         text = ungranted_text(table)
@@ -4719,6 +5018,11 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             text=_unlinked_text(state.unlinked, state.mapped),
         )
         return _stamp(env, state)
+    if (not state.rows) and state.unread is not None:
+        return _stamp(
+            _unread_envelope(state, state.unread, space_id=space_id, session_id=session_id),
+            state,
+        )
     thin = (not state.rows) and state.failed in {
         "empty_result",
         "no_sql",
@@ -4735,7 +5039,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             if state.failed in {"empty_result", "identical_sql"}
             else "I could not complete a query for this question."
         )
-        text = plain_text(state.failed or "no_sql", fallback)
+        said = state.repeated if state.failed == "identical_sql" else ""
+        text = plain_text(reason_code(said or state.failed or "no_sql"), fallback)
         env = build_abstain(
             reason=state.failed or "no_sql",
             question=state.question,
@@ -4798,7 +5103,10 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         lead = f"{lead} {as_of}".strip()
         beside = " ".join(item.line() for item in [*state.lookalikes, *state.shared_names])
+        if state.left_out is not None:
+            beside = f"{beside} {state.left_out.left_out_line()}".strip()
         text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
+        text = personal_output.say_withheld(state, text)
         rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         from dms_executor.chart_spec import grouped_chart
@@ -4807,6 +5115,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         trace_assumptions = [r.assumption() for r in state.reads]
         trace_assumptions += [f"value_lookalike: {item.line()}" for item in state.lookalikes]
         trace_assumptions += [f"shared_name: {item.line()}" for item in state.shared_names]
+        if state.left_out is not None:
+            trace_assumptions.append(f"left_out: {state.left_out.left_out_line()}")
         for basis in state.join_basis:
             trace_assumptions.append(f"join_basis: {basis}")
         env = build_answer_envelope(
@@ -4850,6 +5160,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 env.pop("chart_spec", None)
                 env.pop("join_basis", None)
                 return env
+        personal_output.mark(env, state)
         if state.join_basis:
             env["join_basis"] = list(state.join_basis)
         if hint and hint.casefold() != "none":
@@ -4880,9 +5191,35 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             session_id=session_id,
             ask_back=False,
             sql=state.sql,
+            code=state.stop_code,
         ),
         state,
     )
+
+
+#: The exception that ended the ask, as the reason a person can act on (``plain_reasons``).
+_STOPPED_BY = {
+    "OvBusy": "ov_busy",
+    "OvBudgetStop": "ov_ask_budget_exceeded",
+    "OvCallError": "model_unreachable",
+    "TenantBudgetDenied": "tenant_budget_denied",
+    "CallCountUnwritable": "call_count_unwritable",
+    "TimeoutError": "model_timeout",
+    "ConnectionError": "model_unreachable",
+    "ValueError": "ask_failed",
+}
+#: ``<ExceptionName>: <engine text>``, what ``_execute`` keeps when the database refuses.
+_DB_ERROR = re.compile(r"[A-Z]\w*(?:Exception|Error):")
+_DB_NAMES = re.compile(r"(?:Binder|Catalog)Exception:")
+
+
+def reason_code(reason: str) -> str:
+    """The ``plain_reasons`` code of a stop that kept an exception's name or text."""
+    if reason in _STOPPED_BY:
+        return _STOPPED_BY[reason]
+    if _DB_ERROR.match(reason):
+        return "explain_binder_error" if _DB_NAMES.match(reason) else "execute_failed"
+    return reason
 
 
 ANSWER_CHECK_TEXT = (
@@ -4900,8 +5237,10 @@ def _abstain_env(
     ask_back: bool,
     sql: str | None = None,
     text: str | None = None,
+    code: str = "",
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
+    from dms_core.ov_chat import vault_locked
 
     from dms_executor.abstain import build_abstain
     from dms_executor.plain_reasons import plain_text
@@ -4909,14 +5248,21 @@ def _abstain_env(
     _ = ask_back
     stated = text  # a sentence that names tables; the reason table has none
     text = "I could not complete a query for this question."
-    code = reason
-    if reason == "OvCallError":
+    code = code or reason_code(reason)
+    if reason in ("OvCallError", "model_unreachable") and vault_locked():
+        code = "vault_locked"
+        text = VAULT_LOCKED
+    elif reason == "OvCallError":
         # The model call failed. Say that, not that the question failed.
-        code = "model_unreachable"
         text = MODEL_SILENT
+    elif reason == "CallCountUnwritable":
+        code = "call_count_unwritable"
+        text = (
+            "This server cannot write to its disk, so no figure was worked out and none "
+            "was made up. Ask your administrator to free disk space."
+        )
     elif reason == "TenantBudgetDenied":
         # DMS_HARNESS_SEC: the daily call limit refused the model call (HARNESS-BUDGET-01).
-        code = "tenant_budget_denied"
         text = (
             "Today's limit of AI calls is used up, so no figure was worked out and none "
             "was made up. It resets at 00:00 UTC, and your administrator can raise the limit."
@@ -5058,6 +5404,8 @@ def _note_model(state: _Loop, reply: Mapping[str, Any]) -> None:
         state.served_provider = provider.strip()
     if isinstance(model, str) and model.strip():
         state.served_model = model.strip()
+    if reply.get("model_fallback"):
+        state.model_fallback = str(reply["model_fallback"])
     try:
         from cortex_client.compute import note_model_call
 
@@ -5139,6 +5487,8 @@ def mask_result(
             }
             for row, cover in zip(rows, masked, strict=True)
         ]
+    if personal_output.enabled():
+        rows, masked = personal_output.withhold(state, sql, rows, masked, lineage.sources, run)
     return rows, masked, lineage
 
 
