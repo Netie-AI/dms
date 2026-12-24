@@ -131,7 +131,7 @@ def test_a_model_that_behaves_is_adopted(gate: Any, tmp_path: Path) -> None:
     assert model_gate.counts(base)["right"] == 3
     for env in base["envelopes"]:
         assert env["rows"] and str(env["rows"][0]["n"]) in env["text"], env["text"]
-    found = model_gate.verdict(base, again)
+    found = model_gate.verdict(base, again, min_cases=3)
     assert found["verdict"] == "ADOPT", found["why"]
     pin = tmp_path / "pin.json"
     model_gate.adopt(found, pin, by="test")
@@ -141,7 +141,7 @@ def test_a_model_that_behaves_is_adopted(gate: Any, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("kind", "outcome", "reason"),
     [
-        ("wrong", "wrong", "wrong rose"),
+        ("wrong", "wrong", "newly wrong"),
         ("garbage", "refused", "right fell"),
         ("gone", "no_answer", "got no answer"),
     ],
@@ -153,7 +153,7 @@ def test_a_bad_model_is_kept_out(
     assert model_gate.counts(bad)[outcome] == 3, model_gate.counts(bad)
     if outcome != "wrong":
         assert all(not e["rows"] and e["abstained"] for e in bad["envelopes"])
-    found = model_gate.verdict(base, bad)
+    found = model_gate.verdict(base, bad, min_cases=3)
     assert found["verdict"] == "KEEP"
     assert any(reason in why for why in found["why"]), found["why"]
     with pytest.raises(RuntimeError):
@@ -164,7 +164,7 @@ def test_a_bad_model_is_kept_out(
 def test_a_shim_that_answers_with_another_model_is_not_adopted(gate: Any) -> None:
     base = gate("good")
     other = gate("good", name="claude-haiku-5-5")
-    found = model_gate.verdict(base, other)
+    found = model_gate.verdict(base, other, min_cases=3)
     assert found["verdict"] == "KEEP"
     assert any("another model answered" in why for why in found["why"])
 
@@ -188,3 +188,110 @@ def test_a_pinned_install_says_the_model_is_gone(
         assert env["abstained"] is True and not env["rows"]
         assert "no longer available" in env["text"], env["text"]
         assert "model_error: model_gone" in env["assumptions"]
+
+
+SONNET = "claude-sonnet-5-6"
+
+
+def _result(model: str, outs: list[str], served: Any = None, run: str = "") -> dict[str, Any]:
+    ids = [f"q{i}" for i in range(len(outs))]
+    cases = {
+        i: {
+            "outcome": o,
+            "served": model if served is None else served(n),
+            "model_calls": 1,
+            "seconds": 1.0,
+        }
+        for n, (i, o) in enumerate(zip(ids, outs, strict=True))
+    }
+    return {
+        "candidate": model,
+        "run_id": run or f"run-{model}-{id(cases)}",
+        "pack": model_gate.pack_id(ids),
+        "cases": cases,
+    }
+
+
+_OUTS = ["right"] * 29 + ["wrong"] * 4 + ["refused"] * 27
+
+
+@pytest.mark.parametrize("name", ["claude", "sonnet", "claude-sonnet-5", "zzz-1"])
+def test_part_of_a_model_id_is_not_the_model(name: str) -> None:
+    base = _result(SONNET, _OUTS)
+    found = model_gate.verdict(base, _result(name, _OUTS, lambda n: SONNET))
+    assert found["verdict"] == "KEEP"
+    assert any("another model answered" in why for why in found["why"])
+
+
+@pytest.mark.parametrize(
+    ("base", "cand", "reason"),
+    [
+        (_result("a", ["right"]), _result("b", ["right"]), "not enough"),
+        (
+            _result("a", _OUTS),
+            _result("b", _OUTS, lambda n: "b" if n == 0 else ""),
+            "did not name",
+        ),
+        (
+            _result("a", ["no_answer"] * 60, lambda n: ""),
+            _result("b", ["refused"] * 60),
+            "baseline",
+        ),
+    ],
+    ids=["one_question", "one_named_of_sixty", "dead_baseline"],
+)
+def test_too_little_evidence_is_not_a_pass(
+    base: dict[str, Any], cand: dict[str, Any], reason: str
+) -> None:
+    found = model_gate.verdict(base, cand)
+    assert found["verdict"] == "KEEP"
+    assert any(reason in why for why in found["why"]), found["why"]
+
+
+def test_a_run_compared_with_itself_is_not_a_pass() -> None:
+    one = _result("b", ["wrong"] * 60)
+    found = model_gate.verdict(one, json.loads(json.dumps(one)))
+    assert found["verdict"] == "KEEP"
+    assert any("same run" in why for why in found["why"]), found["why"]
+
+
+def test_a_new_wrong_blocks_until_a_person_says_why(tmp_path: Path) -> None:
+    base = _result(SONNET, _OUTS)
+    moved = ["right"] * 29 + ["refused"] * 4 + ["wrong"] * 4 + ["refused"] * 23
+    cand = _result("new-1", moved)
+    found = model_gate.verdict(base, cand)
+    assert found["verdict"] == "KEEP" and found["newly_wrong"] == ["q33", "q34", "q35", "q36"]
+    pin = tmp_path / "pin.json"
+    with pytest.raises(RuntimeError):
+        model_gate.adopt(found, pin, by="test")
+    model_gate.adopt(found, pin, by="test", accept_wrong="gold is out of date")
+    last = json.loads(pin.read_text())["history"][-1]
+    assert last["accepted_wrong"] == found["newly_wrong"] and last["reason"]
+
+
+def test_a_reason_does_not_override_anything_else(tmp_path: Path) -> None:
+    found = model_gate.verdict(_result("a", ["right"]), _result("b", ["wrong"]))
+    with pytest.raises(RuntimeError):
+        model_gate.adopt(found, tmp_path / "pin.json", by="t", accept_wrong="because")
+
+
+def test_a_question_no_model_saw_needs_no_model_name() -> None:
+    base = _result("a", _OUTS, lambda n: "a" if n < 50 else "")
+    cand = _result("b", _OUTS, lambda n: "b" if n < 50 else "")
+    for result in (base, cand):
+        for n, case in enumerate(result["cases"].values()):
+            case["model_calls"] = 1 if n < 50 else 0
+    assert model_gate.verdict(base, cand)["verdict"] == "ADOPT"
+
+
+def test_an_answer_from_the_stand_in_says_so(
+    gate: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pin = tmp_path / "model_pin.json"
+    old = "claude-sonnet-5-5"
+    pin.write_text(json.dumps({"model": old, "last_good": MODEL}), encoding="utf-8")
+    monkeypatch.setenv("DMS_MODEL_PIN_FILE", str(pin))
+    served = gate("good")
+    for env in served["envelopes"]:
+        assert env["rows"] and str(env["rows"][0]["n"]) in env["text"]
+        assert f"model_fallback: {old} -> {MODEL}" in env["assumptions"]

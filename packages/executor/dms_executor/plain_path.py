@@ -63,6 +63,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+from dms_core.model_pin import says_fallback
+
 from dms_executor import answer_check, onto_struct
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
@@ -194,6 +196,7 @@ def system_prompt() -> str:
     return text
 
 
+@says_fallback
 def take_plain(
     question: str,
     *,
@@ -568,23 +571,19 @@ def pin_code(exc: BaseException) -> str:
 
 
 def say_model_pin(env: dict[str, Any], state: Any) -> dict[str, Any]:
-    """MODEL-PIN-01: a refused or a stand-in model is said on the answer."""
+    """MODEL-PIN-01: a refusal by the pin is said on the answer."""
     from dms_core.ov_chat import MODEL_PIN_TEXT
 
     code = getattr(state, "pin_code", "")
-    fallback = getattr(state, "model_fallback", "")
-    if not code and not fallback:
+    if not code or env.get("abstained") is not True:
         return env
     said = env.get("assumptions")
     if not isinstance(said, list):
         said = env["assumptions"] = []
-    if fallback:
-        said.append(f"model_fallback: {fallback}")
-    if code and env.get("abstained") is True:
-        said.append(f"model_error: {code}")
-        for key in ("text", "answer"):
-            if key in env:
-                env[key] = MODEL_PIN_TEXT[code]
+    said.append(f"model_error: {code}")
+    for key in ("text", "answer"):
+        if key in env:
+            env[key] = MODEL_PIN_TEXT[code]
     return env
 
 
@@ -1269,9 +1268,8 @@ class _Loop:
         self.reading_sql_told = False
         self.last_gate = ""
         self.model_error = ""
-        #: MODEL-PIN-01: why the pin refused, and a stand-in model that answered.
+        #: MODEL-PIN-01: why the pin refused.
         self.pin_code = ""
-        self.model_fallback = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
 
@@ -5087,8 +5085,6 @@ def _note_model(state: _Loop, reply: Mapping[str, Any]) -> None:
         state.served_provider = provider.strip()
     if isinstance(model, str) and model.strip():
         state.served_model = model.strip()
-    if reply.get("model_fallback"):
-        state.model_fallback = str(reply["model_fallback"])
     try:
         from cortex_client.compute import note_model_call
 

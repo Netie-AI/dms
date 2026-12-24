@@ -105,7 +105,8 @@ def test_flag_on_skips_ov_key_and_hits_shim_hops(monkeypatch: pytest.MonkeyPatch
     )
     assert out["choices"] == _reply("direct")["choices"]
     assert out["served_provider"] == "claude-code"
-    assert out["served_model"]
+    # The reply names no model, so DMS names none: the asked name is not evidence.
+    assert not out.get("served_model")
     assert len(ov.calls) == 1
     sent = ov.calls[0]
     assert sent["url"] == "http://127.0.0.1:8091/v1/chat/completions"

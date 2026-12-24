@@ -11,7 +11,8 @@ be wrong more often.
     python scripts/verify/model_gate.py adopt --baseline A.json --candidate B.json \
         --pin-file model_pin.json --by NAME
 
-``compare`` and ``adopt`` exit 0 for ADOPT and 1 for KEEP. The API must serve
+``compare`` and ``adopt`` exit 0 for ADOPT and 1 for KEEP. A new wrong answer is
+KEEP unless a person gives ``--accept-wrong "why"``, which is recorded. The API must serve
 the candidate (``DMS_LLM_DIRECT_HOPS`` on a test install, OpenVault routing
 otherwise) with no pin set: a pinned install refuses the candidate by design.
 
@@ -28,6 +29,7 @@ import json
 import sqlite3
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -51,6 +53,8 @@ RIGHT_DROP = 0.05
 #: Model errors may rise by this many, and unanswered questions reach this share.
 ERROR_RISE = 2
 NO_ANSWER_SHARE = 0.10
+#: Fewer questions than this, seen by a model, is not enough evidence.
+MIN_CASES = 40
 
 Post = Callable[[str, dict[str, Any]], tuple[int, Any]]
 
@@ -225,13 +229,15 @@ def run_cases(
     out.mkdir(parents=True, exist_ok=True)
     path = out / "result.json"
     saved: dict[str, Any] = {}
+    run_id = uuid.uuid4().hex
     if path.is_file():
         before = json.loads(path.read_text(encoding="utf-8"))
         if before.get("candidate") != model:
             raise RuntimeError("result.json in --out belongs to another model")
         saved = {k: v for k, v in before["cases"].items() if v["outcome"] != "no_answer"}
+        run_id = before.get("run_id") or run_id
     ids = [c["id"] for c in cases]
-    result = {"candidate": model, "pack": pack_id(ids), "cases": saved}
+    result = {"candidate": model, "run_id": run_id, "pack": pack_id(ids), "cases": saved}
 
     def one(case: dict[str, Any]) -> None:
         if case["id"] in saved:
@@ -249,6 +255,7 @@ def run_cases(
         saved[case["id"]] = {
             "outcome": found,
             "served": served_of(env) if isinstance(env, dict) else "",
+            "model_calls": env.get("model_calls") if isinstance(env, dict) else None,
             "seconds": round(time.perf_counter() - started, 1),
         }
         bird_run._save(path, {**result, "cases": dict(saved)})
@@ -265,53 +272,91 @@ def counts(result: dict[str, Any]) -> dict[str, int]:
     return {name: found.count(name) for name in OUTCOMES}
 
 
-def verdict(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
-    """ADOPT or KEEP, with every reason for KEEP."""
+def unseen(case: dict[str, Any]) -> bool:
+    """A refusal or an ask-back the server made without calling any model."""
+    return (
+        not case["served"]
+        and case.get("model_calls") == 0
+        and case["outcome"] in {"refused", "asked"}
+    )
+
+
+def _served_faults(label: str, result: dict[str, Any], names: tuple[str, ...]) -> list[str]:
+    """Every case a model saw must name that model, by its exact id or a listed alias."""
+    cases = [c for c in result["cases"].values() if not unseen(c)]
+    why: list[str] = []
+    unnamed = sum(1 for c in cases if not c["served"])
+    if unnamed:
+        why.append(f"{label}: {unnamed} of {len(result['cases'])} answers did not name a model")
+    other = sorted({c["served"] for c in cases if c["served"] and c["served"] not in names})
+    if other:
+        why.append(f"{label}: another model answered: {', '.join(other)}")
+    if len(cases) - unnamed < min(len(cases), 1):
+        why.append(f"{label}: no answer named a model")
+    return why
+
+
+def verdict(
+    baseline: dict[str, Any],
+    candidate: dict[str, Any],
+    *,
+    aliases: dict[str, list[str]] | None = None,
+    min_cases: int = MIN_CASES,
+) -> dict[str, Any]:
+    """ADOPT or KEEP, with every reason for KEEP.
+
+    ``newly_wrong`` blocks too, and is the only thing a person may accept.
+    """
     why: list[str] = []
     n = len(candidate["cases"])
     base, cand = counts(baseline), counts(candidate)
-    if candidate["pack"] != baseline["pack"] or set(candidate["cases"]) != set(baseline["cases"]):
+    same_run = baseline.get("run_id") == candidate.get("run_id")
+    if same_run or baseline["cases"] == candidate["cases"]:
+        why.append("both files are the same run")
+    if (
+        candidate["pack"] != baseline["pack"]
+        or set(candidate["cases"]) != set(baseline["cases"])
+        or candidate["pack"] != pack_id(list(candidate["cases"]))
+    ):
         why.append("the two runs did not ask the same pack")
-    if n == 0:
-        why.append("no case was run")
-    wanted = str(candidate["candidate"]).casefold()
-    other = sorted(
-        {
-            c["served"]
-            for c in candidate["cases"].values()
-            if c["served"] and wanted not in c["served"].casefold()
-        }
-    )
-    if other:
-        why.append(f"another model answered: {', '.join(other)}")
-    if not any(c["served"] for c in candidate["cases"].values()):
-        why.append("no answer named the model that served it")
+    seen = sum(1 for c in candidate["cases"].values() if c["served"])
+    if seen < min_cases:
+        why.append(f"not enough evidence: a model answered {seen} questions, {min_cases} needed")
+    for label, result, found in (("baseline", baseline, base), ("candidate", candidate, cand)):
+        name = str(result["candidate"])
+        why += _served_faults(label, result, (name, *(aliases or {}).get(name, [])))
+        dead = found["no_answer"] + (found["model_error"] if label == "baseline" else 0)
+        if dead > NO_ANSWER_SHARE * len(result["cases"]):
+            why.append(f"{label}: {dead} of {len(result['cases'])} got no answer")
     newly = sorted(
         k
         for k, c in candidate["cases"].items()
         if c["outcome"] == "wrong" and baseline["cases"].get(k, {}).get("outcome") != "wrong"
     )
-    if cand["wrong"] > base["wrong"]:
-        why.append(f"wrong rose from {base['wrong']} to {cand['wrong']}")
     allowed = max(1, int(RIGHT_DROP * n))
     if base["right"] - cand["right"] > allowed:
         why.append(f"right fell from {base['right']} to {cand['right']} (allowed {allowed})")
     if cand["model_error"] - base["model_error"] > ERROR_RISE:
         why.append(f"model errors rose from {base['model_error']} to {cand['model_error']}")
-    if cand["no_answer"] > NO_ANSWER_SHARE * n:
-        why.append(f"{cand['no_answer']} of {n} got no answer")
+    blocked = [f"newly wrong: {', '.join(newly)}"] if newly else []
     return {
-        "verdict": "KEEP" if why else "ADOPT",
-        "why": why,
+        "verdict": "KEEP" if why or newly else "ADOPT",
+        "why": why + blocked,
+        "overridable": bool(newly) and not why,
         "baseline": {"model": baseline["candidate"], **base},
         "candidate": {"model": candidate["candidate"], **cand},
         "newly_wrong": newly,
     }
 
 
-def adopt(found: dict[str, Any], pin_file: Path, *, by: str) -> None:
-    """Write the pin. The model it replaces becomes ``last_good``."""
-    if found["verdict"] != "ADOPT":
+def adopt(found: dict[str, Any], pin_file: Path, *, by: str, accept_wrong: str = "") -> None:
+    """Write the pin. The model it replaces becomes ``last_good``.
+
+    ``accept_wrong`` is a person's reason for taking a model with new wrong
+    answers. It overrides that and nothing else.
+    """
+    accepted = bool(accept_wrong.strip()) and found["overridable"]
+    if found["verdict"] != "ADOPT" and not accepted:
         raise RuntimeError("the gate said KEEP, nothing was written")
     before: dict[str, Any] = {}
     if pin_file.is_file():
@@ -319,19 +364,24 @@ def adopt(found: dict[str, Any], pin_file: Path, *, by: str) -> None:
     model = found["candidate"]["model"]
     last = before.get("model") or found["baseline"]["model"]
     history = list(before.get("history") or [])
-    history.append(
-        {
-            "model": model,
-            "by": by,
-            "at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "right": found["candidate"]["right"],
-            "wrong": found["candidate"]["wrong"],
-        }
-    )
-    bird_run._save(
-        pin_file,
-        {"model": model, "last_good": last if last != model else "", "history": history},
-    )
+    entry: dict[str, Any] = {
+        "model": model,
+        "by": by,
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "right": found["candidate"]["right"],
+        "wrong": found["candidate"]["wrong"],
+    }
+    if accepted:
+        entry |= {"accepted_wrong": found["newly_wrong"], "reason": accept_wrong.strip()}
+    history.append(entry)
+    pin: dict[str, Any] = {
+        "model": model,
+        "last_good": last if last != model else "",
+        "history": history,
+    }
+    if before.get("aliases"):
+        pin["aliases"] = before["aliases"]
+    bird_run._save(pin_file, pin)
 
 
 def _load(path: str) -> dict[str, Any]:
@@ -351,9 +401,10 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--baseline", required=True)
         p.add_argument("--candidate", required=True)
+        p.add_argument("--pin-file", required=name == "adopt", help="its alias map is used")
         if name == "adopt":
-            p.add_argument("--pin-file", required=True)
             p.add_argument("--by", required=True)
+            p.add_argument("--accept-wrong", default="", help="why new wrong answers are accepted")
     args = ap.parse_args(argv)
 
     if args.verb == "run":
@@ -379,12 +430,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(counts(result)))
         return 0
 
-    found = verdict(_load(args.baseline), _load(args.candidate))
+    pin = Path(args.pin_file) if args.pin_file else None
+    aliases = _load(str(pin)).get("aliases") if pin and pin.is_file() else None
+    found = verdict(_load(args.baseline), _load(args.candidate), aliases=aliases)
     print(json.dumps(found, indent=1))
-    if found["verdict"] != "ADOPT":
+    reason = getattr(args, "accept_wrong", "")
+    if found["verdict"] != "ADOPT" and not (found["overridable"] and reason.strip()):
         return 1
     if args.verb == "adopt":
-        adopt(found, Path(args.pin_file), by=args.by)
+        adopt(found, Path(args.pin_file), by=args.by, accept_wrong=reason)
     return 0
 
 
