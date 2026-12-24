@@ -390,9 +390,10 @@ class Grain:
         out = {
             n: ((frozenset({own}),) if n in aggregated else v) for n, v in cols.items()
         }
-        # Grouping removes a repeat only when the groups are about that read alone.
-        kept = frozenset(r for r in repeated if read_by_keys - {r})
         reads = frozenset({own}) | frozenset(r for v in out.values() for t in v for r in t)
+        # Grouping removes a repeat when the groups are about that read alone, or when no
+        # column of the grouped rows shows it: nothing outside can add it up again.
+        kept = frozenset(r for r in repeated & reads if read_by_keys - {r})
         only = frozenset(keys)
         return Rel(
             out,

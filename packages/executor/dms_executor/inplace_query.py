@@ -51,7 +51,6 @@ from sqlglot import exp
 
 from dms_executor import join_measured, mysql_dialect
 from dms_executor.demo_warehouse import SERVING_DIALECT
-from dms_executor.drivers.limits import STATEMENT_TIMEOUT_S
 from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.source_land import distinct_names, json_cell, source_text
@@ -63,6 +62,9 @@ SAMPLE_VALUES = 3
 #: column made connecting to a large database read every column of every table.
 SAMPLE_ROWS = 200
 CONNECT_TIMEOUT_S = 10
+#: One statement on a connected database. Unpaid balances over 2.3 million invoices took a
+#: busy server 47 seconds, and the 30 second limit of the connectors stopped it every time.
+STATEMENT_TIMEOUT_S = 60
 #: How long a source's table list is trusted before it is read again, so a column
 #: added at the source appears without a restart.
 SCHEMA_TTL_S = 600.0
@@ -682,7 +684,11 @@ def _statement_limit(con: Any) -> Any:
     while hasattr(con, "_inner"):
         con = con._inner
     stop = getattr(con, "interrupt", None) or getattr(con, "cancel", None)
-    late = "the query took longer than allowed"
+    late = (
+        f"the query took longer than the {STATEMENT_TIMEOUT_S:g} seconds allowed. Sending it "
+        "again will not help: read less, with the narrowest filter first and one pass over "
+        "each large table"
+    )
     if not callable(stop):
         try:
             yield
