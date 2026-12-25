@@ -48,9 +48,12 @@ look changed. A restyle may add words. It may not remove or fold away any of the
   Unset, there is no route, nothing is loaded, and the tile and "DMS" stand there. The same with fewer
   than two apps in the list. A signed-in viewer gets the apps that were opened to viewers and no others.
 - In a container, mount the folder of that file and not the file: a change makes a new file.
-- "Make it a job" on an answer opens `<crew>/app#/jobs?new=<question>&from=dms&ref=<answer address>`
+- "Make it a job" on an answer opens `<crew>/app#/jobs?new=<question>&from=dms&ref=<way back>`
   in a new page. Crew's address is the one in the list. Without Crew in the list it is the build setting
   `DMS_CREW_URL`, and without both there is no button.
+- The way back is the question, because DMS does not keep an answer: `<DMS>/#ask=<question>&space=<Space id>`
+  opens the chat in that Space with the question in the box, and nothing is asked before the person presses
+  (`src/lib/askLink.ts`). Any page may link to DMS like this.
 
 ## Screenshots
 

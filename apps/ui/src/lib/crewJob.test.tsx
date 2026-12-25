@@ -4,7 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AnswerMessage } from "@/components/AnswerMessage";
 import { AppProvider } from "@/context/AppContext";
-import { answerAddress, CREW_HASH_MAX, crewBase, crewJobHref } from "@/lib/crewJob";
+import { askAddress } from "@/lib/askLink";
+import { CREW_HASH_MAX, crewBase, crewJobHref } from "@/lib/crewJob";
 import type { AnswerEnvelope } from "@/lib/types";
 
 const CREW = "https://crew.example.test";
@@ -17,7 +18,7 @@ describe("the Crew address", () => {
   it("is one https or http address, with no trailing slash", () => {
     expect(crewBase("https://crew.example.test/")).toBe(CREW);
     expect(crewBase(" https://crew.example.test/netie/ ")).toBe(`${CREW}/netie`);
-    expect(crewBase("http://100.95.23.108:8700")).toBe("http://100.95.23.108:8700");
+    expect(crewBase("http://192.0.2.10:8700")).toBe("http://192.0.2.10:8700");
   });
 
   it("is absent when unset, blank or unsafe", () => {
@@ -32,7 +33,7 @@ describe("the Crew address", () => {
 });
 
 describe("the job link", () => {
-  const ref = answerAddress("https://dms.example.test", "aud_123")!;
+  const ref = askAddress("https://dms.example.test", "Revenue by region last month?", "sp_shop")!;
 
   it("is <crew>/app#/jobs?new=<text>&from=dms&ref=<address>", () => {
     const href = crewJobHref(CREW, "Revenue by region last month?", ref)!;
@@ -40,7 +41,7 @@ describe("the job link", () => {
     const params = new URLSearchParams(hashOf(href).slice("/jobs?".length));
     expect(params.get("new")).toBe("Revenue by region last month?");
     expect(params.get("from")).toBe("dms");
-    expect(params.get("ref")).toBe("https://dms.example.test/audit?answer=aud_123");
+    expect(params.get("ref")).toBe("https://dms.example.test/#ask=Revenue%20by%20region%20last%20month%3F&space=sp_shop");
     // Everything about the question is behind the #, so no server on the way sees it.
     expect(href.slice(0, href.indexOf("#"))).toBe(`${CREW}/app`);
   });
@@ -57,11 +58,10 @@ describe("the job link", () => {
     expect(() => decodeURIComponent(hashOf(href))).not.toThrow();
   });
 
-  it("is absent without a Crew address, a question or an answer address", () => {
+  it("is absent without a Crew address, a question or an address to come back to", () => {
     expect(crewJobHref(null, "q", ref)).toBeNull();
     expect(crewJobHref(CREW, "   ", ref)).toBeNull();
     expect(crewJobHref(CREW, "q", "")).toBeNull();
-    expect(answerAddress("https://dms.example.test", undefined)).toBeNull();
     expect(crewJobHref(CREW, "q", `https://dms.example.test/${"x".repeat(CREW_HASH_MAX)}`)).toBeNull();
   });
 });
@@ -81,9 +81,8 @@ function envelope(): AnswerEnvelope {
 }
 
 function markup(question = "What was revenue last month?"): string {
-  return renderToStaticMarkup(
-    createElement(MemoryRouter, null, createElement(AppProvider, null, createElement(AnswerMessage, { envelope: envelope(), question }))),
-  );
+  const answer = createElement(AnswerMessage, { envelope: envelope(), question, spaceId: "sp_shop" });
+  return renderToStaticMarkup(createElement(MemoryRouter, null, createElement(AppProvider, null, answer)));
 }
 
 describe("Make it a job on an answer", () => {
@@ -97,7 +96,7 @@ describe("Make it a job on an answer", () => {
     expect(markup()).not.toContain("Make it a job");
   });
 
-  it("opens Crew in a new page with the question and the answer's address, and does nothing else", () => {
+  it("opens Crew in a new page with the question and the way back to it, and does nothing else", () => {
     vi.stubEnv("DMS_CREW_URL", CREW);
     const html = markup();
     const tag = /<a[^>]*data-testid="answer-make-job"[^>]*>/.exec(html)?.[0];
@@ -108,7 +107,7 @@ describe("Make it a job on an answer", () => {
     const params = new URLSearchParams(hashOf(href).slice("/jobs?".length));
     expect(params.get("new")).toBe("What was revenue last month?");
     expect(params.get("from")).toBe("dms");
-    expect(params.get("ref")).toBe("/audit?answer=aud_job");
+    expect(params.get("ref")).toBe("/#ask=What%20was%20revenue%20last%20month%3F&space=sp_shop");
     expect(tag).toContain('target="_blank"');
     expect(tag).toContain('rel="noopener noreferrer"');
   });

@@ -1,6 +1,6 @@
 /**
- * "Make it a job" (crew issue #13): an answer opens Netie Crew with its question and the address
- * of the answer, so a person can turn it into a job there. It only opens a page: nothing is sent,
+ * "Make it a job" (crew issue #13): an answer opens Netie Crew with its question and an address
+ * that asks it again here (lib/askLink.ts), so a person can turn it into a job there. It only opens a page: nothing is sent,
  * nothing is stored, and DMS learns nothing back.
  *
  * The address of Crew comes from the list of apps (lib/netieBar.ts). Here is the other way, for a
@@ -37,7 +37,7 @@ function hashFor(text: string, ref: string): string {
 
 /**
  * The Crew link for one answer, or null when there is no base, no question or no address.
- * A long question is cut, never the address: the address is how Crew finds the answer again.
+ * A long question is cut, never the address: it would ask something else here.
  */
 export function crewJobHref(base: string | null, question: string, ref: string): string | null {
   const text = question.replace(/\s+/g, " ").trim();
@@ -53,10 +53,4 @@ export function crewJobHref(base: string | null, question: string, ref: string):
   }
   if (chars.length === 0) return null;
   return `${base}/app#${hash}`;
-}
-
-/** The address of an answer: its record in this DMS's Audit page. Null without an audit id. */
-export function answerAddress(origin: string, auditId: string | null | undefined): string | null {
-  if (!auditId) return null;
-  return `${origin}/audit?answer=${encodeURIComponent(auditId)}`;
 }

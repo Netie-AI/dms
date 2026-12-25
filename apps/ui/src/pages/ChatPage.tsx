@@ -8,6 +8,7 @@ import { ScopeChip } from "@/components/ScopeChip";
 import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { SourcesOpenButton } from "@/components/SourcePanel";
 import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppContext";
+import { readAsk } from "@/lib/askLink";
 import { useIsLg, useIsNarrowPhone } from "@/lib/viewport";
 
 function askedBefore(messages: ChatMessage[], index: number): string {
@@ -42,6 +43,7 @@ export function ChatPage() {
     groundedTables,
     groundedLabels,
     setGrounded,
+    setActiveSpaceId,
     productMode,
   } = useApp();
   const isLg = useIsLg();
@@ -128,10 +130,18 @@ export function ChatPage() {
       setCreateKind(s.deliverable);
       consumed = true;
     }
+    // An address with a question in it, such as the way back from a job in Netie Crew (lib/askLink.ts).
+    // It fills the box in its Space. The person reads it and presses.
+    const linked = readAsk(location.hash);
+    if (linked) {
+      if (linked.spaceId) setActiveSpaceId(linked.spaceId);
+      setDraft(linked.question);
+      consumed = true;
+    }
     if (consumed) {
       navigate(location.pathname, { replace: true, state: null });
     }
-  }, [location, navigate, setGrounded]);
+  }, [location, navigate, setGrounded, setActiveSpaceId]);
 
   const submit = (q: string) => {
     const trimmed = q.trim();
@@ -272,6 +282,7 @@ export function ChatPage() {
                   key={m.id}
                   envelope={m.envelope}
                   question={askedBefore(messages, index)}
+                  spaceId={m.spaceId}
                   seeds={seedsFromMessages(messages)}
                 />
               ),

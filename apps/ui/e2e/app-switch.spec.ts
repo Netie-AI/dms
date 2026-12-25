@@ -35,10 +35,15 @@ const ANSWER = {
   rows: [{ region: "KL", revenue_myr: 48210.5 }],
 };
 
-type Stub = { apps?: unknown[] | null; look?: "light" | "dark" };
+const SPACES = [
+  { id: "sp_shop", name: "Shop", description: "", source_count: 1 },
+  { id: "sp_store", name: "Store", description: "", source_count: 1 },
+];
+
+type Stub = { apps?: unknown[] | null; look?: "light" | "dark"; spaces?: unknown[] };
 
 /** The API, stubbed. `apps` null: the server has no list, so /v1/features says so. Gives back what was asked. */
-async function open(page: Page, { apps = LIST, look = "light" }: Stub = {}): Promise<string[]> {
+async function open(page: Page, { apps = LIST, look = "light", spaces = [] }: Stub = {}): Promise<string[]> {
   const asked: string[] = [];
   page.on("request", (r) => asked.push(new URL(r.url()).pathname));
   await page.emulateMedia({ colorScheme: look });
@@ -47,7 +52,7 @@ async function open(page: Page, { apps = LIST, look = "light" }: Stub = {}): Pro
     if (p === "/api/v1/features") return route.fulfill({ json: { suite: apps !== null } });
     if (p === "/api/v1/suite") return route.fulfill({ json: { here: "dms", apps } });
     if (p === "/api/health") return route.fulfill({ json: { status: "ok", ask_mode: "live", demo_fallback: false } });
-    if (p === "/api/v1/spaces") return route.fulfill({ json: { spaces: [], persisted: true } });
+    if (p === "/api/v1/spaces") return route.fulfill({ json: { spaces, persisted: true } });
     if (p === "/api/v1/chat/ask") return route.fulfill({ json: ANSWER });
     if (p.includes("/events") || p.includes("/status")) return route.fulfill({ status: 404, json: { detail: "Not Found" } });
     return route.fulfill({ json: {} });
@@ -119,16 +124,37 @@ test.describe("the app switcher", () => {
     expect(await ground()).toBe("rgb(255, 255, 255)");
   });
 
-  test("Make it a job goes to the Crew of the list, with a way back to the answer", async ({ page }) => {
+  /** What Crew gets with "Make it a job": the text, the app it comes from and the way back. */
+  async function handed(page: Page) {
+    const href = (await page.getByTestId("answer-make-job").last().getAttribute("href")) ?? "";
+    expect(href.startsWith("https://apps.example.test:8443/app#/jobs?new=")).toBe(true);
+    return new URLSearchParams(href.slice(href.indexOf("?") + 1));
+  }
+
+  test("Make it a job goes to the Crew of the list, with a way back to the question", async ({ page }) => {
     await open(page);
     await ask(page);
-    const link = page.getByTestId("answer-make-job").last();
-    const href = (await link.getAttribute("href")) ?? "";
-    expect(href.startsWith("https://apps.example.test:8443/app#/jobs?new=")).toBe(true);
-    const params = new URLSearchParams(href.slice(href.indexOf("?") + 1));
+    const params = await handed(page);
     expect(params.get("new")).toBe("Revenue by region last month");
     expect(params.get("from")).toBe("dms");
-    expect(params.get("ref")).toBe(`${HERE}/audit?answer=aud_look`);
+    expect(params.get("ref")).toBe(`${HERE}/#ask=Revenue%20by%20region%20last%20month`);
+  });
+
+  test("the way back puts the question in the box, in its Space, and asks nothing by itself", async ({ page }) => {
+    const asked = await open(page, { spaces: SPACES });
+    await page.locator("#space-switcher").selectOption("sp_store");
+    await ask(page);
+    const ref = (await handed(page)).get("ref") ?? "";
+    asked.length = 0;
+    await page.goto("about:blank");
+    await page.goto(ref); // as from Crew: the page is opened new, and what was on it is gone
+    await expect(page.locator("textarea").first()).toHaveValue("Revenue by region last month");
+    await expect(page.locator("#space-switcher")).toHaveValue("sp_store");
+    await expect(page.getByTestId("answer-message")).toHaveCount(0);
+    expect(page.url(), "a reload does not fill the box again").toBe(`${HERE}/`);
+    await page.waitForLoadState("networkidle");
+    expect(asked).toContain("/api/v1/spaces");
+    expect(asked).not.toContain("/api/v1/chat/ask");
   });
 
   test("without Crew in the list there is no Make it a job", async ({ page }) => {

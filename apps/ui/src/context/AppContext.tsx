@@ -37,7 +37,7 @@ const DESKTOP_MEDIA = () => ({ matches: true });
 
 export type ChatMessage =
   | { id: string; role: "user"; text: string }
-  | { id: string; role: "assistant"; envelope: AnswerEnvelope };
+  | { id: string; role: "assistant"; envelope: AnswerEnvelope; spaceId?: string | null };
 
 function newSessionId(): string {
   const rand =
@@ -416,6 +416,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSelectedValueId(null);
     setFocusedSourceId(null);
     const askId = crypto.randomUUID();
+    const spaceId = activeSpaceIdRef.current;
     const ctrl = new AbortController();
     askAbort.current = ctrl;
     setAskStreamId(askId);
@@ -423,7 +424,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const envelope = await postAsk(
         {
           question: trimmed,
-          space_id: activeSpaceIdRef.current,
+          space_id: spaceId,
           session_id: sessionIdRef.current,
           grounded_tables: groundedTablesRef.current,
         },
@@ -432,7 +433,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       setMessages((prev) => [
         ...prev,
-        { id: envelope.answer_id || `a_${Date.now()}`, role: "assistant", envelope },
+        { id: envelope.answer_id || `a_${Date.now()}`, role: "assistant", envelope, spaceId },
       ]);
       const width = typeof window === "undefined" ? LG_MIN_WIDTH_PX : window.innerWidth;
       if (shouldExpandSourcesDock(width)) {

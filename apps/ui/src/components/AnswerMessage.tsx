@@ -44,7 +44,7 @@ import {
 } from "@/lib/rowsToCsv";
 import { plainReceiptWhy, plainShownReason, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
-import { answerAddress } from "@/lib/crewJob";
+import { askAddress } from "@/lib/askLink";
 import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
 
@@ -225,10 +225,13 @@ export function AnswerMessage({
   envelope,
   question,
   seeds,
+  spaceId,
 }: {
   envelope: AnswerEnvelope;
   question?: string;
   seeds?: CreateDocsSeed[];
+  /** The Space it was asked in, which may not be the one that is open now. */
+  spaceId?: string | null;
 }) {
   const {
     selectValue,
@@ -488,7 +491,7 @@ export function AnswerMessage({
   }
 
   if (follow) {
-    return <AnswerMessage envelope={follow} question={question} seeds={seeds} />;
+    return <AnswerMessage envelope={follow} question={question} seeds={seeds} spaceId={spaceId} />;
   }
 
   if (envelope.sell_profile === true) {
@@ -515,7 +518,7 @@ export function AnswerMessage({
   const bare = isAbstain(envelope) && rows.length === 0;
   const hasSql = Boolean(envelope.sql_used);
   const hasSources = (envelope.contributing_sources?.length ?? 0) > 0;
-  const answerAt = answerAddress(typeof window === "undefined" ? "" : window.location.origin, envelope.audit_id);
+  const askAgainAt = askAddress(typeof window === "undefined" ? "" : window.location.origin, question ?? "", spaceId);
 
   // Each block is built once and placed once. DOM order is the order a person reads and
   // tabs in, so a phone places the blocks where they are drawn: below lg there is no CSS
@@ -649,7 +652,7 @@ export function AnswerMessage({
         Superset
       </button>
     ),
-    job: <MakeJobLink question={question ?? ""} address={answerAt ?? ""} />,
+    job: <MakeJobLink question={question ?? ""} address={askAgainAt ?? ""} />,
     share: (
       <button
         type="button"
