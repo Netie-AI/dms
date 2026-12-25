@@ -209,6 +209,23 @@ export function askRequestBody(payload: AskPayload): Record<string, unknown> {
   return body;
 }
 
+/** A refusal a person can act on is said as its sentence, not as a status and JSON. */
+export function askFailure(what: string, status: number, body: string): string {
+  if (body.includes('"gate_refused"')) {
+    return (
+      "This was not run: the safety check refused it or could not be completed. " +
+      "Try again in a minute. If it keeps happening, tell your administrator."
+    );
+  }
+  if (body.includes('"database_unavailable"')) {
+    return "The database is not answering, so nothing was run. Please try again in a minute.";
+  }
+  if (/"(too_busy|space_members_unavailable|sign_in_check_unavailable)"/.test(body)) {
+    return describeApiError(body).replace(/^\w+: /, "");
+  }
+  return `${what} ${status}: ${body}`;
+}
+
 export async function postAsk(
   payload: AskPayload,
   signal?: AbortSignal,
@@ -224,7 +241,7 @@ export async function postAsk(
   });
   if (!res.ok) {
     const detail = await res.text();
-    throw new Error(`ask ${res.status}: ${detail}`);
+    throw new Error(askFailure("ask", res.status, detail));
   }
   return (await res.json()) as AnswerEnvelope;
 }
@@ -241,7 +258,7 @@ export async function postAskConfirm(
   });
   if (!res.ok) {
     const detail = await res.text();
-    throw new Error(`confirm ${res.status}: ${detail}`);
+    throw new Error(askFailure("confirm", res.status, detail));
   }
   return (await res.json()) as AnswerEnvelope;
 }
@@ -907,6 +924,16 @@ export async function postSqlSource(
     throw new Error(describeApiError(text, body.password));
   }
   return (await res.json()) as SqlSourceReceipt;
+}
+
+/** Saves the read-only table grant of a landed source. True when the server kept it. */
+export async function postSourceGrants(sourceId: string, tables: string[]): Promise<boolean> {
+  const res = await fetch(`/api/v1/ready/sources/${sourceId}/grants`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tables }),
+  });
+  return res.ok;
 }
 
 export async function createSpace(

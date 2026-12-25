@@ -217,14 +217,14 @@ function TreeRows({
               style={{ paddingLeft: pad }}
             >
               <span
-                className={`w-3 shrink-0 font-mono text-[10px] text-[var(--color-ink-muted)] ${selected ? "max-lg:text-[var(--color-ink)]" : ""}`}
+                className={`w-3 shrink-0 font-mono text-[10px] ${selected ? "text-[var(--color-ink)]" : "text-[var(--color-ink-muted)]"}`}
               >
                 {isFolder ? (open ? "▾" : "▸") : "·"}
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">{n.label}</span>
               {typeof n.meta?.row_count === "number" && (
                 <span
-                  className={`tabular-nums text-[10px] text-[var(--color-ink-muted)] ${selected ? "max-lg:text-[var(--color-ink)]" : ""}`}
+                  className={`tabular-nums text-[10px] ${selected ? "text-[var(--color-ink)]" : "text-[var(--color-ink-muted)]"}`}
                 >
                   {n.meta.row_count}
                 </span>
@@ -597,7 +597,7 @@ export function LibraryPage() {
                         },
                       })
                     }
-                    className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+                    className="border border-[var(--color-line)] px-2.5 py-1 text-sm hover:border-[var(--color-accent)]"
                   >
                     Ask about this table
                   </button>

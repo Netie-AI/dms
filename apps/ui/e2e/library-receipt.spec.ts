@@ -15,9 +15,9 @@ async function openCompanyLibrary(page: Page): Promise<void> {
   await page.goto("/library");
   await spaces;
   await expect(page.getByRole("heading", { name: "Library", level: 1 })).toBeVisible();
-  await page.getByLabel("Space", { exact: true }).selectOption({ label: "Company (default ACL)" });
+  await page.getByLabel("Space", { exact: true }).selectOption({ label: "Company-wide" });
   await expect(page.getByLabel("Space", { exact: true })).toHaveValue("");
-  // The header names the scope "Company" (main's Library copy); the Space select still says "Company (default ACL)".
+  // The header names the scope "Company" (main's Library copy); the Space select still says "Company-wide".
   await expect(page.locator("strong").filter({ hasText: /^Company/ }).first()).toBeVisible();
 }
 

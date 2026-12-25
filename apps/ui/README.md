@@ -62,11 +62,14 @@ main navigation, an answer shows its figure before its tools, Sources is a botto
 sheet, every control is a 44px target, and the Ontology map is a tap-through list.
 Spaces shows the read-only derived ontology of the active Space.
 
-Everything phone-specific is scoped below `lg` (`max-lg:` or `useIsLg()`). Desktop
-must stay identical to `main`: `e2e/desktop-unchanged.spec.ts` pins the cases that
-have slipped before. One trap: `index.css` resets `font` on buttons outside the
-cascade layers, so a text-size utility placed on a `<button>` does nothing. Put it
-on a child element.
+Everything phone-specific is scoped below `lg` (`max-lg:` or `useIsLg()`), so phone
+work does not move the desktop: `e2e/desktop-unchanged.spec.ts` pins the cases that
+have slipped before.
+
+Sizes (STUDIO-UI-02, `index.css`): text is at least 12px, controls are at least 32px
+high at `lg` and 44px below it. A size utility on a `<button>` works like on any other
+element. `e2e/studio-ui.spec.ts` measures both on every page; it stubs the API, so it
+needs only the UI server.
 
 `e2e/iphone-pwa.spec.ts`, `iphone-onehand.spec.ts`, `iphone-ontology.spec.ts`,
 `iphone-tables.spec.ts` and `iphone-charts.spec.ts` assert the phone behaviour at

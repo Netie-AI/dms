@@ -25,7 +25,8 @@ from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_path import FLAG, prompt_dir, reset_cache, run_plain
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOL_NAMES = ["list_tables", "describe_table", "run_sql", "peek_sql"]
+TOOL_NAMES = ["list_tables", "describe_table", "run_sql", "peek_sql", "ask_person"]
+TOOL_NAMES = [*TOOL_NAMES, "about_this_service", "list_spellings"]
 
 
 def _db(path: Path) -> None:
@@ -241,7 +242,7 @@ def test_number_not_in_rows_is_not_served_on_the_openai_wire(
     assert result["abstained"] is False
     assert "999" not in str(result["text"])
     assert result["rows"] == [{"north_total": 200}]
-    assert "The result is 200." in str(result["text"])
+    assert "North total: 200." in str(result["text"])
 
 
 def test_ungranted_table_still_asks_back_on_the_openai_wire(

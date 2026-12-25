@@ -7,7 +7,9 @@ gate is not stored, even when the model names it. Stored rows are proposed
 items with payload status ``unverified``. The ask path does not use them
 until the existing item approve route marks them approved.
 
-Off, this module is not called. No model id and no provider id is sent.
+Off, nothing is proposed and no model is asked. ``approved_links`` is read either
+way: a steward's approval of a link counts whatever proposed it. No model id and
+no provider id is sent.
 """
 
 from __future__ import annotations
@@ -109,28 +111,50 @@ def propose_links(
         con.close()
 
 
-def apply_approved_links(onto: Any, space_id: str) -> None:
-    """Add approved link-propose items for this Space. Proposed items stay off."""
-    from dms_core.control_plane.onto_data import approved_items
+def approved_links(space_id: str) -> list[dict[str, Any]]:
+    """Every link a steward approved for this Space, whoever proposed it.
+
+    An end written as an approved object's name is read as that object's table.
+    Empty when the store cannot be read: no link, so the join gate refuses.
+    """
+    from dms_core.control_plane.onto_data import ontology_data_store
 
     try:
-        rows = approved_items(space_id)
+        rows = ontology_data_store().space_items(space_id, "approved")
     except Exception:
-        return
+        return []
+    named: dict[str, str] = {}
     for row in rows:
-        if not isinstance(row, dict):
-            continue
-        if str(row.get("source") or "") != SOURCE:
-            continue
-        if str(row.get("kind") or "") != "link":
-            continue
-        if str(row.get("status") or "") != "approved":
-            continue
         payload = row.get("payload")
+        if row.get("kind") == "object" and isinstance(payload, dict) and payload.get("relation"):
+            named[str(payload.get("name") or "")] = str(payload["relation"])
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        payload = row.get("payload")
+        if row.get("kind") != "link" or row.get("status") != "approved":
+            continue
         if not isinstance(payload, dict):
             continue
-        if not _same_space(str(payload.get("space_id") or ""), space_id):
+        space = str(payload.get("space_id") or "")
+        if space and not _same_space(space, space_id):
             continue
+        out.append(
+            {
+                **payload,
+                "from_object": named.get(str(payload.get("from_object")))
+                or payload.get("from_object"),
+                "to_object": named.get(str(payload.get("to_object"))) or payload.get("to_object"),
+            }
+        )
+    return out
+
+
+def apply_approved_links(onto: Any, space_id: str) -> None:
+    """Declare this Space's approved links on ``onto``. Proposed items stay off.
+
+    Declared only: ``verify()`` and the join gate still decide whether each holds.
+    """
+    for payload in approved_links(space_id):
         _add_link(onto, payload)
 
 
@@ -432,6 +456,8 @@ def _add_link(onto: Any, payload: Mapping[str, Any]) -> None:
         return
     if child not in onto.objects or parent not in onto.objects:
         return
+    if any(payload.get("from_transforms") or ()):
+        return  # a derived key part; the plain path reads it itself
     wanted_from = tuple(str(col).casefold() for col in from_cols)
     wanted_to = tuple(str(col).casefold() for col in to_cols)
     for link in onto.links.values():
@@ -453,7 +479,10 @@ def _add_link(onto: Any, payload: Mapping[str, Any]) -> None:
             [str(col) for col in from_cols],
             parent,
             [str(col) for col in to_cols],
-            one_to_one=False,
+            # One-to-one is a claim about the child's own key. A draft that saw each
+            # parent used once writes it on any column, where it means nothing.
+            one_to_one=bool(payload.get("one_to_one"))
+            and {str(c) for c in from_cols} == {str(c) for c in onto.objects[child].key},
         )
     except (KeyError, ValueError):
         return

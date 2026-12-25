@@ -511,7 +511,7 @@ def test_ask_confirm_puts_the_suggested_question_and_space_on_the_wire(
     _clean_cards: None, wire: _Wire, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from dms_executor.envelope import assert_envelope_valid
-    from dms_executor.reconfirm import NOT_FOUND, _save_pending
+    from dms_executor.reconfirm import NOT_LOOKED_UP, _save_pending
     from test_askback_pick_01 import _db, _executor
 
     db = _db(tmp_path)
@@ -532,7 +532,7 @@ def test_ask_confirm_puts_the_suggested_question_and_space_on_the_wire(
     assert res.status_code == 200, res.text
     env = res.json()
     assert_envelope_valid(env)
-    assert env["text"] == NOT_FOUND
+    assert env["text"] == NOT_LOOKED_UP
     assert env["rows"] == []
     assert len(wire.bodies) == 1, wire.bodies
     tpl = wire.bodies[0]["filled_template"]

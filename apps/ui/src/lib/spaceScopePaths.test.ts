@@ -12,7 +12,7 @@ describe("space-scoped list paths", () => {
     expect(runsPath("ingest", "sp_ops")).toBe("/v1/runs?kind=ingest&space_id=sp_ops");
   });
 
-  it("runsPath omits space_id for Company (default ACL)", () => {
+  it("runsPath omits space_id for Company-wide", () => {
     expect(runsPath()).toBe("/v1/runs");
     expect(runsPath("query", null)).toBe("/v1/runs?kind=query");
     expect(runsPath("query", undefined)).toBe("/v1/runs?kind=query");
@@ -24,7 +24,7 @@ describe("space-scoped list paths", () => {
     );
   });
 
-  it("amendProposalsPath omits space_id for Company (default ACL)", () => {
+  it("amendProposalsPath omits space_id for Company-wide", () => {
     expect(amendProposalsPath()).toBe("/v1/amend/proposals");
     expect(amendProposalsPath(null)).toBe("/v1/amend/proposals");
   });

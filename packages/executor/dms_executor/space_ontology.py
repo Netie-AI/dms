@@ -994,10 +994,9 @@ def load_space_ontology(
     onto = ontology_from_catalog(merge_catalogs(catalogs))
     if not onto.objects:
         return None
-    if _link_propose_on():
-        from dms_executor.link_propose import apply_approved_links
+    from dms_executor.link_propose import apply_approved_links
 
-        apply_approved_links(onto, str(space_id))
+    apply_approved_links(onto, str(space_id))
     return onto
 
 

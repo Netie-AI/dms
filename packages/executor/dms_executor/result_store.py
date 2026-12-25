@@ -16,7 +16,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -27,6 +29,13 @@ from dms_core.ids import mint_id
 
 PREVIEW_ROWS = 50
 STORE_ENV = "DMS_RESULT_STORE"
+#: Days a stored result is kept. Unset is 30; 0 keeps every file.
+RETENTION_ENV = "DMS_RESULT_RETENTION_DAYS"
+RETENTION_DAYS = 30
+_PURGE_EVERY_S = 3600.0
+#: Only names this module writes. Nothing else in the folder is ever removed.
+_OWN_FILE = re.compile(r"res[a-z]{28}\.(json|parquet)")
+_PURGED: dict[str, float] = {}
 _INJECT_MARKS = ("_dms_bounded", "_dms_cap")
 _META_NAME = "{id}.json"
 _PARQUET_NAME = "{id}.parquet"
@@ -88,6 +97,39 @@ def store_dir(path: Path | str | None = None) -> Path:
     return root
 
 
+def purge_expired(root: Path) -> int:
+    """Delete this store's own files older than the retention time."""
+    raw = os.environ.get(RETENTION_ENV, "").strip()
+    try:
+        days = float(raw) if raw else float(RETENTION_DAYS)
+    except ValueError:
+        days = float(RETENTION_DAYS)
+    if days <= 0:
+        return 0
+    oldest = time.time() - days * 86400
+    removed = 0
+    for path in root.iterdir():
+        if not _OWN_FILE.fullmatch(path.name):
+            continue
+        try:
+            if path.is_file() and not path.is_symlink() and path.stat().st_mtime < oldest:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _purge_now_and_then(root: Path) -> None:
+    now = time.monotonic()
+    with _LOCK:
+        last = _PURGED.get(str(root))
+        if last is not None and now - last < _PURGE_EVERY_S:
+            return
+        _PURGED[str(root)] = now
+    purge_expired(root)
+
+
 def _remember(stored: StoredResult) -> None:
     """Hot cache only. Sidecar JSON plus Parquet stay the source of truth."""
     with _LOCK:
@@ -137,6 +179,7 @@ def store_rows(
     types = tuple(str(t) for t in dtypes) if dtypes else _infer_types(cols, dict_rows)
     result_id = mint_id("res")
     root = store_dir()
+    _purge_now_and_then(root)
     parquet_path = root / _PARQUET_NAME.format(id=result_id)
     _write_parquet(parquet_path, cols, dict_rows, types)
     file_sha = hashlib.sha256(parquet_path.read_bytes()).hexdigest()

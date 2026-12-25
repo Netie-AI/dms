@@ -19,10 +19,12 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from dms_api.auth_sso import bound_tenant_id
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature
 from dms_api.mcp_server.auth import bearer_from_headers, lookup_bearer
+from dms_api.space_access import person_email
 from dms_api.wiring import (
     create_caller_key,
     create_confirm_final,
@@ -94,6 +96,8 @@ class ContextIn(BaseModel):
 class ChatIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    #: The Space the chat was held in. Needed with sign-in on.
+    space_id: str = Field(default="", max_length=128)
     title: str = Field(default="", max_length=80)
     summary: str = Field(default="", max_length=400)
     sql: list[str] = Field(default_factory=list, max_length=4)
@@ -105,6 +109,7 @@ class ChatIn(BaseModel):
 class ProjectIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    space_id: str = Field(default="", max_length=128)
     name: str = Field(default="", max_length=80)
     summary: str = Field(default="", max_length=400)
     sql: list[str] = Field(default_factory=list, max_length=4)
@@ -150,6 +155,11 @@ class GuideIn(BaseModel):
 
 def _actor(request: Request, settings: Any) -> str:
     del settings
+    # SPACE-ACCESS-02: with sign-in on, the bearer is the person's session. The email
+    # is recorded as the maker: a user id is new after each restart.
+    person = person_email()
+    if person is not None:
+        return person
     token = bearer_from_headers(request.headers)
     if not token:
         raise HTTPException(status_code=401, detail="dms_api_key_required")
@@ -238,7 +248,7 @@ def get_guide(request: Request, cortex: CortexDep, settings: SettingsDep) -> dic
         mutation=False,
     )
     try:
-        return create_guide_read(tenant_id=str(settings.dms_tenant_id))
+        return create_guide_read(tenant_id=bound_tenant_id(str(settings.dms_tenant_id)))
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from None
 
@@ -260,7 +270,9 @@ def put_guide(
     )
     guard_feature(settings, "create")
     try:
-        return create_guide_save(tenant_id=str(settings.dms_tenant_id), guide=body.model_dump())
+        return create_guide_save(
+            tenant_id=bound_tenant_id(str(settings.dms_tenant_id)), guide=body.model_dump()
+        )
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from None
 
@@ -280,6 +292,7 @@ def _saved_body(body: ChatIn | ProjectIn) -> dict[str, Any]:
     return {
         "title": getattr(body, "title", ""),
         "name": getattr(body, "name", ""),
+        "space_id": body.space_id,
         "summary": body.summary,
         "sql": body.sql,
         "results": body.results,
@@ -407,7 +420,7 @@ def open_session(
             audience=body.audience,
             api_key=_key(request),
             actor=actor,
-            tenant_id=str(settings.dms_tenant_id),
+            tenant_id=bound_tenant_id(str(settings.dms_tenant_id)),
             style=body.style,
             template=body.template,
             brand_colours=body.brand_colours,

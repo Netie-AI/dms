@@ -777,7 +777,7 @@ def test_unverified_join_does_not_pass_on_few_physical_tables(sql: str) -> None:
     err = iq._check_cross_source_joins(sql, catalog, catalog["tables"])
     assert err is not None, sql
     assert str(err).startswith("unverified_join"), (sql, err)
-    join_err, _bases, _choices = pp._evaluate_join_and_union(
+    join_err, _bases = pp._evaluate_join_and_union(
         sql, space_id=str(catalog["space_id"]), mapped=catalog
     )
     assert join_err is not None, sql

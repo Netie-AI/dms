@@ -12,6 +12,7 @@ export OPENVAULT_API_KEY=ov_rehearsal_standin
 export CORTEX_URL=http://127.0.0.1:8191
 export CORTEX_API_KEY=ov_rehearsal_standin
 export DMS_WAREHOUSE_DB=/lake/dms.duckdb
+export CORTEX_WAREHOUSE_DB=/lake/dms.duckdb
 export DMS_CONNECT_API=1
 export DMS_CONNECT_V2=1
 export DMS_AO_COMPILE=1
@@ -19,6 +20,8 @@ export DMS_AO_RESPONSE_FORMAT=1
 export DMS_AO_COMPILE_RESILIENT=1
 export DMS_VQ_RAG=1
 export DMS_SQL_SOURCE_BIND=1
+export DMS_ONTO_PG=1
+export DMS_ONTO_REVIEW_UI=1
 export DMS_ONTO_LINK_PROPOSE=1
 export DMS_ONTO_PROPOSE_AI=1
 export DMS_ONTO_PROPOSE_HINTS=1
@@ -27,6 +30,8 @@ export DMS_ASK_MODE=live
 export DMS_PLAIN_FIRST_CALL_S=90
 export DMS_SERVING_DEADLINE_S=120
 ENV
+# Extra product flags for one engagement, as "NAME=1 NAME2=1".
+for flag in ${REHEARSAL_FLAGS:-}; do echo "export $flag" >> /work/env.sh; done
 ( cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
     PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \
     python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8191 > /work/cortex.log 2>&1 & )

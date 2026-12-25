@@ -72,3 +72,37 @@ def test_an_unreadable_registry_keeps_the_name_shape_rule(
     monkeypatch.setattr("dms_executor.bronze.lookup_ingest_watermarks", boom)
     got = envelope._sheet_siblings(["bronze.main_orders", "bronze.main_customers"])
     assert got == ["bronze.main_orders", "bronze.main_customers"]
+
+
+def test_a_database_table_called_sales_invents_no_wide_fill_rival(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TEAM-SIM-01: ``sales`` of a connected database is not a sheet of a workbook."""
+    _registry(monkeypatch, {"bronze.seri_sales": {"source": "seri", "source_kind": "sql"}})
+    got = envelope._should_demote_ambiguous_ranking(
+        question="sales amount per outlet in Q4 2026",
+        grounded_tables=None,
+        competing_scopes=None,
+        source_labels=[],
+        text="Bangi 1,000.50, Ipoh 800.25",
+        values=[],
+        rows=[{"outlet": "Bangi", "total": 1000.5}, {"outlet": "Ipoh", "total": 800.25}],
+        sql_used="SELECT outlet_code, SUM(amount_myr) FROM bronze.seri_sales GROUP BY 1",
+    )
+    assert got == []
+
+
+def test_an_uploaded_sales_sheet_keeps_its_rival(monkeypatch: pytest.MonkeyPatch) -> None:
+    mark = {"source": "fy24.xlsx", "source_kind": "workbook"}
+    _registry(monkeypatch, {"bronze.fy24_sales": mark})
+    got = envelope._should_demote_ambiguous_ranking(
+        question="sales amount per outlet",
+        grounded_tables=None,
+        competing_scopes=None,
+        source_labels=[],
+        text="Bangi 1,000.50, Ipoh 800.25",
+        values=[],
+        rows=[{"outlet": "Bangi", "total": 1000.5}, {"outlet": "Ipoh", "total": 800.25}],
+        sql_used="SELECT outlet, SUM(amount) FROM bronze.fy24_sales GROUP BY 1",
+    )
+    assert got == ["bronze.fy24_sales", "bronze.fy24_Wide_Fill"]

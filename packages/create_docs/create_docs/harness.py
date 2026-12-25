@@ -89,6 +89,8 @@ def apply_style(run: dict[str, Any], style: dict[str, Any]) -> None:
         raise ValueError("already_generated")
     fresh = new_run(run["inputs"], style)
     fresh["run_id"] = run["run_id"]
+    # Who made it and in which Space do not change with the style.
+    fresh.update({key: run[key] for key in ("space_id", "maker") if key in run})
     run.clear()
     run.update(fresh)
 

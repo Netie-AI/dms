@@ -27,6 +27,7 @@ from dms_executor import context_lens as context_lens  # CONTEXT-LENS-01, for wi
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import (
     executed_trace,
+    personal_output,
     source_book,  # noqa: F401 - the API reaches it through wiring
 )
 from dms_executor import fde_onboard as fde_onboard  # dms#541, for wiring
@@ -120,6 +121,9 @@ from dms_executor.create_surface import (
 )
 from dms_executor.create_surface import (
     draft_events as create_draft_events,
+)
+from dms_executor.create_surface import (
+    draft_owner as create_draft_owner,
 )
 from dms_executor.create_surface import (
     generate_artifact as create_generate_artifact,
@@ -275,6 +279,7 @@ from dms_executor.name_echo import (
 )
 from dms_executor.onto_propose import propose_space_ontology
 from dms_executor.openvault_discovery import local_start_command, probe_openvault
+from dms_executor.period_end import period_end, set_period_end  # noqa: F401 - re-exported
 from dms_executor.pipeline_loader import (
     load_pipeline_by_name,
     load_pipeline_yaml,
@@ -868,6 +873,13 @@ class Executor:
         widen into full warehouse access, which is what made the label
         decorative.
         """
+        from dms_core.request_owner import may_use_space, person_bound
+
+        if not may_use_space(space_id):
+            # SPACE-ACCESS-01: a signed-in person reads their own Spaces, and the
+            # company-wide scope is every Space's tables.
+            note_turn_grants(self, space_id, [])
+            return []
         if space_id is None:
             # The demo set plus anything uploaded. An upload has no data_sources
             # row, so it is grantable only through the store — without this,
@@ -946,10 +958,37 @@ class Executor:
                 for t in granted
                 if t.casefold() not in denied_map and t.casefold().split(".")[-1] not in denied_map
             ]
+            if person_bound():
+                extra_tables = self._not_in_other_spaces(extra_tables, granted)
             granted = sorted({*filtered, *(t for t in extra_tables if _grant_name_ok(t))})
         # NAME-ECHO-01: the scrub reads this set; it never derives its own.
         note_turn_grants(self, space_id, granted)
         return granted
+
+    def _not_in_other_spaces(self, names: set[str], granted: list[str]) -> set[str]:
+        """``names`` without the lake tables this Space was never granted.
+
+        SPACE-ACCESS-01: a steward types table names into the people map and into a
+        connected source. Those describe a table; naming one that sits in the lake
+        for another Space must not grant it.
+        """
+        from dms_executor.ai_floor_direct import Db
+
+        held = {t.casefold() for t in granted}
+        lake: set[str] = set()
+        try:
+            for path in {self._ask_lake(), self._engine_lake()} - {None}:
+                if path is None or not Path(path).is_file():
+                    continue
+                with Db(Path(path), SERVING_DIALECT) as db:
+                    lake |= {t.casefold() for t in db.tables()}
+        except Exception:  # noqa: BLE001 - a lake that cannot be listed adds nothing
+            return set()
+        others = lake - held
+        # The Space catalog also matches a lake table by its bare name and by ``main.``.
+        bare = {t.rsplit(".", 1)[-1] for t in others}
+        closed = others | bare | {f"main.{t}" for t in bare}
+        return {t for t in names if t.casefold() in held or t.casefold() not in closed}
 
     def lake_path(self) -> Path | None:
         """The lake file asks are answered from, which is where a copy goes."""
@@ -1182,6 +1221,9 @@ class Executor:
         generate seam ran, its setup fields reach the envelope on every path,
         including the contract-ask fallback after a generative miss.
         """
+        from dms_executor.confidence import note_question
+
+        note_question(question)
         import httpx
         from cortex_client.compute import (
             begin_answer_model_calls,
@@ -1189,6 +1231,9 @@ class Executor:
         )
 
         begin_answer_model_calls()
+        from dms_executor.plain_path import begin_model_miss
+
+        begin_model_miss()
         from cortex_client.ask_clock import (
             attach_timings,
             ensure_clock,
@@ -1440,6 +1485,14 @@ class Executor:
                 from dms_core.ask import lane_for_route
                 from dms_core.pii import mask_unknown_keys
 
+                from dms_executor.plain_path import model_silent_answer
+
+                silent = model_silent_answer(
+                    out, question=question, space_id=space_id, session_id=session_id
+                )
+                if silent is not out:
+                    out = silent
+                    self._store_turn(session_id, space_id, out)
                 out["model_calls"] = recorded_model_calls()
                 if judge_token is not None:
                     from dms_executor.qualifier_ai import stamp_judge_served
@@ -1651,12 +1704,15 @@ class Executor:
         if ungrantable:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
+        from dms_executor.plain_path import picked
+
         if allow_gen and granted:
             from dms_core.people_map import current_caller
 
             from dms_executor.inplace_ask import take_inplace_ask
 
-            inplace_env = take_inplace_ask(
+            # A picked plain reading goes straight back to the path that offered it.
+            inplace_env = None if picked() else take_inplace_ask(
                 question,
                 warehouse=ask_lake(self._warehouse),
                 grantable=set(granted),
@@ -1692,7 +1748,7 @@ class Executor:
             # ontology or says what is not confirmed. No later lane runs for it, unless
             # DMS_ONTO_ASK_REST=1 hands a gap on: then the answer says so.
             handed_on: list[dict[str, Any]] = []
-            if os.environ.get("DMS_ONTO_ASK") == "1":
+            if os.environ.get("DMS_ONTO_ASK") == "1" and picked() is None:
                 from dms_executor.onto_ask import take_onto_ask
 
                 onto_env = take_onto_ask(
@@ -2659,6 +2715,15 @@ class Executor:
             schema_text,
         )
         from dms_executor.reply_hygiene import reason_completion
+
+        if personal_output.enabled():
+            env = personal_output.judge_envelope(
+                env,
+                warehouse=self._ask_lake,
+                grantable=lambda: self.grantable_tables(space_id=space_id),
+                dialect=self.dialect,
+                space_id=space_id,
+            )
 
         def _next_rung(prompt: str, hint: str | None) -> str:
             return reason_completion(cortex, prompt, route_hint=hint)
@@ -4008,6 +4073,7 @@ __all__ = [
     "create_draft_events",
     "create_generate_artifact",
     "create_improve_artifact",
+    "create_draft_owner",
     "create_read_artifact",
     "create_read_guide",
     "create_restore_version",

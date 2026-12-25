@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useApp, type ChatMessage } from "@/context/AppContext";
 import { AskStages, useCreateLive, type AskStageEvent } from "./AskStages";
 import "./createSurface.css";
+import { useSession } from "@/components/SignInGate";
 
 const LABEL_STAGE: Record<string, string> = {
   Opening: "opening",
@@ -97,6 +98,7 @@ export function CreateStudio({
   const [inputs, setInputs] = useState<string[]>([]);
   const [sectionId, setSectionId] = useState("");
   const [instruction, setInstruction] = useState("");
+  const signedIn = useSession() !== null;
   const [dmsKey, setDmsKey] = useState("");
   const [ovKey, setOvKey] = useState("");
   const [savedChats, setSavedChats] = useState<Listed[]>([]);
@@ -197,6 +199,7 @@ export function CreateStudio({
 
   async function saveSessionChat(item: ReturnType<typeof sessionChats>[number]) {
     const saved = await readJson("/api/v1/studio/create/context/chats", {
+      space_id: spaceId ?? "",
       title: item.title,
       summary: item.summary,
       sql: item.sql,
@@ -369,6 +372,7 @@ export function CreateStudio({
             className="create-go"
             onClick={() =>
               void readJson("/api/v1/studio/create/context/projects", {
+                space_id: spaceId ?? "",
                 name: projectName,
                 summary: projectSummary,
                 schema_map: [],
@@ -398,10 +402,13 @@ export function CreateStudio({
           </button>
         </fieldset>
       ) : null}
-      <label className="create-field">
-        DMS key
-        <input value={dmsKey} onChange={(event) => setDmsKey(event.target.value)} />
-      </label>
+      {/* Signed in, the session says who this is. A key typed here would replace it. */}
+      {signedIn ? null : (
+        <label className="create-field">
+          DMS key
+          <input value={dmsKey} onChange={(event) => setDmsKey(event.target.value)} />
+        </label>
+      )}
       <label className="create-field">
         OpenVault key
         <input value={ovKey} onChange={(event) => setOvKey(event.target.value)} />

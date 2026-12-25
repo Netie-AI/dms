@@ -93,7 +93,9 @@ SYSTEM_PROMPT = (
     "measures: numbers a business user would ask for. name is snake_case; table "
     "is the one table it is computed over; expression is one SQL aggregate over "
     "that table's columns only (SUM, COUNT, AVG, MIN, MAX, COUNT(DISTINCT ...)); "
-    "description says what it means and its unit if known.\n"
+    "description says what it means and its unit if known. When each row "
+    "carries its own unit or currency in a column, give unit_column as "
+    "table.column.\n"
     "Use only the tables and columns given. Do not invent a column. If you are "
     "not sure, leave the item out. Do not name a model or a provider."
 )
@@ -149,6 +151,8 @@ class DraftMeasure(BaseModel):
     expression: str
     description: str = ""
     unit: str = ""
+    #: ``table.column`` holding each row's own unit or currency, if one does.
+    unit_column: str = ""
 
 
 class OntologyDraft(BaseModel):
@@ -264,6 +268,8 @@ def draft_space_ontology(
             out["parts"] = parts
             return _with_capped(out, capped)
         items, dropped = _check(con, schema, draft)
+        if items:
+            items.extend(_pii_items(con, schema))
         dropped.extend(
             {"kind": "table", "item": table, "reason": f"draft_{part['reason']}"}
             for part in parts
@@ -542,6 +548,33 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft |
         return None, type(exc).__name__
 
 
+#: Rows read per column to classify it. Values never leave this function.
+PII_SAMPLE = 20
+
+
+def _pii_items(con: Any, schema: Mapping[str, Mapping[str, str]]) -> list[dict[str, Any]]:
+    """A ``pii`` draft per column the classifier calls personal. No model, no values kept."""
+    from dms_core.pii import classify_column
+
+    from dms_executor.space_ontology import PROVENANCE_COLUMNS
+
+    items: list[dict[str, Any]] = []
+    for table, columns in schema.items():
+        bare = table.rsplit(".", 1)[-1]
+        for column in columns:
+            if column in PROVENANCE_COLUMNS:
+                continue  # DMS wrote it: a random id can read as a phone number
+            sample = con.execute(
+                f"SELECT CAST({_ident(column)} AS VARCHAR) FROM {_relation(table)} "
+                f"WHERE {_ident(column)} IS NOT NULL LIMIT {PII_SAMPLE}"
+            ).fetchall()
+            kind = classify_column(column, [str(r[0]) for r in sample], table=bare)
+            if kind:
+                payload = {"name": f"{table}.{column}", "table": table, "column": column}
+                items.append({"kind": "pii", "payload": {**payload, "pii_kind": kind}})
+    return items
+
+
 def _check(
     con: Any, schema: Mapping[str, Mapping[str, str]], draft: OntologyDraft
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
@@ -744,7 +777,9 @@ def _check_link(
         "from_columns": [link.from_column],
         "to_object": parent,
         "to_columns": [link.to_column],
-        "one_to_one": max_fanout <= 1,
+        # A fact about the key, not about today's rows: a reference that has not
+        # repeated yet is still many to one.
+        "one_to_one": max_fanout <= 1 and objects[child] == [link.from_column],
         "label": link.label.strip(),
         "evidence": {
             "child_distinct": distinct,
@@ -816,7 +851,12 @@ def _check_measure(
         return "expression_failed", {}
     if len(got) != 1 or not _finite(got[0][0]):
         return "expression_not_one_number", {}
+    table, _, column = measure.unit_column.strip().rpartition(".")
+    table = table or measure.table
+    stored = {c.casefold(): c for c in schema.get(table, {})}.get(column.casefold())
+    per_row = {"unit_column": f"{table}.{stored}"} if stored else {}
     return "", {
+        **per_row,
         "name": name,
         "grain": measure.table,
         "expression": expression,

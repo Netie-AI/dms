@@ -23,9 +23,10 @@
 #                    localhost. Letters, digits, hyphens and dots only; anything
 #                    else stops the ui service before Caddy starts (#387).
 #   DMS_BIND_ADDR    host address the one published port binds to. Default
-#                    0.0.0.0 (every interface, as before). Set 127.0.0.1 when a
-#                    load balancer or IAP on the same host fronts the appliance,
-#                    or the address of one NIC to keep it off the others.
+#                    127.0.0.1 (this machine only). To serve other computers set
+#                    it to 0.0.0.0 or one NIC's address, with DMS_TLS_HOST set.
+#   DMS_USERS_FILE   REQUIRED. Sign-in users (hashes, never passwords); see
+#                    docs/DEPLOY.md. The API does not start without one.
 
 services:
   postgres:
@@ -65,6 +66,15 @@ services:
       DMS_INSIGHTS_TIMEOUT_S: ${DMS_INSIGHTS_TIMEOUT_S:-60}
       DMS_ASK_MODE: ${DMS_ASK_MODE:-live}
       DMS_DEMO_FALLBACK: ${DMS_DEMO_FALLBACK:-0}
+      # Sign-in is on and the API will not start without it (apps/api/entrypoint.sh).
+      DMS_REQUIRE_SIGNIN: "1"
+      DMS_SSO: "1"
+      DMS_SSO_BOOTSTRAP_FILE: /run/netie/sso_users.txt
+      DMS_ACTOR_USER_ID: ${DMS_ACTOR_USER_ID:-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}
+      DMS_RESULT_STORE: /app/data/results
+      DMS_RESULT_RETENTION_DAYS: ${DMS_RESULT_RETENTION_DAYS:-30}
+      # Approvals are saved in Postgres. Without it every approval is refused 409.
+      DMS_ONTO_PG: ${DMS_ONTO_PG:-1}
       # docs/fde/RUNBOOK.md: the tenant id and the flags the FDE records have
       # to reach this process. Unset keeps the old behaviour.
       DMS_TENANT_ID: ${DMS_TENANT_ID:-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}
@@ -75,6 +85,17 @@ services:
       DMS_AO_COMPILE_RESILIENT: ${DMS_AO_COMPILE_RESILIENT:-0}
       DMS_VQ_RAG: ${DMS_VQ_RAG:-0}
       DMS_SQL_SOURCE_BIND: ${DMS_SQL_SOURCE_BIND:-0}
+      # dms#268: these did nothing in .env, because they were not passed on.
+      DMS_CONNECT_AUTH: ${DMS_CONNECT_AUTH:-0}
+      DMS_HARNESS_SEC: ${DMS_HARNESS_SEC:-0}
+      DMS_SOURCES_PAGE: ${DMS_SOURCES_PAGE:-0}
+      # These two are on in the app; 0 turns them off, so the default here is 1.
+      DMS_PLAIN_REASONS: ${DMS_PLAIN_REASONS:-1}
+      DMS_PARSE_COVERAGE: ${DMS_PARSE_COVERAGE:-1}
+      # dms#904: the data file, named once for DMS and once as Cortex's.
+      DMS_WAREHOUSE_DB: ${DMS_WAREHOUSE_DB:-}
+      CORTEX_WAREHOUSE_DB: ${CORTEX_WAREHOUSE_DB:-}
+      DMS_ASK_ENGINE_LAKE: ${DMS_ASK_ENGINE_LAKE:-0}
       DMS_ONTO_LINK_PROPOSE: ${DMS_ONTO_LINK_PROPOSE:-0}
       DMS_ONTO_PROPOSE_AI: ${DMS_ONTO_PROPOSE_AI:-0}
       DMS_ONTO_PROPOSE_HINTS: ${DMS_ONTO_PROPOSE_HINTS:-0}
@@ -87,7 +108,11 @@ services:
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1,http://localhost
     # The landed tables live here. Without it, `up -d --build` loses them.
     volumes:
+      # The host folder of the file Cortex answers from, at the same path inside.
+      # Unset: an empty volume.
+      - ${DMS_LAKE_DIR:-dms_lake}:${DMS_LAKE_DIR:-/app/lake}
       - dms_data:/app/data
+      - ${DMS_USERS_FILE:?DMS_USERS_FILE is required - a sign-in users file, see docs/DEPLOY.md}:/run/netie/sso_users.txt:ro
     # Not published on host when Caddy is used — internal only
     expose:
       - "8080"
@@ -163,10 +188,10 @@ services:
       # sandbox client trusts it once. Holds no appliance data.
       - caddy_data:/data
     # The one published port. TLS only; plain HTTP to it is answered with a 400
-    # that carries no data (see Caddyfile). Every interface unless DMS_BIND_ADDR
-    # narrows it.
+    # that carries no data (see Caddyfile). This machine only unless DMS_BIND_ADDR
+    # widens it.
     ports:
-      - "${DMS_BIND_ADDR:-0.0.0.0}:8080:8080"
+      - "${DMS_BIND_ADDR:-127.0.0.1}:8080:8080"
     depends_on:
       - api
 
@@ -190,6 +215,8 @@ services:
       DMS_INSIGHTS_TIMEOUT_S: ${DMS_INSIGHTS_TIMEOUT_S:-60}
       DMS_ASK_MODE: ${DMS_ASK_MODE:-live}
       DMS_DEMO_FALLBACK: ${DMS_DEMO_FALLBACK:-0}
+      # Approvals are saved in Postgres. Without it every approval is refused 409.
+      DMS_ONTO_PG: ${DMS_ONTO_PG:-1}
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000
     ports:
       - "127.0.0.1:8090:8080"
@@ -202,4 +229,5 @@ services:
 volumes:
   dms_pg:
   dms_data:
+  dms_lake:
   caddy_data:

@@ -254,7 +254,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
                   window.setTimeout(() => setCopied(false), 1200);
                 });
               }}
-              className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+              className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
             >
               {copied ? "Copied" : "Copy"}
             </button>

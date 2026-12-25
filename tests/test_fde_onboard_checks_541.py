@@ -165,7 +165,9 @@ def test_unordered_limit(sql: str, lake: Path) -> None:
         ),
         # In Transit and in_transit are one value in two spellings.
         ("SELECT shipment, COUNT(*) AS n FROM bronze.shops GROUP BY shipment", "value_split"),
-        ("SELECT SUM(CAST(region AS INTEGER)) AS s FROM bronze.customers", "execution_error"),
+        ("SELECT SUM(CAST(region AS INTEGER)) AS s FROM bronze.customers", "no_parseable_value"),
+        # INT64 overflow: it parses, binds and plans, and fails only when it runs.
+        ("SELECT MAX(id * 9223372036854775807) AS m FROM bronze.big", "execution_error"),
         ("SELECT customer_id FROM bronze.customers WHERE customer_id < customer_id", "no_rows"),
         ("SELECT order_id FROM bronze.orders", "too_many_rows"),
         ("SELECT SUM(nothing) AS s FROM bronze.orders", "no_value"),
