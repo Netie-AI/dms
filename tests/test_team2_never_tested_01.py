@@ -25,13 +25,15 @@ def test_two_edits_of_one_definition_cannot_both_stand(owner: Rig) -> None:  # n
         json={"space_id": owner.payroll, "body": "Net pay is gross."}, headers=stu,
     ).json()["note_id"]
     owner.client.post(f"/v1/studio/knowledge/{note}/approve", headers=stu)
+    edits = ((stu, "Net pay is gross less tax."), (ada, "Net pay is gross less loans."))
     first, second = (
         owner.client.post(
             f"/v1/studio/knowledge/{note}/revise", json={"body": text}, headers=who
         ).json()["note_id"]
-        for who, text in ((stu, "Net pay is gross less tax."), (ada, "Net pay is gross less loans."))
+        for who, text in edits
     )
-    assert owner.client.post(f"/v1/studio/knowledge/{first}/approve", headers=stu).status_code == 200
+    path = f"/v1/studio/knowledge/{first}/approve"
+    assert owner.client.post(path, headers=stu).status_code == 200
     res = owner.client.post(f"/v1/studio/knowledge/{second}/approve", headers=ada)
     assert (res.status_code, res.json()["detail"]) == (409, "note_changed"), res.text
     assert _approved(owner, stu) == ["Net pay is gross less tax."]
