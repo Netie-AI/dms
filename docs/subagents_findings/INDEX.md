@@ -229,3 +229,4 @@ This index still names them. November rows stay in this directory.
 | 2026-12-24 | gap-to-raw-01 | DMS vs raw on 200 invented-company questions, row-state asks, judge gates | Baseline 158/10/32 against raw 190/7/3; see file for the candidate run. |
 
 - 2026-12-24_model-change-audit.md: what in dms and cortex assumes one model; pin and gate added.
+- 2026-12-25_onto-drift-01.md: approved items whose table or column is gone are named stale and left out (`DMS_ONTO_DRIFT`, default off).
