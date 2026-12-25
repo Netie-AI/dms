@@ -141,7 +141,7 @@ docker exec -i "$PGC" pg_restore -l <"$B/dms.dump" >/dev/null || die "the dump d
 tar -C "$SVC" -cf "$B/svc.tar" .
 tar -C "$LAKE" -cf "$B/lake.tar" .
 chmod 600 "$B"/*
-say "backup in $B ($(du -sh "$B" | cut -f1))"
+say "backup in $B ($(du -sh --apparent-size "$B" | cut -f1))"
 
 say "switching $OLD -> $NEW"
 sed -i "s#image: $OLD\$#image: $NEW#" "$COMPOSE"
