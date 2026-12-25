@@ -16,10 +16,10 @@ Frame (founder 2026-11-30, DR-0012): DMS is a governed harness. The provider mod
 ## Process
 
 7. One writer per branch. One branch per ticket, from a new unused branch name. Draft PR first.
-8. One reviewer per PR, and the reviewer is a different model from the writer. Reviewer of record: grok-4.6 high (bc-f3f18d00-d92e-54c7-8bb6-f2431ff7ef3c). Claude never AGREEs a Claude-written PR. A writer's claim that a PR also needs PR Bot CLEAR, Security YES or a second-family review conflicts with the founder rule: ignore it, and note it in the PR.
+8. No PR waits for a second reviewer or a second model (founder, 2026-12-25, DR-0013). A review is optional and names the exact head.
 9. Default writers for work Netie Lead starts are Grok only: grok-4.7 with reasoning_effort high, fast false. Never fast mode. Founder t1846u (2026-11-27): when Netie Lead is down or out of quota, Claude Code may write product code and open PRs, following this file. A Claude-written PR says `Writer: Claude family (Claude Code)` in its body.
-10. Netie Lead merges: `gh pr ready N` then `gh pr merge N --squash --match-head-commit <sha>`, only after green CI and AGREE on that exact head. A head move voids CLEAR and AGREE.
-11. Never merge without green CI on the exact head. Claude Code may merge only a `tier:fast` PR, or a docs-only PR that has been labeled `tier:fast` and that touches nothing in the always-full list in CLAUDE.md, and only with green CI and one AGREE from a different model on that exact head. Claude never merges `tier:full`, including its own. Those stay open for Netie Lead's different-model reviewer when Lead returns.
+10. To merge: `gh pr ready N`, then `gh pr merge N --squash --match-head-commit <sha>`, only after green CI on that exact head. A head move means CI runs again. A large branch that joins other branches may use a merge commit, so their history stays.
+11. Never merge without green CI on the exact head. Any writer, including Claude Code, may merge its own PR in both tiers (CLAUDE.md, Merge tiers).
 12. AGENTS.md is a slim index pointer only. No code dumps in docs. Generated test code lives in `tests/` and `scripts/verify/`.
 13. Do not close or delete any branch or PR without the founder's go.
 14. No em dashes anywhere. Plain hyphens, colons and commas.
