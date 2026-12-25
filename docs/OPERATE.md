@@ -68,6 +68,18 @@ The file holds passwords, keys and customer data. Copy it off the server, encryp
 
 The backup is needed because a newer release may have changed the database, and an older one cannot start on it. Changes made after that backup are lost. A release older than this installer has no `server.py`: keep the installer files and check out only its application code.
 
+## Compose install (one API container)
+
+For an install run by Docker Compose, not by `server.py`. One script changes only the DMS API container and leaves Cortex, OpenVault, Studio and Postgres alone.
+
+1. Build or load the new image on the host.
+2. Set the names if yours differ: `COMPOSE`, `SERVICE`, `CONTAINER`, `PGC`, `NET`, `ENVFILE`, `SVC`, `LAKE`, `PORT`, `BACKUP_ROOT` (defaults are at the top of the script).
+3. `bash scripts/ops/live_switch.sh NEW_IMAGE`
+
+It reads the running image and database version, stops the API, backs up the database and both data folders, switches, and compares health, table row counts and Spaces. If anything differs it goes back by itself. The API is down about 90 s. Sign-in must be off, since the Space check reads `/v1/spaces`.
+
+To go back later: `bash scripts/ops/live_switch.sh --rollback BACKUP_FOLDER` (the folder the switch printed). It downgrades the database; if that fails it restores schema `dms` from the backup, and changes made after the backup are lost.
+
 ## Certificate
 
 `$S cert --cert fullchain.pem --key privkey.pem`. No restart, nobody is disconnected. A pair that does not load is refused and the old one stays.

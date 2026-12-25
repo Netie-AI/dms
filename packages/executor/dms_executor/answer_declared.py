@@ -17,9 +17,12 @@ opinion. No question text is read here (DR-0012).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
+
+from dms_executor import period_used
 
 FIELD = "answers_question"
 MAX_WORDING = 300
@@ -37,13 +40,35 @@ _RUN_FIELDS: dict[str, Any] = {
         "type": "string",
         "description": (
             "What the result measures, as a short noun phrase in the language of the "
-            "question, with no figures, for example: average days from order to shipment."
+            "question, with no figures, dates or column names, for example: average days "
+            "from order to shipment."
         ),
+    },
+    "unit": {
+        "type": "string",
+        "description": (
+            "The unit of the figure: the currency the data holds it in (as the schema or "
+            "rows write it), or a word such as days, orders or kg. Empty for a plain "
+            "number or a percentage column."
+        ),
+    },
+    "period_from": {
+        "type": "string",
+        "description": (
+            "When the person asked about a period (a named one or a relative one such as "
+            "last month): its first day, YYYY-MM-DD, counted from today. Empty when they "
+            "named no period."
+        ),
+    },
+    "period_to": {
+        "type": "string",
+        "description": "The last day of that period, YYYY-MM-DD. Empty when period_from is.",
     },
     FIELD: _ANSWERS,
     "sentence": {
         "type": "string",
         "description": (
+            "Write no date or period in it: DMS states the dates itself. "
             "When the result is one single number: the sentence the person will read, in "
             "the language of the question, with {f1} where the number goes, for example: "
             "Orders took {f1} days to ship on average. DMS writes the number in. State "
@@ -99,6 +124,8 @@ def on_run_sql(state: Any, args: Mapping[str, Any]) -> tuple[str, bool, bool] | 
         state.not_held = None
         state.measures = _words(args.get("measures"))
         state.sentence = _words(args.get("sentence"))
+        state.unit = _words(args.get("unit"))
+        state.period = period_used.window(args.get("period_from"), args.get("period_to"))
         return None
     again = state.not_held is not None or key in state.declared_no_sql
     state.declared_no_sql.add(key)
@@ -156,6 +183,44 @@ def _not_in_data(state: Any, said: str, measures: str) -> dict[str, Any]:
     return asked
 
 
+def keep_words(state: Any, reply: Mapping[str, Any]) -> None:
+    """A statement DMS re-ran was never declared, so the answer call may name the figure."""
+    from dms_executor.plain_path import _tool_calls
+
+    for call in _tool_calls(reply):
+        if call["name"] != "return_answer":
+            continue
+        args = call["args"]
+        state.measures = state.measures or _words(args.get("measures"))
+        state.unit = state.unit or _words(args.get("unit"))
+
+
+def answer_words() -> dict[str, Any]:
+    return {key: dict(_RUN_FIELDS[key]) for key in ("measures", "unit")}
+
+
+def unit_of(state: Any) -> str:
+    """The declared unit. A currency must be one the schema, SQL or question writes."""
+    unit = str(getattr(state, "unit", "") or "").strip(" .:")
+    if not unit or len(unit) > 12 or any(ch.isdigit() for ch in unit) or "DMSMASK" in unit:
+        return ""
+    if len(unit) > 3:
+        return unit
+    messages = getattr(state, "messages", None) or []
+    heard = f"{messages[0].get('content') if messages else ''} {getattr(state, 'sql', '')} "
+    heard += str(getattr(state, "question", ""))
+    words = {w.casefold() for w in re.split(r"[^A-Za-z$€£¥]+", heard)}
+    return unit if unit.casefold() in words else ""
+
+
+def with_unit(figure: str, unit: str) -> str:
+    """``RM 190,922.93`` and ``12 days``."""
+    if not unit:
+        return figure
+    money = len(unit) <= 3 and (unit.isupper() or not unit.isalpha())
+    return f"{unit} {figure}" if money else f"{figure} {unit}"
+
+
 def scalar_sentence(state: Any, value: Decimal) -> str:
     """The model's own words around the one figure a query returned, or empty.
 
@@ -169,7 +234,8 @@ def scalar_sentence(state: Any, value: Decimal) -> str:
     label = str(getattr(state, "measures", "") or "").rstrip(" .:")
     sentence = str(getattr(state, "sentence", "") or "")
     candidates = [sentence if sentence.count("{f1}") == 1 else ""]
-    candidates.append(f"{label[:1].upper()}{label[1:]}: {{f1}}." if label else "")
+    plain = f"{label[:1].upper()}{label[1:]}: {with_unit('{f1}', unit_of(state))}."
+    candidates.append(plain if label else "")
     for wording in candidates:
         rest = wording.replace("{f1}", " ")
         if not wording or "{" in rest or "}" in rest or "DMSMASK_" in rest:
@@ -185,6 +251,10 @@ def scalar_sentence(state: Any, value: Decimal) -> str:
 __all__ = [
     "FIELD",
     "answer_field",
+    "answer_words",
+    "keep_words",
+    "unit_of",
+    "with_unit",
     "close",
     "on_answer",
     "on_run_sql",

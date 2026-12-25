@@ -2,7 +2,8 @@
 # Split the pytest suite across CI runners without deselecting anything.
 #
 #   ci_pytest_shard.sh files K N   print the test files of shard K (1..N)
-#   ci_pytest_shard.sh verify N    fail unless the N shards together collect
+#   ci_pytest_shard.sh verify N    fail unless ci.yml runs all N shards and
+#                                  the N shards together collect
 #                                  exactly the ids `pytest tests/` collects,
 #                                  each id once
 #
@@ -47,6 +48,14 @@ case "${1:-}" in
     ;;
   verify)
     n="$2"
+    # The workflow must run every shard it verifies. This runs in lint-type-test,
+    # so a shard dropped from the matrix is red even if it held the test for this.
+    want=$(seq -s ', ' 1 "$n")
+    ran=$(sed -n 's/^ *shard: \[\(.*\)\] *$/\1/p' .github/workflows/ci.yml)
+    if [ "$ran" != "$want" ]; then
+      echo "::error::the pytest matrix runs shards [$ran], not [$want]: a shard is missing"
+      exit 1
+    fi
     tmp=$(mktemp -d)
     full=$(collect tests/)
     printf '%s\n' "$full" | grep '::' | sort > "$tmp/full"

@@ -557,7 +557,8 @@ def test_both_tools_require_the_declaration_and_both_paths_can_decline(
     offered = model.offered[0]
     need = offered["run_sql"]["parameters"]
     # SQL first: the model judges the statement it has just written.
-    assert need["required"] == ["sql", "measures", "answers_question", "sentence"]
+    declared = ["measures", "unit", "period_from", "period_to", "answers_question", "sentence"]
+    assert need["required"] == ["sql", *declared]
     assert need["properties"]["answers_question"]["type"] == "boolean"
     assert "closest_question" in offered["ask_person"]["parameters"]["required"]
     assert "not_in_data" in offered["ask_person"]["parameters"]["properties"]["why"]["enum"]
