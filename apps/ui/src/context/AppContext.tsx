@@ -23,6 +23,7 @@ import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages"
 import { sourcesForPanel } from "@/lib/sourcePanel";
 import { FIXTURE_SPACES, starterQuestions } from "@/lib/fixtures";
 import { storedProductMode, type ProductMode } from "@/lib/productMode";
+import { syncThemeColor } from "@/lib/look";
 import {
   LG_MIN_WIDTH_PX,
   navStartsCollapsed,
@@ -241,11 +242,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = productMode;
     window.localStorage.setItem("dms-theme", productMode);
-    // The browser chrome around the page (Safari's tab bar, an installed app's status area) takes
-    // its colour from this tag. Static in index.html it stayed cream in Operate mode.
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--color-panel").trim());
+    // The mode no longer changes the colours (crew issue #13: one look, light or dark). The browser
+    // chrome follows the look; see lib/look.ts.
+    syncThemeColor();
   }, [productMode]);
 
   useEffect(() => {
