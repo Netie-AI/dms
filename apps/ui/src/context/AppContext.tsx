@@ -23,6 +23,7 @@ import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages"
 import { sourcesForPanel } from "@/lib/sourcePanel";
 import { FIXTURE_SPACES, starterQuestions } from "@/lib/fixtures";
 import { storedProductMode, type ProductMode } from "@/lib/productMode";
+import { scopedSources } from "@/lib/scopeChipLabel";
 import {
   LG_MIN_WIDTH_PX,
   navStartsCollapsed,
@@ -376,7 +377,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => ctrl.abort();
   }, [activeSpaceId]);
 
-  const scopedSourceCount = activeSpaceId == null ? null : (sourceCounts[activeSpaceId] ?? null);
+  const scopedSourceCount =
+    activeSpaceId == null
+      ? null
+      : scopedSources(sourceCounts[activeSpaceId], activeSpace?.source_count);
 
   const latestAnswer = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
