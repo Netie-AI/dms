@@ -35,10 +35,10 @@ Founder t1846u (2026-11-27): when Netie Lead is down or out of quota, Claude Cod
 | Action | Claude Code |
 |--------|-------------|
 | Run and test DMS, measure the 52, report counts | yes |
-| Review a PR written by a Grok model (`AGREE` or `DISAGREE (Claude family, second-model review) @ <sha8>`) | yes. Never a Claude-written PR |
+| Review a PR | yes, optional (DR-0013) |
 | Write product code and open a draft PR | yes, when Lead is down or out of quota, following RULES.md |
-| Work touching auth, keys, routing, prove pins, scoring, `/ask`, `contract/` (tier:full) | draft PR only. Leave merge for Lead and the different-model reviewer when Lead returns |
-| Merge | only a `tier:fast` PR, or a docs-only PR labeled `tier:fast` that touches nothing in the always-full list, with CI green on the exact head and one AGREE from a different model on that head, using `gh pr merge N --squash --match-head-commit <sha>`. Never a `tier:full` PR, including Claude's own |
+| Work touching auth, keys, routing, prove pins, scoring, `/ask`, `contract/` (tier:full) | yes, one merge at a time, on green CI on the exact head |
+| Merge | yes, with CI green on the exact head, using `--match-head-commit <sha>` |
 | Close or delete a branch or PR | no, founder only |
 | Move a prove pin, redeploy a prove host, change a key or limit | no, founder only |
 

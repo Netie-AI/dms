@@ -41,10 +41,23 @@ _JOIN_HELP = (
 )
 
 
+_KEY_HELP = (
+    "The query did not run. A join key has to be read straight from a base table: a "
+    "column picked per group (latest, largest, first) is no longer a key. If you need "
+    "a value from the other table, join the lookup table first, on the base table's own "
+    "column, and pick the looked-up value in that same step, for example "
+    "arg_max(lookup.value, base.dated) ... JOIN lookup ON base.key = lookup.key "
+    "GROUP BY base.owner_id, then total it in an outer SELECT. If you do not need a "
+    "column from the other table, leave the join out."
+)
+
+
 def join_help(reason: str) -> str:
     """How to rewrite a statement the join rule refused for its shape. Else empty."""
     if not reason.startswith(_PREFIX):
         return ""
+    if " key_not_bare:" in reason:
+        return _KEY_HELP
     return _JOIN_HELP if reason[len(_PREFIX) :] in _SHAPES else ""
 
 
@@ -73,6 +86,8 @@ def suggest_question(
 
     if direct_abstain_reason(env, question) is not None:
         return
+    if "about_service" in (env.get("assumptions") or ()):
+        return  # it was answered; there is no closer question to offer
     ask = (
         "You could not give a checked answer to this question.\n"
         f"<question>\n{question}\n</question>\n"

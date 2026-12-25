@@ -1,0 +1,330 @@
+{
+ "b1": {
+  "rows": 1,
+  "numbers": [
+   6116643.08
+  ],
+  "labels": []
+ },
+ "b2": {
+  "rows": 1,
+  "numbers": [
+   6359746.66
+  ],
+  "labels": []
+ },
+ "b3": {
+  "rows": 5,
+  "numbers": [
+   254593.0,
+   216535.0,
+   202624.0,
+   181169.0,
+   174482.69
+  ],
+  "labels": [
+   "Wawasan Padu Works Sdn Bhd",
+   "Maju Setia Engineering Sdn Bhd",
+   "Setia Teguh Works Sdn Bhd",
+   "Setia Bina Industries Sdn Bhd",
+   "Bina Wawasan Works Pte Ltd"
+  ]
+ },
+ "b4": {
+  "rows": 1,
+  "numbers": [
+   3163561.82
+  ],
+  "labels": []
+ },
+ "b5": {
+  "rows": 10,
+  "numbers": [
+   804960.89,
+   510646.8,
+   604043.3,
+   424628.74,
+   664951.64,
+   716328.01,
+   461819.4,
+   824221.1,
+   511066.13,
+   837080.65
+  ],
+  "labels": [
+   "2026-01",
+   "2026-02",
+   "2026-03",
+   "2026-04",
+   "2026-05",
+   "2026-06",
+   "2026-07",
+   "2026-08",
+   "2026-09",
+   "2026-10"
+  ]
+ },
+ "b6": {
+  "rows": 1,
+  "numbers": [
+   1702590.1
+  ],
+  "labels": [
+   "Pasir Gudang"
+  ]
+ },
+ "b10": {
+  "rows": 1,
+  "numbers": [
+   3708678.9
+  ],
+  "labels": [
+   "Excavator"
+  ]
+ },
+ "f1": {
+  "rows": 2,
+  "numbers": [
+   2001509.76,
+   75814.17
+  ],
+  "labels": []
+ },
+ "f2": {
+  "rows": 5,
+  "numbers": [
+   141532.32,
+   103087.08,
+   92515.64,
+   85553.74,
+   85526.04
+  ],
+  "labels": [
+   "Setia Teguh Works Sdn Bhd",
+   "Sinergi Wawasan Works Sdn Bhd",
+   "Jaya Setia Events Sdn Bhd",
+   "Padu Setia Industries Sdn Bhd",
+   "Teguh Padu Industries Sdn Bhd"
+  ]
+ },
+ "f3": {
+  "rows": 2,
+  "numbers": [
+   253295.32,
+   2890.91
+  ],
+  "labels": []
+ },
+ "f4": {
+  "rows": 1,
+  "numbers": [
+   13897.79
+  ],
+  "labels": []
+ },
+ "f5": {
+  "rows": 1,
+  "numbers": [
+   8.0
+  ],
+  "labels": []
+ },
+ "f6": {
+  "rows": 1,
+  "numbers": [
+   424654.0
+  ],
+  "labels": []
+ },
+ "f7": {
+  "rows": 1,
+  "numbers": [
+   362033.4
+  ],
+  "labels": []
+ },
+ "f8": {
+  "rows": 5,
+  "numbers": [
+   769992.96,
+   206557.4,
+   301387.72,
+   74123.02,
+   1419441.62
+  ],
+  "labels": []
+ },
+ "f9": {
+  "rows": 1,
+  "numbers": [
+   13.0,
+   232562.0
+  ],
+  "labels": []
+ },
+ "s1": {
+  "rows": 5,
+  "numbers": [
+   1574170.23,
+   1498222.64,
+   1301253.78,
+   1037764.0,
+   948336.0
+  ],
+  "labels": [
+   "manufacturing",
+   "government",
+   "construction",
+   "events",
+   "oil_gas"
+  ]
+ },
+ "s2": {
+  "rows": 4,
+  "numbers": [
+   1571304.37,
+   1989000.0,
+   1586614.24,
+   1984000.0,
+   1702590.1,
+   2150000.0,
+   1499237.96,
+   2036000.0
+  ],
+  "labels": [
+   "Butterworth",
+   "Kuantan",
+   "Pasir Gudang",
+   "Shah Alam"
+  ]
+ },
+ "s5": {
+  "rows": 1,
+  "numbers": [
+   1.0
+  ],
+  "labels": []
+ },
+ "s6": {
+  "rows": 1,
+  "numbers": [
+   227915.46
+  ],
+  "labels": []
+ },
+ "s7": {
+  "rows": 1,
+  "numbers": [
+   15979.26
+  ],
+  "labels": []
+ },
+ "o1": {
+  "rows": 4,
+  "numbers": [
+   17.0,
+   17.0,
+   25.0,
+   21.0
+  ],
+  "labels": [
+   "Butterworth",
+   "Kuantan",
+   "Pasir Gudang",
+   "Shah Alam"
+  ]
+ },
+ "o2": {
+  "rows": 1,
+  "numbers": [
+   56.0
+  ],
+  "labels": []
+ },
+ "o3": {
+  "rows": 6,
+  "numbers": [
+   7.0,
+   6.0,
+   4.0,
+   3.0,
+   2.0,
+   2.0
+  ],
+  "labels": [
+   "Excavator",
+   "Generator",
+   "Boom Lift",
+   "Backhoe Loader",
+   "Compactor",
+   "Scissor Lift"
+  ]
+ },
+ "o4": {
+  "rows": 1,
+  "numbers": [
+   3.0
+  ],
+  "labels": []
+ },
+ "o5": {
+  "rows": 1,
+  "numbers": [
+   385500.0
+  ],
+  "labels": []
+ },
+ "o6": {
+  "rows": 5,
+  "numbers": [
+   27300.0,
+   23500.0,
+   19000.0,
+   18600.0,
+   17100.0
+  ],
+  "labels": [
+   "EQ0050",
+   "EQ0063",
+   "EQ0054",
+   "EQ0073",
+   "EQ0024"
+  ]
+ },
+ "o7": {
+  "rows": 1,
+  "numbers": [
+   24.0
+  ],
+  "labels": []
+ },
+ "h1": {
+  "rows": 5,
+  "numbers": [
+   4.0,
+   7.0,
+   3.0,
+   8.0,
+   14.0
+  ],
+  "labels": [
+   "ADMIN",
+   "SALES"
+  ]
+ },
+ "h2": {
+  "rows": 4,
+  "numbers": [
+   48100.0,
+   56500.0,
+   53600.0,
+   54000.0
+  ],
+  "labels": [
+   "Butterworth",
+   "Kuantan",
+   "Pasir Gudang",
+   "Shah Alam"
+  ]
+ }
+}

@@ -708,6 +708,7 @@ def _source_pack(session: dict[str, Any], context: dict[str, Any] | None) -> dic
         actor=str(session.get("actor") or ""),
         kind=str(session.get("kind") or ""),
         granted=granted,
+        space_id=str(session.get("space_id") or ""),
         chat_ids=list(context.get("chat_ids") or []),
         project_id=str(context.get("project_id") or ""),
         questionnaire=context.get("questionnaire")
@@ -1014,6 +1015,8 @@ def _catalog(session: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
+    from dms_core.pii import column_is_pii, pay_columns
+
     from dms_executor.sql_loop import run_readonly
 
     name = str(row.get("name") or "")
@@ -1021,12 +1024,18 @@ def _overview(row: Mapping[str, Any]) -> dict[str, Any]:
     table = _q(name)
     stats: list[dict[str, Any]] = []
     groups: list[dict[str, Any]] = []
+    pay = pay_columns(
+        name, [str(c.get("name")) for c in row.get("columns") or [] if isinstance(c, Mapping)]
+    )
     for col in row.get("columns") or []:
         if not isinstance(col, Mapping):
             continue
         col_name = col.get("name")
         typ = col.get("type")
         if not isinstance(col_name, str) or not _IDENT.fullmatch(col_name):
+            continue
+        # Min, max and common values of a personal column are single people's values.
+        if col_name in pay or column_is_pii(col_name, table=name):
             continue
         quoted = _q(col_name)
         if isinstance(typ, str) and _numeric_type(typ):
@@ -1632,6 +1641,17 @@ def _load(session_id: str) -> dict[str, Any]:
     return loaded
 
 
+def draft_owner(session_id: str) -> tuple[str, str] | None:
+    """(Space, maker) from the stored session, for the access check."""
+    if re.fullmatch(r"[a-f0-9]{32}", session_id) is None:
+        return None
+    try:
+        held = _load(session_id)
+    except (CreateProblem, OSError, ValueError):
+        return None
+    return str(held.get("space_id") or ""), str(held.get("actor") or "")
+
+
 def _store_dir() -> Path:
     raw = os.environ.get(STORE_ENV, "").strip()
     if not raw:
@@ -1647,12 +1667,20 @@ def _warehouse() -> Path:
 
 
 def _grantable(space_id: str, warehouse: Path) -> set[str]:
+    from dms_core.request_owner import person_bound
+
     raw = os.environ.get(GRANTS_ENV, "").strip()
-    if raw:
-        return {part.strip() for part in raw.split(",") if part.strip()}
+    named = {part.strip() for part in raw.split(",") if part.strip()}
+    if named and not person_bound():
+        return named
     from dms_executor import Executor
 
-    return set(Executor(cortex=None, warehouse_path=warehouse).grantable_tables(space_id=space_id))
+    space = set(
+        Executor(cortex=None, warehouse_path=warehouse).grantable_tables(space_id=space_id)
+    )
+    # SPACE-ACCESS-02: the operator's list is for the whole install. A signed-in
+    # person gets the part of it their Space holds.
+    return named & space if named else space
 
 
 def _ontology() -> list[dict[str, str]]:

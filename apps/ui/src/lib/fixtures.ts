@@ -24,3 +24,15 @@ export const SUGGESTED_QUESTIONS = [
   "Show warehouse capacity utilisation",
   "Show top 3 category sales",
 ];
+
+/**
+ * Chips under an answer and in an empty chat: what the answer offered, else the
+ * demo pack's questions, which only make sense in the demo Spaces.
+ */
+export function starterQuestions(
+  activeSpaceId: string | null,
+  offered: string[] | null | undefined,
+): string[] {
+  if (offered?.length) return offered;
+  return FIXTURE_SPACES.some((s) => s.id === activeSpaceId) ? SUGGESTED_QUESTIONS : [];
+}

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
-import { SignInGate } from "@/components/SignInGate";
+import { SignInGate, useSession } from "@/components/SignInGate";
 import { AppProvider } from "@/context/AppContext";
 import { useFeatures } from "@/lib/features";
 import { AdminPage } from "@/pages/AdminPage";
@@ -23,6 +23,11 @@ function FeatureRoute({ feature, children }: { feature: string; children: ReactN
   if (features === null) return null;
   if (features[feature] !== true) return <Navigate to="/" replace />;
   return children;
+}
+
+/** The admin page lists the whole company, and the server closes it to signed-in people. */
+function AdminRoute() {
+  return useSession() ? <Navigate to="/" replace /> : <AdminPage />;
 }
 
 let opened = false;
@@ -70,7 +75,7 @@ export default function App() {
               <Route path="audit" element={<AuditPage />} />
               <Route path="trust" element={<TrustPage />} />
               <Route path="runs" element={<RunsPage />} />
-              <Route path="admin" element={<AdminPage />} />
+              <Route path="admin" element={<AdminRoute />} />
               <Route
                 path="insights"
                 element={

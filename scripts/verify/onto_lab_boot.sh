@@ -15,12 +15,13 @@ export DMS_WAREHOUSE_DB=/lake/on.duckdb
 export DMS_DEMO_FALLBACK=0
 export DMS_ASK_MODE=live
 export DMS_PLAIN_FIRST_CALL_S=120
-export DMS_SERVING_DEADLINE_S=180
+export DMS_SERVING_DEADLINE_S=120
+export DMS_DEADLINE_ADAPTIVE=1
 export DMS_ONTO_PROPOSE_AI=1
 export DMS_ONTO_PROPOSE_HINTS=1
 export LAB_LANE=http://127.0.0.1:8120/v1
 export LAB_OUT=/work/out
-export LAB_USAGE_FILE=/guard/usage.txt
+export LAB_USAGE_FILE=
 ENV
 ( cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
     PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \

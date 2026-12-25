@@ -170,7 +170,7 @@ export function PeopleMapPanelView({
             setShowForms(true);
             onExpand?.();
           }}
-          className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+          className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-sm font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
         >
           Set up people map
         </button>
@@ -259,7 +259,7 @@ export function PeopleMapPanelView({
             type="button"
             onClick={() => setShowForms((v) => !v)}
             data-testid="people-map-toggle-forms"
-            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-sm font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
           >
             {showForms ? "Hide forms" : "Add person / request data"}
           </button>
@@ -326,7 +326,7 @@ export function PeopleMapPanelView({
                           disabled={busy}
                           onClick={() => onMarkReceived(req.request_id)}
                           data-testid={`mark-received-${req.request_id}`}
-                          className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-[11px] text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50"
+                          className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50"
                         >
                           Mark received
                         </button>
@@ -508,7 +508,7 @@ export function PeopleMapPanelView({
               <button
                 type="submit"
                 disabled={busy}
-                className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
+                className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
               >
                 Save person
               </button>
@@ -562,7 +562,7 @@ export function PeopleMapPanelView({
               <button
                 type="submit"
                 disabled={busy || map.people.length === 0}
-                className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
+                className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
               >
                 Send request
               </button>

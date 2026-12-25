@@ -874,11 +874,10 @@ def load_verified_ontology(
             return None
         target = demo_ontology(Path(warehouse))
         declared = False
-    con = connect_serving(Path(warehouse))
-    try:
-        violations = target.verify(con)
-    finally:
-        con.close()
+    from dms_executor.verify_memo import memo_verify
+
+    # ONTO-VERIFY-MEMO-01: flag off opens the lake and verifies as before.
+    violations = memo_verify(target, warehouse, lambda: connect_serving(Path(warehouse)))
     if not violations and target.verified:
         return target
     if not declared:
@@ -910,11 +909,9 @@ def declared_ontology_violations(warehouse: Path | None, onto: Ontology) -> list
     """
     if warehouse is None or not Path(warehouse).is_file():
         return []
-    con = connect_serving(Path(warehouse))
-    try:
-        return list(onto.verify(con))
-    finally:
-        con.close()
+    from dms_executor.verify_memo import memo_verify
+
+    return memo_verify(onto, warehouse, lambda: connect_serving(Path(warehouse)))
 
 
 def violation_reason(violations: Sequence[Violation], *, limit: int = 3) -> str:

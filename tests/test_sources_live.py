@@ -736,7 +736,11 @@ def test_live_figures_are_the_figures_at_the_source(
         # With the dialect on, the model is asked for MySQL SQL and writes backticks.
         sql = asked.replace('"', "`") if dialect == "1" else asked
         res = execute_space_sql(sql, catalog)
-        want = engine.truth(_native(engine, truth))
+        native = _native(engine, truth)
+        if engine.my and dialect == "0":
+            # DuckDB SQL keeps DuckDB's text: 'Dihantar' and 'dihantar ' are two values.
+            native = native.replace("GROUP BY status", "GROUP BY status, BINARY status")
+        want = engine.truth(native)
         got = [tuple(r.values()) for r in res.rows]
         assert len(got) == len(want), what
         for g, w in zip(got, want, strict=True):

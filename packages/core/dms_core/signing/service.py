@@ -195,6 +195,7 @@ class SignService:
         fields: dict[str, str] | None,
         actor: Actor,
         pdf: bytes | None = None,
+        space_id: str = "",
     ) -> dict[str, Any]:
         """Unsigned document. The model may call this. It does not sign."""
         _require()
@@ -204,6 +205,7 @@ class SignService:
             fields=self._fields(fields),
             pdf=pdf,
             actor=actor,
+            space_id=space_id,
             envelope=False,
             order="parallel",
         )
@@ -217,6 +219,7 @@ class SignService:
         order: str,
         actor: Actor,
         pdf: bytes | None = None,
+        space_id: str = "",
     ) -> dict[str, Any]:
         _require()
         if order not in {"sequential", "parallel"}:
@@ -227,6 +230,7 @@ class SignService:
             fields=self._fields(fields),
             pdf=pdf,
             actor=actor,
+            space_id=space_id,
             envelope=True,
             order=order,
         )
@@ -241,6 +245,7 @@ class SignService:
         actor: Actor,
         envelope: bool,
         order: str,
+        space_id: str = "",
     ) -> dict[str, Any]:
         title = title.strip()
         if not title or len(title) > 200:
@@ -268,6 +273,8 @@ class SignService:
             "storage": placed["storage"],
             "version": 1,
             "created_at": now,
+            "space_id": space_id,
+            "maker": actor.identity,
         }
         envelope_id = ""
         status = "draft"

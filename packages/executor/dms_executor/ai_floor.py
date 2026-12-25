@@ -432,6 +432,7 @@ def _join_rule(
         relation_columns,
         unverified_join_reason,
     )
+    from dms_executor.verify_memo import memo_verify
 
     loaded: dict[str, Any] = {}
     unlinked: dict[str, int] = {}
@@ -444,11 +445,8 @@ def _join_rule(
             return None
         if warehouse is None or not Path(warehouse).is_file():
             raise FileNotFoundError("warehouse")
-        con = connect_serving(Path(warehouse))
-        try:
-            violations = list(onto.verify(con))
-        finally:
-            con.close()
+        # ONTO-VERIFY-MEMO-01: flag off opens the lake and verifies as before.
+        violations = memo_verify(onto, warehouse, lambda: connect_serving(Path(warehouse)))
         return onto, violations, relation_columns(onto, warehouse, sorted(grantable))
 
     def _reason(capped: str) -> str | None:

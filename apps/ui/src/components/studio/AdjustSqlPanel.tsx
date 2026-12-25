@@ -129,7 +129,7 @@ export function AdjustSqlEditorView({
         type="button"
         data-testid="studio-adjust-open"
         onClick={onOpen}
-        className="mt-2 border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+        className="mt-2 border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
       >
         Adjust SQL
       </button>
@@ -169,7 +169,7 @@ export function AdjustSqlEditorView({
           data-testid="studio-adjust-save"
           disabled={!canSave}
           onClick={onSave}
-          className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-sm text-white max-lg:text-[var(--color-on-accent)] disabled:opacity-50"
+          className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-sm text-[var(--color-on-accent)] disabled:opacity-50"
         >
           Save as verified for this question
         </button>

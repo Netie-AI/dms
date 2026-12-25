@@ -14,19 +14,21 @@ from typing import Any
 from cortex_client import compliance_gate
 from create_docs.flag import enabled
 from create_docs.harness import apply_style, edit, new_run, produce, public_view
+from dms_core import draft_files
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature
+from dms_api.space_access import person_email
 from dms_api.wiring import create_caller_key
 
 router = APIRouter(prefix="/v1/create-docs", tags=["create-docs"])
 status_router = APIRouter(prefix="/v1/create-docs", tags=["create-docs"])
 
-# ponytail: process-local, 32 runs, gone on restart. Their create store is the
-# durable session. This dict only holds a doc or slides run started from answers.
+# ponytail: process-local, 32 runs. With DMS_CREATE_STORE named, each run is also a
+# file there, so it and the Space it belongs to outlive a restart.
 _RUNS: dict[str, dict[str, Any]] = {}
 _ORDER: list[str] = []
 _LOCK = threading.Lock()
@@ -116,11 +118,17 @@ def _save(run: dict[str, Any]) -> None:
         _RUNS[run_id] = run
         while len(_ORDER) > _CAP:
             _RUNS.pop(_ORDER.pop(0), None)
+    draft_files.save("docs", run_id, run)
+
+
+def find_run(run_id: str) -> dict[str, Any] | None:
+    with _LOCK:
+        run = _RUNS.get(run_id)
+    return run if run is not None else draft_files.load("docs", run_id)
 
 
 def _load(run_id: str) -> dict[str, Any]:
-    with _LOCK:
-        run = _RUNS.get(run_id)
+    run = find_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="run_not_found")
     return run
@@ -136,7 +144,9 @@ def create_docs_status() -> dict[str, bool]:
 
 
 @router.post("/runs")
-def create_docs_run(body: CreateIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
+def create_docs_run(
+    body: CreateIn, request: Request, cortex: CortexDep, settings: SettingsDep
+) -> dict[str, Any]:
     enforce(
         compliance_gate(
             action="create_docs.plan",
@@ -150,6 +160,8 @@ def create_docs_run(body: CreateIn, cortex: CortexDep, settings: SettingsDep) ->
         run = new_run([item.model_dump() for item in body.answers], _style(body.style))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    run["space_id"] = getattr(request.state, "space_id", None) or ""
+    run["maker"] = person_email() or ""
     _save(run)
     return public_view(run)
 

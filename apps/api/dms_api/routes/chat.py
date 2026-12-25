@@ -26,6 +26,7 @@ from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep, Spa
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature, guard_text
 from dms_api.settings import Settings
+from dms_api.space_access import note_answer
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
@@ -473,6 +474,7 @@ def chat_ask(
             error=None,
             executed=executed,
         )
+        note_answer(request, env)
         return env
     finally:
         finish_ask(stream_token)
@@ -811,6 +813,7 @@ def chat_clarify_pick(
         )
     space = env.get("space_id") if isinstance(env.get("space_id"), str) else None
     _pipeline_notify(request, env, space)
+    note_answer(request, env)
     return env
 
 
@@ -938,6 +941,7 @@ def chat_ask_confirm(
             error=None,
             executed=executed,
         )
+        note_answer(request, env)
         return env
     finally:
         finish_ask(stream_token)
@@ -948,6 +952,7 @@ def chat_drillthrough(
     body: DrillthroughBody,
     settings: SettingsDep,
     cortex: CortexDep,
+    request: Request,
 ) -> dict[str, Any]:
     """T7 — show contributing rows for a live answer token (contract 1.2)."""
     decision = compliance_gate(
@@ -978,7 +983,7 @@ def chat_drillthrough(
 
     if enabled():
         try:
-            return page_drillthrough(
+            page = page_drillthrough(
                 cortex,
                 token=body.token,
                 figure_ref=body.figure_ref,
@@ -988,6 +993,8 @@ def chat_drillthrough(
                 granted=None,
                 space_id=None,
             )
+            note_answer(request, page)
+            return page
         except DrillthroughRefused as exc:
             raise HTTPException(
                 status_code=exc.status,
@@ -1077,6 +1084,7 @@ def chat_grant_askback(
     settings: SettingsDep,
     cortex: CortexDep,
     ask: AskServiceDep,
+    request: Request,
 ) -> dict[str, Any]:
     """Steward allow grants, then the original question is asked again.
 
@@ -1094,7 +1102,7 @@ def chat_grant_askback(
     from dms_api.wiring import apply_grant_askback
 
     try:
-        return apply_grant_askback(
+        env = apply_grant_askback(
             token=body.token,
             action=body.action,
             allow=body.allow,
@@ -1106,6 +1114,8 @@ def chat_grant_askback(
             formula=body.formula,
             candidate=body.candidate,
         )
+        note_answer(request, env)
+        return env
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from None
     except KeyError:

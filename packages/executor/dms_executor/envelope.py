@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from dms_core.pii import fail_closed_mask_payload, mask_unknown_keys
@@ -516,8 +517,10 @@ def _should_demote_ambiguous_ranking(
         # warehouse_inventory / warehouse_suppliers share a token prefix. They
         # are Cortex lake aliases, not workbook sheets (live leftover text).
         labels = [lab for lab in labels if not _is_demo_lake_relation(lab)]
+        landed = _landing_files(cited)
         for lab in cited:
-            if _is_demo_lake_relation(lab):
+            # A table of a connected database is not a sheet: no rival to invent.
+            if _is_demo_lake_relation(lab) or landed.get(lab) == _SQL_LANDING:
                 continue
             sib = _paired_sheet_sibling(lab)
             if sib:
@@ -562,7 +565,12 @@ _PER_GROUP_ASK = re.compile(
 _GROUP_BY = re.compile(r"\bgroup\s+by\b", re.I)
 
 
-def _requests_multiple_rows(question: str | None) -> bool:
+#: Said beside a single total when the question may have asked for its parts.
+ONE_TOTAL = "This is a single total for everything the question covers, not split into parts."
+
+
+def _requests_multiple_rows(question: str | None, *, by: bool = True) -> bool:
+    """``by=False`` leaves out a bare "by X", which can also name who did it."""
     q = question or ""
     m = _TOP_N_ASK.search(q)
     if m:
@@ -571,7 +579,17 @@ def _requests_multiple_rows(question: str | None) -> bool:
                 return True
         except ValueError:
             pass
-    return bool(_PER_GROUP_ASK.search(q))
+    hit = _PER_GROUP_ASK.search(q)
+    if hit and not by and hit.group(0).lower().startswith("by"):
+        return _requests_multiple_rows(q[hit.end() :], by=False)
+    return bool(hit)
+
+
+def say_one_total(text: str, question: str, rows: list[dict[str, Any]], sql: str) -> str:
+    """``text``, called a single total when the question may have asked for its parts."""
+    if _should_demote_shape_mismatch(question=question, sql=sql, rows=rows):
+        return f"{text}\n{ONE_TOTAL}".strip()
+    return text
 
 
 #: E10-PIVOT-01: a conditional aggregate, one per asked group, side by side.
@@ -751,6 +769,169 @@ def _requests_single_total(question: str | None) -> bool:
     if _requests_multiple_rows(question):
         return False
     return bool(_TOTAL_ASK.search(question or ""))
+
+
+#: A column or function that names a calendar period.
+_PERIOD_NAME = re.compile(r"(?i)(?:^|_)(?:day|date|week|month|mth|quarter|qtr|year|yr|period)$")
+
+
+_UNIT_NAME = re.compile(r"(?i)(?:^|_)(?:currency|ccy|uom)$")
+
+
+def _is_unit_split(sql: str) -> bool:
+    """True when the outer GROUP BY keys are all currencies or units of measure.
+
+    One total per unit is still the total: different units are never added. Only while
+    every unit is there and each figure is a sum or a count: a LIMIT, a HAVING or a MAX
+    shows some of them, or something else.
+    """
+    from sqlglot import exp, parse_one
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    if not _grouped_only_by(sql, _UNIT_NAME, calendar=False):
+        return False
+    tree = parse_one(sql, read=SERVING_DIALECT)
+    if any(tree.args.get(part) for part in ("limit", "having", "offset", "qualify")):
+        return False
+    return all(isinstance(a, (exp.Sum, exp.Count)) for a in tree.find_all(exp.AggFunc))
+
+
+def _is_time_series(sql: str) -> bool:
+    """True when every GROUP BY key of the outer SELECT is a calendar period.
+
+    Read from the statement only. Anything that cannot be read is not a series.
+    """
+    return _grouped_only_by(sql, _PERIOD_NAME, calendar=True)
+
+
+def _grouped_only_by(sql: str, names: re.Pattern[str], *, calendar: bool) -> bool:
+    from sqlglot import exp, parse_one
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        tree = parse_one(sql, read=SERVING_DIALECT)
+        if not isinstance(tree, exp.Select):
+            return False
+        group = tree.args.get("group")
+        if group is None or not group.expressions:
+            return False
+        by_name = {s.alias_or_name.casefold(): s for s in tree.selects}
+        for key in group.expressions:
+            if isinstance(key, exp.Literal) and key.is_int:
+                key = tree.selects[int(key.this) - 1]
+            elif isinstance(key, exp.Column) and not key.table:
+                key = by_name.get(key.name.casefold(), key)
+            if isinstance(key, exp.Alias):
+                key = key.this
+            if isinstance(key, exp.Coalesce) and not calendar:
+                key = key.this  # "currency, or 'not recorded'"
+            if isinstance(key, exp.Column):
+                if not names.search(key.name):
+                    return False
+            elif not calendar or not isinstance(
+                key,
+                (
+                    exp.TimeToStr,
+                    exp.DateTrunc,
+                    exp.TimestampTrunc,
+                    exp.Extract,
+                    exp.Year,
+                    exp.Month,
+                    exp.Quarter,
+                    exp.Week,
+                ),
+            ):
+                return False
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def _is_one_total_per_currency(rows: list[dict[str, Any]], sql: str) -> bool:
+    """True when the rows are the same figures once per currency, and nothing else.
+
+    RM and SGD cannot be added, so this is the whole answer to "what is the total".
+    Read from the returned rows only: one column names a different currency on every
+    row, and every other cell is a number.
+    """
+    from dms_executor.sql_currency import _iso_from_value
+
+    def number(value: Any) -> bool:
+        if isinstance(value, bool) or value is None:
+            return False
+        try:
+            return Decimal(str(value).replace(",", "")).is_finite()
+        except InvalidOperation:
+            return False
+
+    names = _currency_names(rows)
+    if len(names) != 1 or len({_iso_from_value(r[names[0]]) for r in rows}) != len(rows):
+        return False
+    others = [c for c in rows[0] if c != names[0]]
+    return (
+        bool(others)
+        and all(number(r.get(c)) for r in rows for c in others)
+        and _is_every_group(sql)
+    )
+
+
+def _currency_names(rows: list[dict[str, Any]]) -> list[str]:
+    from dms_executor.sql_currency import _iso_from_value
+
+    return [
+        name
+        for name in rows[0]
+        if all(isinstance(r.get(name), str) and _iso_from_value(r[name]) for r in rows)
+    ]
+
+
+def _is_every_group(sql: str) -> bool:
+    """The outer SELECT cuts no group off, and its figures are sums, averages or counts."""
+    from sqlglot import exp, parse_one
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        tree = parse_one(sql, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - an unread statement vouches for nothing
+        return False
+    if not isinstance(tree, exp.Select) or any(
+        tree.args.get(part) for part in ("limit", "offset", "having", "qualify")
+    ):
+        return False
+    aggs = [a for a in tree.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is tree]
+    return bool(aggs) and all(isinstance(a, exp.Sum | exp.Avg | exp.Count) for a in aggs)
+
+
+def say_each_currency(text: str, rows: list[dict[str, Any]], sql: str) -> str:
+    """``text``, with every currency's figures written out when it leaves one out."""
+    from dms_executor.plain_figures import _display
+
+    if len(rows) < 2 or not _is_one_total_per_currency(rows, sql):
+        return text
+    label = _currency_names(rows)[0]
+    figures = [c for c in rows[0] if c != label]
+    plain = text.replace(",", "")
+
+    def shown(row: dict[str, Any]) -> list[str]:
+        return [_display(Decimal(str(row[c]).replace(",", ""))) for c in figures]
+
+    if all(
+        str(r[label]).casefold() in text.casefold()
+        and shown(r)[-1 if len(figures) == 1 else 0].replace(",", "") in plain
+        for r in rows
+    ):
+        return text
+    each = "; ".join(
+        f"{r[label]} " + ", ".join(
+            value if len(figures) == 1 else f"{value} ({name})"
+            for name, value in zip(figures, shown(r), strict=True)
+        )
+        for r in rows
+    )
+    return f"{text.rstrip()}\nBy currency: {each}."
 
 
 def _should_demote_scalar_ask_got_ranking(
@@ -1135,10 +1316,20 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
     if not _executed_query(sql):
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
-    for year in asked_calendar_years(question):
+    asked = asked_calendar_years(question)
+    for year in asked:
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
+            if _years_in_range(stripped, asked):
+                continue
             return year
     return None
+
+
+def _years_in_range(sql: str, asked: Iterable[str]) -> bool:
+    """The statement is bounded to exactly the years the asker named, no more."""
+    from dms_executor.sql_currency import bounded_years
+
+    return bounded_years(sql) == {int(y) for y in asked}
 
 
 def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
@@ -1595,6 +1786,54 @@ def _grounded_prose_figures(
     return out
 
 
+#: ``values[]`` label of a number the asker typed and the statement filtered on.
+ASKED_LIMIT = "asked_limit"
+
+
+def _asked_limits(
+    text: str,
+    question: str | None,
+    sql_used: str | None,
+    values: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The asker's own limit, repeated beside a result figure.
+
+    "10 orders were worth more than 10,000" states one figure, and 10,000 is the
+    question's. It counts only when the question holds it, the executed statement
+    compares with it, and the text also states a number the query returned, so a
+    limit can never stand in for the answer.
+    """
+    orphans = orphan_money_figures(text, values, rows)
+    if not orphans or not question or not _executed_query(sql_used):
+        return []
+    from dms_executor.sql_currency import compared_numbers
+
+    asked = _all_numbers(question)
+    limits = [n for n in compared_numbers(str(sql_used)) if n in asked]
+    if not limits or not all(n in limits for n in orphans):
+        return []
+    cells = [c for row in rows for c in (_cell_float(v) for v in row.values()) if c is not None]
+    stated = [n for n in _all_numbers(text) if n not in limits]
+    if not any(_close(n, c) for n in stated for c in cells):
+        return []
+    start = len(values)
+    return [
+        {"id": f"v{start + i}", "value": n, "label": ASKED_LIMIT}
+        for i, n in enumerate(sorted(set(orphans)))
+    ]
+
+
+def _all_numbers(text: str) -> list[float]:
+    out: list[float] = []
+    for m in _NUMBER_IN_TEXT.finditer(text or ""):
+        try:
+            out.append(float(m.group(1).replace(",", "")))
+        except ValueError:
+            continue
+    return out
+
+
 def _cited_figures(
     text: str,
     sources: list[dict[str, Any]],
@@ -1776,7 +2015,7 @@ def invented_totals(
     for v in values or []:
         if not isinstance(v, dict):
             continue
-        if str(v.get("label") or "") == "row_count":
+        if str(v.get("label") or "") in {"row_count", ASKED_LIMIT}:
             continue
         raw = v.get("value")
         if not isinstance(raw, (int, float)) or isinstance(raw, bool):
@@ -2160,6 +2399,7 @@ def build_answer_envelope(
     exclude_reasons: list[Any] | None = None,
     column_schema: dict[str, Any] | None = None,
     run_id: str | None = None,
+    judged: bool = False,
     _from_builder: bool = False,
 ) -> dict[str, Any]:
     """Sole envelope constructor — badge and abstained stay in lockstep."""
@@ -2357,8 +2597,17 @@ def build_answer_envelope(
     # ungrouped scalar. Runs after the scope demote because scope is the more
     # specific complaint: if the ask was ambiguous about *which* data, saying so
     # is more useful than saying the shape was wrong.
-    if not abstained and _should_demote_shape_mismatch(
-        question=question, sql=sql_used, rows=rows_out
+    # ``judged`` (ANSWER-CHECK-01, DMS_JUDGE_GATES): the model check passed this
+    # result against its question, so the four gates below that read the
+    # question's words (E10, E12, E11, named year) do not run. Default False.
+    if (
+        not abstained
+        and not judged
+        and _should_demote_shape_mismatch(question=question, sql=sql_used, rows=rows_out)
+        # ONE-TOTAL-01: "orders handled by staff in Penang" names whose orders, and the words
+        # cannot tell that from a breakdown. The model wrote this SQL for this question, so
+        # its total is served and called one total. "Top 3" and "for each" still refuse.
+        and (badge_out != "AI_SQL_RAN" or _requests_multiple_rows(question, by=False))
     ):
         badge_out = "ABSTAIN"
         abstained = True
@@ -2375,8 +2624,27 @@ def build_answer_envelope(
 
     # E12 — inverse of E10. A one-number ask must not be settled by a grouped
     # ranking. Same class as Cortex ANS-02: adjacent answer, green badge.
-    if not abstained and _should_demote_scalar_ask_got_ranking(
-        question=question, sql=sql_used, rows=rows_out
+    # TRIAL-01: a period-by-period answer the model wrote for this question is
+    # what its SQL says it is, so the question's words do not refuse it.
+    # CURRENCY-TOTALS-01: one total per currency is the total, since they cannot be added.
+    per_currency = (
+        badge_out == "AI_SQL_RAN"
+        and not abstained
+        and len(rows_out) > 1
+        and _is_one_total_per_currency(rows_out, str(sql_used or ""))
+    )
+    if per_currency:
+        text = say_each_currency(text, rows_out, str(sql_used or ""))
+    series = badge_out == "AI_SQL_RAN" and (
+        per_currency
+        or _is_time_series(str(sql_used or ""))
+        or _is_unit_split(str(sql_used or ""))
+    )
+    if (
+        not abstained
+        and not series
+        and not judged
+        and _should_demote_scalar_ask_got_ranking(question=question, sql=sql_used, rows=rows_out)
     ):
         badge_out = "ABSTAIN"
         abstained = True
@@ -2433,7 +2701,9 @@ def build_answer_envelope(
     # E11 (FF-02) — a negated ask must not be settled by a metric whose filter
     # asserts the positive. Runs last so a shape or scope complaint stays the
     # more specific reason when both apply.
-    inverted = None if abstained else _polarity_conflict_label(question=question, sql=sql_used)
+    inverted = None
+    if not abstained and not judged:
+        inverted = _polarity_conflict_label(question=question, sql=sql_used)
     if inverted:
         badge_out = "ABSTAIN"
         abstained = True
@@ -2449,7 +2719,7 @@ def build_answer_envelope(
 
     # Epic bar (2) KEEP_HOLD / GEN-03: a named year with no year in SQL is
     # all-time history wearing that year's question. 2099 is the pinned case.
-    pad_year = None if abstained else _all_time_year_pad(question, sql_used)
+    pad_year = None if (abstained or judged) else _all_time_year_pad(question, sql_used)
     if pad_year:
         badge_out = "ABSTAIN"
         abstained = True
@@ -2539,6 +2809,9 @@ def build_answer_envelope(
     if not abstained:
         values_out = values_out + _grounded_prose_figures(
             text or "", values_out, rows_out
+        )
+        values_out = values_out + _asked_limits(
+            text or "", question, sql_used, values_out, rows_out
         )
         orphans = orphan_money_figures(text or "", values_out, rows_out)
         if orphans:

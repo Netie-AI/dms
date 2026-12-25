@@ -88,7 +88,7 @@ export function ReadyGuide({ initial }: { initial?: ReadyGuideBody | null }) {
         <button
           type="button"
           data-testid="ready-demo"
-          className="mt-4 border border-[var(--color-line)] px-3 py-1 text-xs"
+          className="mt-4 border border-[var(--color-line)] px-3 py-1 text-sm"
           onClick={() => void startDemo()}
         >
           Start guided demo

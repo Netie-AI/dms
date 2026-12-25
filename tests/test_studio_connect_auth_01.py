@@ -74,6 +74,7 @@ SQL = Route(
         "user": "reader",
         "password": "p",
         "port": 22,
+        "space_id": SPACE,
     },
 )
 DERIVE = Route(
@@ -266,6 +267,8 @@ def test_sso_principal_proceeds(monkeypatch: pytest.MonkeyPatch, sso: None, rout
     monkeypatch.setenv("DMS_CONNECT_AUTH", "1")
     client, probe = _rig(monkeypatch, route)
     with client:
+        # SPACE-ACCESS-01: being signed in is not enough, the steward is a member too.
+        client.app.state.space_store.set_member(SPACE, "steward@example.com", True)  # type: ignore[attr-defined]
         headers = _login(client)
         resp = client.post(route.path, json=route.body, headers=headers)
     _proceeded(resp, probe, route)

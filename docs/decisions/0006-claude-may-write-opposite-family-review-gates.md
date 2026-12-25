@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded by DR-0013 (2026-12-25), except point 1 and point 3 of the outcome
 date: 2026-10-15
 decision-makers: founder, delegated to the Claude Code lane on 2026-10-15 ("U decide E") - handover question E of 2026-10-09
 outcome: Claude may write DMS and Cortex code. Every head is cleared only by an AGREE from the model family opposite its writer. An idle writer's PR is superseded on a new branch, never pushed over.

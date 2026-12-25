@@ -1,0 +1,405 @@
+{
+ "b1": {
+  "rows": 1,
+  "numbers": [
+   10191176.53
+  ],
+  "labels": []
+ },
+ "b2": {
+  "rows": 1,
+  "numbers": [
+   9256948.69
+  ],
+  "labels": []
+ },
+ "b3": {
+  "rows": 5,
+  "numbers": [
+   219784.99,
+   211095.93,
+   210209.6,
+   197443.92,
+   195486.51
+  ],
+  "labels": [
+   "Pelangi Permata Hotel Sdn Bhd",
+   "Kenanga Seri Trading Sdn Bhd",
+   "Permata Seri Cafe Sdn Bhd",
+   "Sentosa Cahaya Trading Sdn Bhd",
+   "Harmoni Kenanga Catering Sdn Bhd"
+  ]
+ },
+ "b4": {
+  "rows": 1,
+  "numbers": [
+   3803654.62
+  ],
+  "labels": []
+ },
+ "b5": {
+  "rows": 1,
+  "numbers": [
+   2471858.55
+  ],
+  "labels": []
+ },
+ "b6": {
+  "rows": 11,
+  "numbers": [
+   717313.35,
+   837459.64,
+   887506.97,
+   869167.76,
+   944353.68,
+   777246.85,
+   951088.09,
+   782966.85,
+   855226.91,
+   764263.29,
+   870355.31
+  ],
+  "labels": [
+   "2026-01",
+   "2026-02",
+   "2026-03",
+   "2026-04",
+   "2026-05",
+   "2026-06",
+   "2026-07",
+   "2026-08",
+   "2026-09",
+   "2026-10",
+   "2026-11"
+  ]
+ },
+ "b10": {
+  "rows": 1,
+  "numbers": [
+   4796153.82
+  ],
+  "labels": [
+   "Refrigeration"
+  ]
+ },
+ "f1": {
+  "rows": 3,
+  "numbers": [
+   2620505.64,
+   109550.15,
+   13013.33
+  ],
+  "labels": []
+ },
+ "f2": {
+  "rows": 5,
+  "numbers": [
+   108952.55,
+   106469.37,
+   98065.97,
+   87572.35,
+   82827.97
+  ],
+  "labels": [
+   "Pelangi Indah Hotel Sdn Bhd",
+   "Kenanga Permata Hotel Sdn Bhd",
+   "Cahaya Pelangi Cafe Sdn Bhd",
+   "Damai Indah Hotel Sdn Bhd",
+   "Sentosa Cahaya Trading Sdn Bhd"
+  ]
+ },
+ "f3": {
+  "rows": 3,
+  "numbers": [
+   308329.74,
+   9352.54,
+   5789.37
+  ],
+  "labels": []
+ },
+ "f4": {
+  "rows": 1,
+  "numbers": [
+   103841.58
+  ],
+  "labels": []
+ },
+ "f5": {
+  "rows": 1,
+  "numbers": [
+   36.0
+  ],
+  "labels": []
+ },
+ "f6": {
+  "rows": 1,
+  "numbers": [
+   672459.68
+  ],
+  "labels": []
+ },
+ "f7": {
+  "rows": 3,
+  "numbers": [
+   418784.21,
+   296026.65,
+   224314.12
+  ],
+  "labels": []
+ },
+ "f8": {
+  "rows": 5,
+  "numbers": [
+   611509.53,
+   443842.56,
+   450410.25,
+   28084.37,
+   1698168.46
+  ],
+  "labels": []
+ },
+ "f9": {
+  "rows": 21,
+  "numbers": [
+   120103.73,
+   95935.25,
+   94972.19,
+   92123.92,
+   90741.62,
+   87475.19,
+   75846.6,
+   73649.22,
+   72864.51,
+   64256.07,
+   62419.06,
+   58145.75,
+   57393.07,
+   53764.42,
+   51309.06,
+   47262.14,
+   46333.62,
+   43115.1,
+   42614.03,
+   38441.43,
+   31141.34
+  ],
+  "labels": [
+   "Cahaya Pelangi Cafe Sdn Bhd",
+   "Damai Seri Hotel Sdn Bhd",
+   "Permata Seri Hotel Sdn Bhd",
+   "Pelangi Permata Hotel Sdn Bhd",
+   "Damai Indah Hotel Sdn Bhd",
+   "Sentosa Cahaya Trading Sdn Bhd",
+   "Permata Seri Cafe Sdn Bhd",
+   "Sentosa Pelangi Hotel Sdn Bhd",
+   "Mutiara Pelangi Hotel Sdn Bhd",
+   "Harmoni Damai Cafe Sdn Bhd",
+   "Harmoni Seri Cafe Sdn Bhd",
+   "Bayu Seri Cafe Sdn Bhd",
+   "Kenanga Bayu Catering Sdn Bhd",
+   "Kenanga Indah Cafe Sdn Bhd",
+   "Pelangi Cahaya Trading Sdn Bhd",
+   "Anggerik Harmoni Catering Sdn Bhd",
+   "Kenanga Anggerik Hotel Sdn Bhd",
+   "Cahaya Kenanga Trading Sdn Bhd",
+   "Anggerik Mutiara Cafe Sdn Bhd",
+   "Damai Bayu Trading Sdn Bhd",
+   "Harmoni Kenanga Catering Sdn Bhd"
+  ]
+ },
+ "s1": {
+  "rows": 4,
+  "numbers": [
+   3125669.19,
+   2335028.11,
+   1915688.64,
+   1880562.76
+  ],
+  "labels": []
+ },
+ "s2": {
+  "rows": 1,
+  "numbers": [
+   2688882.32
+  ],
+  "labels": []
+ },
+ "s3": {
+  "rows": 1,
+  "numbers": [
+   10.0
+  ],
+  "labels": []
+ },
+ "s4": {
+  "rows": 10,
+  "numbers": [
+   1306.0,
+   1215.0,
+   1176.0,
+   1173.0,
+   1159.0,
+   1141.0,
+   1082.0,
+   1080.0,
+   1062.0,
+   1056.0
+  ],
+  "labels": [
+   "Stock Pot S",
+   "Blender S",
+   "Toaster S",
+   "Detergent L",
+   "Mixer L",
+   "Bowl L",
+   "Fry Pan S",
+   "Cutlery Set S",
+   "Plate L",
+   "Wok L"
+  ]
+ },
+ "s5": {
+  "rows": 5,
+  "numbers": [
+   1906153.22,
+   1902678.67,
+   1864329.55,
+   1603260.63,
+   1563191.04
+  ],
+  "labels": []
+ },
+ "s6": {
+  "rows": 5,
+  "numbers": [
+   41000.0,
+   28709.49,
+   93000.0,
+   115398.88,
+   354000.0,
+   380015.26,
+   110000.0,
+   217494.36,
+   33000.0,
+   21334.97
+  ],
+  "labels": [
+   "Consumables",
+   "Cookware",
+   "Refrigeration",
+   "Small Appliances",
+   "Tableware"
+  ]
+ },
+ "s7": {
+  "rows": 1,
+  "numbers": [
+   71191.04
+  ],
+  "labels": []
+ },
+ "s8": {
+  "rows": 1,
+  "numbers": [
+   6.0
+  ],
+  "labels": []
+ },
+ "s10": {
+  "rows": 1,
+  "numbers": [
+   8806.01
+  ],
+  "labels": []
+ },
+ "o1": {
+  "rows": 1,
+  "numbers": [
+   8427827.09
+  ],
+  "labels": []
+ },
+ "o2": {
+  "rows": 5,
+  "numbers": [
+   986948.88,
+   676395.25,
+   539682.34,
+   495057.98,
+   479432.13
+  ],
+  "labels": [
+   "Prima Cooling Systems Sdn Bhd",
+   "Prima Kitchenware Sdn Bhd",
+   "Union Ceramics Co Ltd",
+   "Apex Packaging Co Ltd",
+   "Eastern Packaging Sdn Bhd"
+  ]
+ },
+ "o3": {
+  "rows": 3,
+  "numbers": [
+   4385.0,
+   3944.0,
+   13741.0
+  ],
+  "labels": []
+ },
+ "o4": {
+  "rows": 1,
+  "numbers": [
+   12.0
+  ],
+  "labels": []
+ },
+ "o5": {
+  "rows": 1,
+  "numbers": [
+   14.0
+  ],
+  "labels": []
+ },
+ "o6": {
+  "rows": 1,
+  "numbers": [
+   44022.0,
+   43653.0
+  ],
+  "labels": []
+ },
+ "o7": {
+  "rows": 1,
+  "numbers": [
+   2454411.36
+  ],
+  "labels": []
+ },
+ "h1": {
+  "rows": 5,
+  "numbers": [
+   3.0,
+   5.0,
+   11.0,
+   6.0,
+   5.0
+  ],
+  "labels": [
+   "ADMIN",
+   "SALES"
+  ]
+ },
+ "h2": {
+  "rows": 1,
+  "numbers": [
+   3092358.0
+  ],
+  "labels": []
+ },
+ "h3": {
+  "rows": 1,
+  "numbers": [
+   7.0
+  ],
+  "labels": []
+ }
+}

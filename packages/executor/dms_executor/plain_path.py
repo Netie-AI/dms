@@ -55,13 +55,34 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, NamedTuple
 
-from dms_executor import onto_struct
+from dms_core.model_pin import says_fallback
+from dms_core.request_owner import sign_in_on
+
+from dms_executor import (
+    answer_check,
+    answer_declared,
+    onto_struct,
+    parse_coverage,
+    personal_output,
+    row_state,
+)
+from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
+from dms_executor.parse_coverage import Finding, lake_finding
+from dms_executor.pay_totals import Withheld, is_withheld, pay_withheld
+from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
 from dms_executor.plain_askback import join_help, suggest_question
+from dms_executor.row_notices import Behind, Notice, unstored_currency
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +109,6 @@ SAMPLE_VALUES = 3
 #: A text column with at most this many stored values shows all of them, not samples:
 #: a filter written from three samples misses the spellings it was not shown.
 LISTED_VALUES = 24
-ONTOLOGY_CAP = 24
 CELL_WIDTH = 60
 ROLE = "sql"
 PLAIN_BADGE = "AI_SQL_RAN"
@@ -157,6 +177,7 @@ def reset_cache() -> None:
     with _LOCK:
         _CACHE.clear()
         _BUILDS["n"] = 0
+    _EARLIER.clear()
 
 
 def cache_builds() -> int:
@@ -176,17 +197,18 @@ def prompt_version() -> str:
     text = path.read_text(encoding="utf-8").strip()
     if not text:
         raise FileNotFoundError("plain prompt version is empty")
-    return text
+    return f"{text}-row-state" if row_state.enabled() else text
 
 
 def system_prompt() -> str:
-    path = prompt_dir() / "system.md"
+    path = prompt_dir() / ("system_row_state.md" if row_state.enabled() else "system.md")
     text = path.read_text(encoding="utf-8").strip()
     if not text:
         raise FileNotFoundError("plain system prompt is empty")
     return text
 
 
+@says_fallback
 def take_plain(
     question: str,
     *,
@@ -223,9 +245,39 @@ def take_plain(
         unmask_columns=unmask_columns,
     )
     if result.get("fall_through"):
+        # No model configured is a deployment choice, not a failure of this ask.
+        if result.get("miss") != "openvault_url_missing":
+            _MISSED.set(True)
         return None
     env = result.get("envelope")
     return env if isinstance(env, dict) else None
+
+
+#: The reading a person picked on this ask, and the statement checked for it.
+_PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
+#: The card this reading came from named the cells its figure leaves out (dms#947).
+_LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
+
+
+@contextmanager
+def picked_reading(reading: str, sql: str, leaves_out: bool = False) -> Iterator[None]:
+    """Ask the question again as the picked reading, running its statement first.
+
+    The question keeps its own words, so no check reads the reading's text as a
+    new question. The statement goes through every run_sql check like any other.
+    ``leaves_out``: the person was told which cells it leaves out and chose that.
+    """
+    token = _PICKED.set((reading, sql))
+    told = _LEAVES_OUT.set(leaves_out)
+    try:
+        yield
+    finally:
+        _LEAVES_OUT.reset(told)
+        _PICKED.reset(token)
+
+
+def picked() -> tuple[str, str] | None:
+    return _PICKED.get()
 
 
 def run_plain(
@@ -293,6 +345,10 @@ def run_plain(
             space_id=space_id,
             ontology_items=ontology_items,
         )
+    day = period_end(space_id)
+    if day:
+        mapped = {**mapped, "period_end": day}
+        prefix = f"{prefix}\n\n{prompt_block(day)}"
     examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
     from dms_executor.plain_levers import user_content
 
@@ -305,6 +361,14 @@ def run_plain(
         space_id=space_id,
         mapped=mapped,
     )
+    content = _with_earlier(content, question, grants, session_id, space_id)
+    chosen = _PICKED.get()
+    if chosen:
+        content = (
+            f"{content}\n<picked_reading>\n{_xml(chosen[0])}\n</picked_reading>\n"
+            "The person was asked which reading they meant and picked this one. "
+            "Answer that reading and do not ask which reading again."
+        )
     messages: list[dict[str, Any]] = [
         _system_message(prefix),
         {"role": "user", "content": content},
@@ -317,6 +381,9 @@ def run_plain(
         space_id=space_id,
         unmask_columns=_column_grant(unmask_columns),
     )
+    state.judge_chat = caller
+    state.picked = chosen[0] if chosen else ""
+    state.may_leave_out = bool(chosen) and _LEAVES_OUT.get()
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -324,16 +391,31 @@ def run_plain(
         action, remembered = exact_action(
             question, space_id=space_id, asker=asker or session_id
         )
+        if chosen:
+            # The picked statement, never one remembered for the bare question.
+            action, remembered = "run", chosen[1]
         remembered_rows = False
         if action == "run" and remembered:
-            _run_sql(state, remembered)
+            payload, is_error, _done = _run_sql(state, remembered)
             remembered_rows = bool(state.rows)
+            if chosen:
+                # Shown to the model as its own call: it words these rows, or
+                # reads why the statement was refused and writes another.
+                call = {"id": "picked", "name": "run_sql", "args": {"sql": remembered}}
+                state.messages.append(_assistant_message({}, [call]))
+                state.messages.append(_tool_result(call, payload, is_error))
+                if is_error:
+                    _note_refusal(state, payload)
         if not remembered_rows and not state.stopped_ungranted:
             # Stored SQL that did not return rows is not replayed. The model
             # writes a new statement. identical_sql still stops a repeat.
             state.failed = ""
             state.sql_failures = 0
-            state.lookalike_told = state.repeat_ok = False
+            state.lookalike_told = state.shared_told = state.repeat_ok = False
+            state.notice_told = False
+            if not chosen:
+                # The model has not seen what the remembered statement was refused for.
+                state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
         if state.rows:
             can_skip = (
@@ -345,7 +427,7 @@ def run_plain(
                 cost += _compose(state, caller)
         elif state.ungranted:
             state.ask_back = True
-        else:
+        elif not state.about:
             if str(state.failed).startswith("projection:"):
                 state.failed = "no_sql"
             else:
@@ -355,10 +437,15 @@ def run_plain(
             _note_plain_stage("find", "failed")
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
+        state.model_error = f"{type(exc).__name__} {getattr(exc, 'code', '')}".strip()
+        state.pin_code = pin_code(exc)
+        state.stop_code = _stop_code(exc)
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
-    env = _envelope(state, space_id=space_id, session_id=session_id)
+    cost += state.judge_cost
+    env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
+    _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
     )
@@ -394,6 +481,7 @@ def schema_map(
         _onto_key(ontology_items),
         _stored_links_key(space_id),
         _onto_struct_on(),
+        sign_in_on(),
     )
     with _LOCK:
         hit = _CACHE.get(key)
@@ -477,12 +565,103 @@ def _miss_codes() -> frozenset[str]:
     return _MISS_CODES
 
 
+#: The said-once sentence for a model that did not answer (NO-AI-MESSAGE-01).
+MODEL_SILENT = (
+    "The AI model did not answer, so no figure was worked out and none was made up. "
+    "Ask again in a minute, and if it keeps happening, tell your administrator."
+)
+#: Said instead when OpenVault reports its vault sealed, for example after a restart.
+VAULT_LOCKED = (
+    "The vault is locked, so no AI model can be called and no figure was worked out. "
+    "Ask your administrator to unlock it."
+)
+#: Reasons that are a model or a time failure. A Yes/No cannot settle any of them.
+MODEL_FAILURES = frozenset(
+    {
+        "OvCallError",
+        "OvBusy",
+        "OvBudgetStop",
+        "OvModelPin",
+        "TenantBudgetDenied",
+        "model_unreachable",
+        "tenant_budget_denied",
+        "serving_deadline_exceeded",
+        "serving_deadline_reserve",
+    }
+)
+#: Set when this ask's model call was missing and the ask fell through to other paths.
+_MISSED: ContextVar[bool] = ContextVar("dms_plain_model_missed", default=False)
+
+
+def pin_code(exc: BaseException) -> str:
+    from dms_core.ov_chat import OvModelPin
+
+    return exc.code if isinstance(exc, OvModelPin) else ""
+
+
+def say_model_pin(env: dict[str, Any], state: Any) -> dict[str, Any]:
+    """MODEL-PIN-01: a refusal by the pin is said on the answer."""
+    from dms_core.ov_chat import MODEL_PIN_TEXT
+
+    code = getattr(state, "pin_code", "")
+    if not code or env.get("abstained") is not True:
+        return env
+    said = env.get("assumptions")
+    if not isinstance(said, list):
+        said = env["assumptions"] = []
+    said.append(f"model_error: {code}")
+    for key in ("text", "answer"):
+        if key in env:
+            env[key] = MODEL_PIN_TEXT[code]
+    return env
+
+
+def begin_model_miss() -> None:
+    _MISSED.set(False)
+
+
+def model_silent_answer(
+    env: dict[str, Any], *, question: str, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    """Say the model did not answer, when it did not and no other path answered.
+
+    A served answer, a card, a permission refusal and a pii or destructive-SQL
+    refusal stand as they are: none of them needed the model to be true.
+    """
+    if not _MISSED.get() or env.get("abstained") is not True or env.get("rows"):
+        return env
+    if env.get("clarify") or env.get("permission_denied"):
+        return env
+    from dms_executor.reconfirm import direct_abstain_reason
+
+    if direct_abstain_reason(env, question) is not None:
+        return env
+    out = _abstain_env(
+        question, "OvCallError", space_id=space_id, session_id=session_id, ask_back=False
+    )
+    for key in ("model_calls", "served_attribution", "lane", "timings", "deadline_s"):
+        if key in env:
+            out[key] = env[key]
+    return out
+
+
 def _is_model_miss(exc: BaseException) -> bool:
     from dms_core.ov_chat import OvCallError
 
     if not isinstance(exc, OvCallError):
         return False
     return exc.timed_out or exc.code in _miss_codes()
+
+
+def _stop_code(exc: BaseException) -> str:
+    """The ``plain_reasons`` code of a model call that raised."""
+    from dms_core.ov_chat import CODE_DEADLINE, OvBusy, OvCallError, busy_reason
+
+    if isinstance(exc, OvBusy):
+        return busy_reason(exc.retry_after_s)
+    if isinstance(exc, OvCallError) and (exc.timed_out or exc.code == CODE_DEADLINE):
+        return "model_timeout"
+    return reason_code(type(exc).__name__)
 
 
 def _once_more(inner: Chat) -> Chat:
@@ -584,7 +763,6 @@ _SHEET_TAIL_RE = re.compile(r"_(?:sheet|tab|data|page|table)\d*$", re.IGNORECASE
 #: Cheap skip for the sqlglot join/union walks. Not an intent rule: when the
 #: keywords are present the AST still decides. A COUNT over one table must not
 #: pay two parses on the 10-ask shim p50 path.
-_JOIN_OR_UNION_RE = re.compile(r"\b(?:join|union)\b", re.IGNORECASE)
 _LEFT_JOIN_RE = re.compile(r"\bleft\s+join\b", re.IGNORECASE)
 
 
@@ -656,8 +834,12 @@ def _build_map(
             if not table.split(".")[-1].startswith("_")
         ]
         names = [table for table in all_tables if _is_granted(table, grantable, db.dialect)]
+        # SPACE-ACCESS-02 (dms#268): the lake holds every Space's tables. With sign-in on,
+        # the prompt, the refusal and the trace name none that this Space does not hold.
         ungranted = [
-            table for table in all_tables if not _is_granted(table, grantable, db.dialect)
+            table
+            for table in all_tables
+            if not sign_in_on() and not _is_granted(table, grantable, db.dialect)
         ]
         raw_members, group_files, member_to_group = _grouped_info_from_con(db, space_id)
         tables: dict[str, dict[str, Any]] = {}
@@ -679,6 +861,7 @@ def _build_map(
             active_members=active_members,
             member_to_group=member_to_group,
         )
+        composite_links = _composite_links(db, tables, space_id=space_id)
         struct_block = _struct_block(
             db, masker, token_columns, space_id, list(tables), ontology_items
         )
@@ -712,6 +895,9 @@ def _build_map(
                 values = [_mask_cell(masker, table, cname, raw) for raw in raws]
                 shown = ", ".join(_cell(value) for value in values) or "-"
                 lines.append(f"  {cname} {col['type']}{mark} {label}: {shown}")
+                written = _written_note(db, table, cname, str(col["type"]), raws)
+                if written:
+                    lines.append(f"    {written}")
                 link_cols.append(
                     (cname, str(col["type"]), bool(col.get("pk")), [_cell(v) for v in values])
                 )
@@ -745,6 +931,7 @@ def _build_map(
         "dialect": db.dialect,
         "token_columns": token_columns,
         "plausible_links": plausible_links,
+        "composite_links": composite_links,
         "active_members": active_members,
         "link_tables": link_tables,
         "onto_text": onto,
@@ -876,6 +1063,22 @@ def _linked_prefix(
     return "\n\n".join(parts), meta
 
 
+def _written_note(db: Any, table: str, column: str, kind: str, seen: Sequence[str]) -> str:
+    """How a text column that holds numbers writes them, for its schema line (dms#947)."""
+    if not parse_coverage.enabled() or not any(
+        t in kind.upper() for t in ("CHAR", "TEXT", "STRING")
+    ):
+        return ""
+    return parse_coverage.written_note(
+        lambda q: db.con.execute(q).fetchall(),
+        db._ref(table),
+        relation=table,
+        column=column,
+        seen=seen,
+        dialect=db.dialect,
+    )
+
+
 def _column_values(db: Any, table: str, column: str, kind: str) -> tuple[list[str], str]:
     """(values, label) for one schema line: every value of a short text column, else samples.
 
@@ -943,6 +1146,62 @@ def _struct_block(
     )
 
 
+#: Kind order in the prompt: what changes the SQL most comes first, so a long
+#: ontology loses object notes before it loses a formula or a join.
+_ONTO_ORDER = {"measure": 0, "grain": 1, "link": 2, "object": 3, "pii": 5}
+
+
+def _onto_line(kind: str, payload: Mapping[str, Any], at: Callable[[str], str]) -> str:
+    """One approved item with the structure the model needs to use it."""
+
+    def said(*keys: str) -> str:
+        for key in keys:
+            if text := " ".join(str(payload.get(key) or "").split()):
+                return text
+        return ""
+
+    def listed(key: str) -> list[str]:
+        raw = payload.get(key)
+        return [str(v) for v in raw] if isinstance(raw, (list, tuple)) else []
+
+    name = said("name")
+    desc = said("description", "definition")[:240]
+    if kind == "link":
+        left = ",".join(f"{at(said('from_object'))}.{c}" for c in listed("from_columns"))
+        right = ",".join(f"{at(said('to_object'))}.{c}" for c in listed("to_columns"))
+        if left and right:
+            many = "one-to-one" if payload.get("one_to_one") else "many-to-one"
+            return f"link: {left} -> {right} ({many})" + (f"; {desc}" if desc else "")
+    if kind == "grain" and name and said("object"):
+        return f"{name}: another name for {at(said('object'))}"
+    if kind == "pii" and said("table", "relation") and said("column"):
+        return f"personal data: {at(said('table', 'relation'))}.{said('column')}"
+    line = f"{name or kind}: {desc}" if desc else name or kind
+    if kind == "measure":
+        parts = [line]
+        if formula := said("expression", "expr"):
+            parts.append(f"formula {formula}")
+        if table := said("grain", "table"):
+            parts.append(f"on {at(table)}")
+        if unit := said("unit"):
+            parts.append(f"unit {unit}")
+        if where := said("unit_column"):
+            table, _, column = where.rpartition(".")
+            parts.append(
+                f"unit is stored per row in {at(table)}.{column}: "
+                "group by it, never add across units"
+            )
+        if payload.get("additive") is False:
+            parts.append("not additive: never SUM it")
+        line = "; ".join(parts)
+    elif kind == "object" and said("relation"):
+        keys = ", ".join(listed("key"))
+        line = f"{said('relation')}" + (f" (key {keys})" if keys else "") + f": {desc or name}"
+    if synonyms := listed("synonyms"):
+        line += f"; also called {', '.join(synonyms[:6])}"
+    return line if name or desc else ""
+
+
 def _ontology_text(
     space_id: str | None,
     tables: Sequence[str],
@@ -950,32 +1209,49 @@ def _ontology_text(
     *,
     skip_kinds: Collection[str] = (),
 ) -> str:
-    rows = _onto_rows(space_id, items)
-    names = {table.lower() for table in tables}
-    lines: list[str] = []
+    rows = [r for r in _onto_rows(space_id, items) if isinstance(r, Mapping)]
+    granted = {table.lower() for table in tables}
+    granted |= {table.split(".")[-1] for table in granted}
+    relations: dict[str, str] = {}
     for item in rows:
-        if not isinstance(item, Mapping):
-            continue
-        if item.get("kind") in skip_kinds:
+        payload = item.get("payload")
+        if item.get("kind") == "object" and isinstance(payload, Mapping):
+            if payload.get("name") and payload.get("relation"):
+                relations[str(payload["name"]).lower()] = str(payload["relation"])
+
+    def at(label: str) -> str:
+        return relations.get(label.lower(), label)
+
+    lines: list[tuple[int, int, str]] = []
+    for position, item in enumerate(rows):
+        kind = str(item.get("kind") or "")
+        if kind in skip_kinds:
             continue
         payload = item.get("payload")
         if not isinstance(payload, Mapping):
             payload = {}
-        blob = " ".join(
-            str(payload.get(key) or "") for key in ("table", "tables", "name", "on")
-        ).lower()
-        tied = any(name and name in blob for name in names)
-        has_table = any(str(payload.get(key) or "").strip() for key in ("table", "tables"))
-        if names and has_table and not tied:
+        named: list[str] = []
+        for key in ("table", "tables", "grain", "relation", "object", "from_object", "to_object"):
+            value = payload.get(key)
+            values = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+            named.extend(at(str(v).strip()).lower() for v in values if str(v).strip())
+        # A link needs both of its ends; anything else needs one of its tables.
+        need = all if kind == "link" else any
+        if granted and named and not need(n in granted for n in named):
             continue
-        label = str(payload.get("name") or item.get("kind") or "rule").strip()
-        desc = str(payload.get("description") or payload.get("definition") or "").strip()
-        if not label and not desc:
+        if line := _onto_line(kind, payload, at):
+            lines.append((_ONTO_ORDER.get(kind, 4), position, line))
+    out: list[str] = []
+    used = cut = 0
+    for _, _, line in sorted(lines):
+        if used + len(line) + 1 > onto_struct.budget():
+            cut += 1
             continue
-        lines.append(f"{label}: {desc[:240]}".strip())
-        if len(lines) >= ONTOLOGY_CAP:
-            break
-    return "\n".join(lines)
+        out.append(line)
+        used += len(line) + 1
+    if cut:
+        out.append(f"({cut} more approved items left out for length)")
+    return "\n".join(out)
 
 
 def _onto_key(items: Sequence[Mapping[str, Any]] | None) -> str:
@@ -1014,6 +1290,7 @@ class _Loop:
         self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
         self.ask_back = False
+        self.asked: dict[str, Any] | None = None
         self.failed = ""
         self.stopped_ungranted = False
         self.answer = ""
@@ -1032,16 +1309,57 @@ class _Loop:
         self.looked_up: list[dict[str, Any]] = []
         self.lookalikes: list[Any] = []
         self.lookalike_told = False
+        self.shared_names: list[Any] = []
+        self.shared_told = False
+        #: ROW-NOTICE-01: currencies added together, a last day cut at midnight
+        self.notices: list[Notice] = []
+        self.notice_told = False
+        self.stored_codes: frozenset[str] = frozenset()
         self.repeat_ok = False
         self.sql_failures = 0
+        # DMS_JUDGE_GATES: the check over question, SQL and rows (answer_check).
+        self.judge_chat: Chat | None = None
+        self.judged = False
+        self.judge_refusals = 0
+        self.judge_cost = 0.0
         self.seen_calls: set[str] = set()
         self.seen_sql: set[str] = set()
         self.join_basis: list[str] = []
-        self.join_choices: list[dict[str, str]] = []
+        #: the last "these two tables have no link" refusal, while nothing has answered
+        self.unlinked: str = ""
+        #: PARSE-COVERAGE-02 (dms#947): why the last figure over cast text was refused, the
+        #: statement, the first such finding, and the cells a served figure leaves out
+        self.unread: Finding | None = None
+        self.unread_sql = ""
+        self.unread_told: Finding | None = None
+        self.left_out: Finding | None = None
+        self.undecided_told = False
+        self.may_leave_out = False
         self._pending_basis: list[str] = []
-        self._pending_choices: list[dict[str, str]] = []
         self.sql_nudge_asked = False
+        self.about = False
+        #: the reading a person picked, and why a question ended without an answer
+        self.picked = ""
+        self.reading_sql_told = False
+        self.last_gate = ""
+        self.model_error = ""
+        # What the model declared about its result (answer_declared).
+        self.measures = ""
+        self.sentence = ""
+        #: what the last query marked as not answering would have measured
+        self.not_held: str | None = None
+        self.declared_no_sql: set[str] = set()
+        #: MODEL-PIN-01: why the pin refused.
+        self.pin_code = ""
+        #: the plain reason of the exception that ended the ask, and of a repeated statement
+        self.stop_code = ""
+        self.repeated = ""
+        self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
+        if personal_output.enabled():
+            # DMS_PII_BY_DATA: the prompt's sample tokens are never turned back into values.
+            # ``withhold`` gives back the ones in an output this asker may see.
+            getattr(mapped.get("masker"), "_raw_by_token", {}).clear()
 
 
 def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
@@ -1060,15 +1378,44 @@ def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
             "role": "user",
             "content": (
                 "Call run_sql with one read-only SELECT from the schema block. "
-                "Do not ask the person to name tables, filters or grain."
+                "If the question has more than one honest reading, or the granted data "
+                "cannot answer it, call ask_person instead. Do not ask the person to "
+                "name tables or columns."
             ),
         }
     )
 
 
+def _note_refusal(state: _Loop, payload: str) -> None:
+    """Keep what the last refused statement was told, for the envelope."""
+    try:
+        said = json.loads(payload).get("error") or "no rows"
+    except (ValueError, AttributeError):
+        said = payload
+    state.last_gate = " ".join(str(said).split())[:200]
+
+
+def _say_why(env: dict[str, Any], state: _Loop) -> None:
+    """Name what was picked, and why a question ended without an answer."""
+    said = env.get("assumptions")
+    if not isinstance(said, list):
+        said = []
+        env["assumptions"] = said
+    if state.picked:
+        said.append(f"reading_picked: {state.picked}")
+    if env.get("abstained") is not True or state.asked:
+        return
+    if state.last_gate:
+        said.append(f"last_gate: {state.last_gate}")
+    if state.model_error:
+        said.append(f"model_error: {state.model_error}")
+    if serving_deadline_missed():
+        said.append("deadline: the ask ran out of time")
+
+
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
-    tools = _tool_defs()
+    tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1098,6 +1445,8 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
                 break
             state.seen_calls.add(key)
             payload, is_error, done = _dispatch(state, call)
+            if is_error and call["name"] in {"run_sql", "peek_sql"}:
+                _note_refusal(state, payload)
             if state.repeat_ok:
                 state.seen_calls.discard(key)
                 state.repeat_ok = False
@@ -1114,6 +1463,7 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
             break
     else:
         state.failed = state.failed or "tool_cap"
+    answer_declared.close(state)
     return cost
 
 
@@ -1133,10 +1483,107 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
     if name == "run_sql":
+        declined = answer_declared.on_run_sql(state, args)
+        if declined:
+            return declined
         return _run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _peek_sql(state, str(args.get("sql") or ""))
+    if name == "ask_person":
+        asked = _asked(state, args)
+        if state.picked and asked["why"] == "several_readings":
+            return (
+                json.dumps({"error": "already_picked: answer the reading the person picked"}),
+                True,
+                False,
+            )
+        refused = _check_readings(state, asked)
+        if refused and not state.reading_sql_told and state.tool_turns < MAX_TOOL_TURNS:
+            state.reading_sql_told = state.repeat_ok = True
+            body = {
+                "error": "reading_sql_refused",
+                "readings": refused,
+                "next": "Fix each refused statement and call ask_person again.",
+            }
+            state.last_gate = f"reading_sql_refused: {refused[0]['error']}"[:200]
+            return json.dumps(body), True, False
+        if refused:
+            state.last_gate = f"reading_sql_refused: {refused[0]['error']}"[:200]
+        state.asked = asked
+        return json.dumps({"asked": True}), False, True
+    if name == "about_this_service":
+        state.about = True
+        return json.dumps({"ok": True}), False, True
+    if name == "list_spellings":
+        return _list_spellings(state, args)
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
+
+
+_UNSTATED = {
+    "not_in_data": "The granted data does not hold what this question asks for.",
+    "several_readings": "This question can be read more than one way. Which do you mean?",
+}
+
+
+#: A figure written out. "one" and "zero" stay: "one total" states no amount.
+_FIGURE_WORDS = re.compile(
+    r"\d+"
+    r"|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven"
+    r"|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundreds?|thousands?|millions?"
+    r"|billions?|trillions?|lakhs?|crores?|dozens?|half|juta|ribu|ratus|bilion|puluh|belas)\b"
+    r"|[百千万亿兆]|[二两三四五六七八九十]+(?=[元个笔名家张])",
+    re.IGNORECASE,
+)
+
+
+def _figures_said(text: str) -> set[str]:
+    return {f.lower() for f in _FIGURE_WORDS.findall(text)}
+
+
+def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
+    """The model's question back. No query ran, so it may state no figure (E9)."""
+    why = "not_in_data" if str(args.get("why")) == "not_in_data" else "several_readings"
+    given = _figures_said(state.question)
+
+    def clean(text: Any) -> str:
+        said = " ".join(str(text or "").split())[:300]
+        return said if _figures_said(said) <= given else ""
+
+    readings = args.get("readings")
+    shown: list[str] = []
+    statements: list[str] = []
+    for item in readings if isinstance(readings, list) else []:
+        given_as = item if isinstance(item, Mapping) else {"text": item}
+        text = clean(given_as.get("text"))
+        if text:
+            shown.append(text)
+            statements.append(str(given_as.get("sql") or "").strip())
+    return {
+        "why": why,
+        "message": clean(args.get("message")) or _UNSTATED[why],
+        "readings": shown[:3],
+        "statements": statements[:3],
+        "closest": clean(args.get("closest_question")) if why == "not_in_data" else "",
+    }
+
+
+def _check_readings(state: _Loop, asked: dict[str, Any]) -> list[dict[str, str]]:
+    """Run each reading's statement through every run_sql check, answering nothing.
+
+    A refused statement stays with its reading: a pick runs it again, is refused
+    the same way, and the model is told why and writes another.
+    """
+    refused: list[dict[str, str]] = []
+    if asked["why"] != "several_readings":
+        return refused
+    for at, sql in enumerate(asked["statements"]):
+        if not sql:
+            continue
+        payload, is_error = _dry_run(state, sql)
+        if is_error:
+            _note_refusal(state, payload)
+            refused.append({"reading": asked["readings"][at], "error": state.last_gate})
+    return refused
 
 
 def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
@@ -1235,148 +1682,87 @@ def _probe_key_duplicates(
     return bool(result.get("rows"))
 
 
+def _unique_among_keys(warehouse: Path, dialect: str, table: str, keys: Sequence[str]) -> bool:
+    """True when no two rows of ``table`` share a non-NULL key: a NULL key joins nothing."""
+    cols = ", ".join(_quote_ident(k) for k in keys)
+    held = " AND ".join(f"{_quote_ident(k)} IS NOT NULL" for k in keys)
+    probe = (
+        f"SELECT 1 AS n FROM {_quote_table(table)} WHERE {held} "
+        f"GROUP BY {cols} HAVING COUNT(*) > 1 LIMIT 1"
+    )
+    try:
+        result, err = _execute(warehouse, dialect, probe)
+    except Exception:  # noqa: BLE001
+        return False
+    return not err and result is not None and not result.get("rows")
+
+
 def join_fanout_reason(
     sql: str,
     warehouse: Path | None,
     dialect: str,
     tables: Mapping[str, Any] | None = None,
+    measure: Callable[[Mapping[str, Any], frozenset[str]], bool] | None = None,
 ) -> str | None:
-    """Why an aggregate over a join can count the same fact row twice, or None.
+    """Why a total over a join can count one row twice, or None (``join_grain``).
 
-    The measure table may have many rows per key. Every other joined source
-    must be unique on the join keys (PK, DISTINCT/GROUP BY those keys, or a
-    lake probe). One non-unique dimension is the 2x class: live 2026-12-17
-    pharmacy q03 summed stock after joining a two-row-per-branch map.
+    ``measure`` asks the database that holds the table, for one that is not in ``warehouse``.
+
+    Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
+    map: the 2x class.
     """
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.join_grain import Fanout, Grain
     from dms_executor.total_guard import one_row_select
 
     if warehouse is None or not Path(warehouse).is_file():
-        return None
-    if "join" not in str(sql or "").casefold():
         return None
     read_dialect = "sqlite" if str(dialect) == "sqlite" else SERVING_DIALECT
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001
         return None
+    totals = any(not isinstance(a, (exp.Min, exp.Max)) for a in tree.find_all(exp.AggFunc))
+    if not totals or (len(list(tree.find_all(exp.Table))) < 2 and not tree.find(exp.Join)):
+        return None
     catalog = tables if isinstance(tables, Mapping) else {}
 
-    def _canon(tbl: exp.Table) -> str:
-        parts = [p for p in (tbl.db, tbl.name) if p]
-        joined = ".".join(parts).lower() if parts else str(tbl.name or "").lower()
-        if joined in catalog:
-            return joined
+    def _table(tbl: exp.Table) -> tuple[str, list[str], Callable[[frozenset[str]], bool]]:
+        joined = ".".join(p for p in (tbl.db, tbl.name) if p).lower()
         bare = str(tbl.name or "").lower()
-        for key in catalog:
-            if key == bare or _bare(key) == bare:
-                return str(key)
-        return joined or bare
-
-    for sel in tree.find_all(exp.Select):
-        joins = list(sel.args.get("joins") or [])
-        if not joins or not _select_has_aggregate(sel):
-            continue
-        frm = sel.args.get("from") or sel.args.get("from_")
-        sources: list[tuple[str, Any, str | None]] = []
-        if isinstance(frm, exp.From) and frm.this is not None:
-            for item in [frm.this, *frm.expressions]:
-                alias = str(item.alias_or_name or "").lower()
-                base = _canon(item) if isinstance(item, exp.Table) else None
-                if isinstance(item, exp.Alias) and isinstance(item.this, exp.Table):
-                    base = _canon(item.this)
-                sources.append((alias, item, base))
-        for join in joins:
-            if not isinstance(join, exp.Join) or join.this is None:
-                continue
-            item = join.this
-            alias = str(item.alias_or_name or "").lower()
-            base = _canon(item) if isinstance(item, exp.Table) else None
-            if isinstance(item, exp.Alias) and isinstance(item.this, exp.Table):
-                base = _canon(item.this)
-            sources.append((alias, item, base))
-        if len(sources) < 2:
-            continue
-        fact_aliases: set[str] = set()
-        for agg in sel.find_all(exp.AggFunc):
-            if isinstance(agg, exp.Count) and (
-                agg.this is None or isinstance(agg.this, exp.Star)
-            ):
-                if sources:
-                    fact_aliases.add(sources[0][0])
-                continue
-            for col in agg.find_all(exp.Column):
-                qual = str(col.table or "").lower()
-                if qual:
-                    fact_aliases.add(qual)
-        if not fact_aliases and sources:
-            fact_aliases.add(sources[0][0])
-        eq_keys: dict[str, set[str]] = {alias: set() for alias, _item, _base in sources if alias}
-        conds: list[Any] = [
-            join.args["on"]
-            for join in joins
-            if isinstance(join, exp.Join) and isinstance(join.args.get("on"), exp.Expression)
+        base = joined if joined in catalog else next(
+            (str(k) for k in catalog if k == bare or _bare(k) == bare), joined or bare
+        )
+        info = catalog.get(base)
+        columns = [
+            str(c.get("name") or "").lower()
+            for c in (info.get("columns") or [] if isinstance(info, Mapping) else [])
+            if isinstance(c, Mapping)
         ]
-        for join in joins:
-            if not isinstance(join, exp.Join):
-                continue
-            for uexpr in join.args.get("using") or []:
-                uname = str(getattr(uexpr, "name", uexpr) or "").strip('"').lower()
-                if uname:
-                    for alias in eq_keys:
-                        eq_keys[alias].add(uname)
-        for cond in conds:
-            for eq in cond.find_all(exp.EQ):
-                lhs, rhs = eq.this, eq.expression
-                if not isinstance(lhs, exp.Column) or not isinstance(rhs, exp.Column):
-                    continue
-                lq, rq = str(lhs.table or "").lower(), str(rhs.table or "").lower()
-                ln, rn = str(lhs.name or "").lower(), str(rhs.name or "").lower()
-                if lq in eq_keys and ln:
-                    eq_keys[lq].add(ln)
-                if rq in eq_keys and rn:
-                    eq_keys[rq].add(rn)
-        for alias, item, base in sources:
-            if not alias or alias in fact_aliases:
-                continue
-            keys = eq_keys.get(alias) or set()
+
+        def unique(keys: frozenset[str]) -> bool:
             if not keys:
-                continue
-            if _join_keys_unique_in_subquery(item, keys):
-                continue
-            if isinstance(item, exp.Alias) and _join_keys_unique_in_subquery(item.this, keys):
-                continue
-            info = catalog.get(base or "") if base else None
-            if info is None and base:
-                info = next(
-                    (
-                        catalog[k]
-                        for k in catalog
-                        if k == base or _bare(k) == _bare(base)
-                    ),
-                    None,
-                )
-            if _dim_keys_unique_in_catalog(info, keys):
-                continue
-            label = base or alias
-            key_list = ", ".join(sorted(keys))
-            refuse = (
-                f"fanout_refused: {label}.{key_list} is not unique, so an "
-                "aggregate after this join counts fact rows more than once. "
-                "Pre-aggregate the measure by the join key, or DISTINCT/"
-                "GROUP the dimension to one row per key, then join."
-            )
-            if base:
-                dup = _probe_key_duplicates(Path(warehouse), dialect, base, sorted(keys))
-                if dup is True:
-                    return refuse
-                if dup is False:
-                    continue
-            if one_row_select(item if isinstance(item, exp.Select) else sel) is True:
-                continue
-            return refuse
+                return False
+            if _dim_keys_unique_in_catalog(info, set(keys)):
+                return True
+            if measure is not None and isinstance(info, Mapping) and info.get("in_place"):
+                return measure(info, keys)
+            return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys))
+
+        return base, columns, unique
+
+    try:
+        Grain(tree, _table, lambda sel: one_row_select(sel) is True).query(tree)
+    except Fanout as fan:
+        return (
+            f"fanout_refused: {fan.table}.{fan.keys or '(no key)'} is not unique, so a total "
+            "after this join counts rows more than once. Total first, then join: add up in a "
+            "subquery grouped by the join key, then join that one-row-per-key result."
+        )
+    except Exception:  # noqa: BLE001 - a grain that cannot be worked out proves nothing
+        return "fanout_refused: this join could not be checked for repeated rows. Total first."
     return None
 
 
@@ -1386,9 +1772,16 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
     if key in state.seen_sql:
+        # What the first run was refused for is the reason. That it was sent twice is not.
+        state.repeated = state.failed
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
+    by_data = personal_output.enabled()
+    if by_data:
+        probe = personal_output.refuse_probe(state, statement, peek=peek)
+        if probe:
+            return probe[0], True, probe[1]
     statement, why, cited = _clear(state, statement)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
@@ -1419,9 +1812,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
                 return json.dumps({"error": fanout}), True, False
             state.failed = fanout
             return json.dumps({"error": fanout}), True, True
+    if not why and state.mapped.get("period_end"):
+        if reads_clock(statement, str(state.mapped.get("dialect") or "")):
+            why = f"use_the_space_date: write DATE '{state.mapped['period_end']}' for today"
     if why:
-        if state._pending_choices:
-            state.join_choices = list(state._pending_choices)
+        if why.startswith("unverified_join:no_plausible_key:"):
+            state.unlinked = why
         state.sql_failures += 1
         state.failed = why
         fix = join_help(why)
@@ -1429,6 +1825,21 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             # One more turn: the refusal is about the statement's shape.
             return json.dumps({"error": why, "how_to_fix": fix}), True, state.sql_failures > 2
         return json.dumps({"error": why}), True, state.sql_failures > 1
+    refused = _unread_cells(
+        state,
+        peek=peek,
+        find=lambda told: lake_finding(
+            statement,
+            Path(state.mapped["path"]),
+            grantable=state.grants,
+            dialect=state.mapped["dialect"],
+            told=told,
+        ),
+        sql=statement,
+        key=key,
+    )
+    if refused:
+        return refused
     if not peek:
         from dms_executor.value_lookalikes import left_out
 
@@ -1447,18 +1858,51 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             state.failed = "value_lookalike"
             hint = " ".join(item.hint() for item in state.lookalikes)
             return json.dumps({"error": hint}), True, False
+        from dms_executor.shared_names import split_names
+
+        state.shared_names = split_names(
+            statement,
+            state.mapped["path"],
+            grantable=state.grants,
+            dialect=state.mapped["dialect"],
+        )
+        if state.shared_names and not state.shared_told:
+            state.shared_told = True
+            state.repeat_ok = True
+            state.seen_sql.discard(key)
+            state.failed = "shared_name"
+            hint = " ".join(item.hint() for item in state.shared_names)
+            return json.dumps({"error": hint}), True, False
+        from dms_executor.row_notices import lake_notices
+
+        told = _tell_once(
+            state,
+            key,
+            lake_notices(
+                statement,
+                Path(state.mapped["path"]),
+                grantable=state.grants,
+                dialect=state.mapped["dialect"],
+            ),
+        )
+        if told:
+            return told, True, False
     try:
         # A peek's rows are never served, so nothing could ever fetch a stored copy.
         result, err = _execute(
-            state.mapped["path"], state.mapped["dialect"], statement, store=not peek
+            state.mapped["path"],
+            state.mapped["dialect"],
+            statement,
+            # DMS_PII_BY_DATA stores the rows after the personal outputs are withheld.
+            store=not peek and not by_data,
         )
     except Exception as exc:  # noqa: BLE001
-        err = f"{type(exc).__name__}: {str(exc)[:400]}"
+        err = database_error(exc, statement, state.mapped["dialect"])
         result = None
     state.executes += 1
     if err or result is None:
         state.sql_failures += 1
-        state.failed = err or "execute_failed"
+        state.failed = personal_output.error_text(state, statement, err or "execute_failed")
         stop = state.sql_failures > 1
         return json.dumps({"error": state.failed}), True, stop
     rows = result["rows"]
@@ -1469,8 +1913,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "empty_result"
         empty = {"columns": result["columns"], "rows": [], "row_count": 0}
         return json.dumps(empty), True, True
-    lineage = _output_lineage(state, statement)
-    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
+    rows, masked, lineage = mask_result(state, statement, rows)
     if not rows:
         state.sql_failures += 1
         state.sql = statement
@@ -1491,13 +1934,27 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             True,
             stop,
         )
+    if by_data and not peek:
+        nothing = personal_output.nothing_left(state)
+        if nothing:
+            return nothing, True, True
+        from dms_executor.result_store import store_rows
+
+        kept = store_rows(list(result["columns"]), rows, sql=statement)
+        result = {**result, "result": kept.public()}
+    elif UNMASK_ALL in state.unmask_columns and result.get("result") and rows != result["rows"]:
+        # The result handle must not give back what the answer withheld.
+        from dms_executor.result_store import store_rows
+
+        again = store_rows(list(result["columns"]), rows, sql=statement)
+        result = {**result, "result": again.public()}
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
     state.owners = {key: _owners(key, lineage) for key in result["columns"]}
     state.result = result.get("result")
     state.join_basis = list(state._pending_basis)
-    state.join_choices = []
+    state.unlinked = ""
     state.failed = ""
     preview_rows = _compose_rows_preview(masked)
     payload = {
@@ -1509,7 +1966,79 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         "result_id": (result.get("result") or {}).get("id"),
         "truncated": False,
     }
+    if not peek:
+        refused = answer_check.apply(
+            state, statement, result["columns"], preview_rows, len(rows)
+        )
+        if refused:
+            return refused
     return json.dumps(payload, default=str), False, True
+
+
+def _tell_once(state: _Loop, key: str, behind: Behind) -> str:
+    """ROW-NOTICE-01: tell the writer what the rows hold, once. Empty: go on.
+
+    The same SQL again is the writer's decision, and the notice goes beside the answer.
+    """
+    state.notices = list(behind.notices)
+    state.stored_codes = behind.codes
+    if not state.notices or state.notice_told:
+        return ""
+    state.notice_told = True
+    state.repeat_ok = True
+    state.seen_sql.discard(key)
+    state.failed = state.notices[0].name
+    return json.dumps({"error": " ".join(item.hint() for item in state.notices)})
+
+
+def _unread_cells(
+    state: _Loop,
+    *,
+    peek: bool,
+    find: Callable[[Finding | None], Finding | None],
+    sql: str,
+    key: str,
+) -> tuple[str, bool, bool] | None:
+    """PARSE-COVERAGE-02 (dms#947): refuse a figure that leaves a filled cell out.
+
+    The writer is told once which cells, and writes again. A second refusal ends the ask,
+    and the person gets the count, the examples and the choices (``_unread_envelope``).
+    """
+    if not parse_coverage.enabled():
+        return None
+    state.left_out = None
+    try:
+        found = find(state.unread_told)
+    except parse_coverage.Unchecked as exc:
+        state.sql_failures += 1
+        state.failed = parse_coverage.unchecked_reason(exc.output)
+        return json.dumps({"error": state.failed}), True, state.sql_failures > 1
+    if found is None:
+        if not peek:
+            state.unread = None
+        return None
+    if state.may_leave_out and found.can_leave_out:
+        state.left_out = found
+        return None
+    if found.kind == "undecided":
+        # Every cell was read. The writer hears once that M may be a size, and whatever it
+        # then sends is served with a line that says how M was read.
+        if not peek and not (found.as_size or state.undecided_told or state.picked):
+            state.undecided_told = state.repeat_ok = True
+            state.seen_sql.discard(key)
+            state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
+            return json.dumps({"error": found.hint()}), True, False
+        if not peek:
+            state.unread, state.left_out = None, found
+        return None
+    state.failed = parse_coverage.REASON_NO_PARSEABLE_VALUE
+    told = json.dumps({"error": found.hint()})
+    if peek:
+        return told, True, False
+    again = state.unread_told is not None
+    state.unread, state.unread_sql = found, sql
+    state.unread_told = state.unread_told or found
+    return told, True, again
 
 
 def _no_data_total(sql: str, dialect: str | None, rows: Sequence[Mapping[str, Any]]) -> bool:
@@ -1530,6 +2059,26 @@ def _no_data_total(sql: str, dialect: str | None, rows: Sequence[Mapping[str, An
     return any(item.find(exp.AggFunc) for item in root.expressions)
 
 
+def _dry_run(state: _Loop, sql: str) -> tuple[str, bool]:
+    """``run_sql`` with every check, leaving the answer state as it was.
+
+    A statement that reaches an ungranted table stays noted on the state.
+    """
+    failures = state.sql_failures
+    payload, is_error, _done = _run_sql(state, sql, peek=True)
+    if state.stopped_ungranted:
+        return payload, is_error
+    state.rows = state.rows_masked = state.result = state.sql = None
+    state.reads = ()
+    state.join_basis, state._pending_basis = [], []
+    state.unlinked = ""
+    state.failed = ""
+    state.sql_failures = failures
+    # A checked statement may still be sent to run_sql as the answer.
+    state.seen_sql.discard(" ".join(sql.split()).casefold())
+    return payload, is_error
+
+
 def _peek_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     """Run a lookup through every ``run_sql`` check without making it the answer.
 
@@ -1540,18 +2089,9 @@ def _peek_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     if state.peeks >= MAX_PEEKS:
         return json.dumps({"error": "peek_cap: call run_sql for the answer"}), True, False
     state.peeks += 1
-    failures = state.sql_failures
-    payload, is_error, _done = _run_sql(state, sql, peek=True)
+    payload, is_error = _dry_run(state, sql)
     if state.stopped_ungranted:
         return payload, is_error, True
-    state.rows = state.rows_masked = state.result = state.sql = None
-    state.reads = ()
-    state.join_basis, state._pending_basis = [], []
-    state.join_choices, state._pending_choices = [], []
-    state.failed = ""
-    state.sql_failures = failures
-    # A peeked statement may still be sent to run_sql as the answer.
-    state.seen_sql.discard(" ".join(sql.split()).casefold())
     if not is_error:
         body = json.loads(payload)
         body["rows"] = body["rows"][:PEEK_ROWS]
@@ -1573,12 +2113,7 @@ def _compose_rows_preview(masked: Sequence[Mapping[str, Any]]) -> list[dict[str,
 def _try_deterministic_compose(state: _Loop) -> bool:
     from decimal import Decimal
 
-    from dms_executor.plain_figures import (
-        _TABLE_SENTENCE,
-        _number,
-        narrative_from_rows,
-        recover,
-    )
+    from dms_executor.plain_figures import _number, recover
 
     rows = state.rows or []
     if len(rows) != 1 or len(rows[0]) != 1:
@@ -1594,8 +2129,8 @@ def _try_deterministic_compose(state: _Loop) -> bool:
         return False
     if Decimal("0") < abs(number) < Decimal("1"):
         return False
-    summary = narrative_from_rows(rows, masked, question=state.question)
-    if not summary or summary == _TABLE_SENTENCE:
+    if not answer_declared.scalar_sentence(state, number):
+        # Nothing says in words what this figure is, so the model words it next.
         return False
     return recover(state)
 
@@ -1651,6 +2186,8 @@ def _compose(state: _Loop, chat: Chat) -> float:
     )
     reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     _note_model(state, reply)
+    if answer_declared.on_answer(state, reply):
+        return _cost(reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
         # A check that cannot run fails closed: settle dropped the answer.
@@ -1677,6 +2214,8 @@ def _compose(state: _Loop, chat: Chat) -> float:
         state.failed = first_fail
         return _cost(reply) + spent
     _note_model(state, repair)
+    if answer_declared.on_answer(state, repair):
+        return _cost(reply) + _cost(repair) + spent
     ok, again = settle(state, repair, chat)
     if ok:
         # The repair passed the same checks as a first answer, so the first
@@ -1764,6 +2303,15 @@ def clear_kept_sql(
         unmask_columns=set(),
     )
     statement, why, _cited = _clear(state, sql.strip())
+    if not why:
+        why = join_fanout_reason(
+            statement, warehouse, str(mapped.get("dialect") or ""), tables=mapped.get("tables")
+        )
+    if not why and parse_coverage.enabled():
+        # New rows may hold a cell the kept cast cannot read (dms#947).
+        why = parse_coverage.no_parseable_value_reason(
+            statement, warehouse, grantable=grantable, dialect=str(mapped.get("dialect") or "")
+        )
     return statement, why
 
 
@@ -1771,7 +2319,6 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     from dms_executor.ai_floor_direct import check_sql
 
     state._pending_basis = []
-    state._pending_choices = []
     why = check_sql(sql, state.mapped["dialect"], state.grants)
     cited: list[str] = []
     if why and why.startswith("ungranted"):
@@ -1779,13 +2326,12 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
         return why, cited
     if why:
         return why, cited
-    join, bases, choices = _evaluate_join_and_union(
+    join, bases = _evaluate_join_and_union(
         sql,
         space_id=state.space_id,
         mapped=state.mapped,
     )
     if join:
-        state._pending_choices = choices
         return join, []
     state._pending_basis = bases
     lookup = _lookup_name_reason(sql, state.mapped)
@@ -1865,24 +2411,292 @@ def _resolve_table_name(tables: Mapping[str, Any], raw: str) -> str | None:
     return None
 
 
+#: (name, child, columns, parent, parent columns, per-column transform).
+_Declared = tuple[str, str, list[str], str, list[str], list[str]]
+
+
+def _declared_links(space_id: str) -> list[_Declared]:
+    """Stored ontology links and approved ones.
+
+    Raises when the stored ontology cannot be read and nothing is approved.
+    """
+    from dms_executor.link_propose import approved_links
+    from dms_executor.space_ontology import load_space_ontology
+
+    approved = approved_links(space_id)
+    try:
+        stored = load_space_ontology(space_id)
+    except Exception:
+        if not approved:
+            raise
+        stored = None
+    found: list[_Declared] = [
+        (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns), [])
+        for name, k in (stored.links.items() if stored is not None else ())
+    ]
+    seen = {(c, tuple(a), p, tuple(b)) for _n, c, a, p, b, _t in found}
+    for lk in approved:
+        row = (
+            str(lk.get("name") or ""),
+            str(lk.get("from_object") or ""),
+            [str(c) for c in lk.get("from_columns") or []],
+            str(lk.get("to_object") or ""),
+            [str(c) for c in lk.get("to_columns") or []],
+            [str(t or "") for t in lk.get("from_transforms") or []],
+        )
+        if any(row[5]) or (row[1], tuple(row[2]), row[3], tuple(row[4])) not in seen:
+            found.append(row)
+    return found
+
+
 def _stored_links_key(space_id: str | None) -> str:
     """The Space's verified links as they are now, so a revoked link drops the cached map."""
     if not space_id:
         return ""
     try:
-        from dms_executor.space_ontology import load_space_ontology
-
-        stored = load_space_ontology(space_id)
+        return repr(sorted(_declared_links(space_id)))
     except Exception as exc:  # noqa: BLE001 - _build_draft_links reads it again and copes
         return type(exc).__name__
-    if stored is None:
-        return ""
-    return repr(
-        sorted(
-            (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns))
-            for name, k in stored.links.items()
+
+
+def _unique_now(db: Any, table: str, columns: Sequence[str]) -> bool:
+    """True when ``columns`` name one row each in ``table`` as it is now. Doubt: False.
+
+    A row with a NULL in the key matches no equality join, so it repeats nothing:
+    a salesman code that most staff leave empty is still a key to the salesmen.
+    """
+    names = ['"' + str(c).replace('"', '""') + '"' for c in columns]
+    quoted = ", ".join(names)
+    filled = " AND ".join(f"{name} IS NOT NULL" for name in names)
+    ref = db._ref(table)
+    try:
+        total = db.con.execute(f"SELECT COUNT(*) FROM {ref} WHERE {filled}").fetchone()[0]
+        distinct = db.con.execute(
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref} WHERE {filled}) AS k"
+        ).fetchone()[0]
+    except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
+        return False
+    return int(total) == int(distinct)
+
+
+#: A virtual column: the month of ``column``, written the way ``form`` says.
+_MONTH = "@month"
+
+
+def _month_of(node: Any) -> tuple[Any, str] | None:
+    """(column, form) when ``node`` is the month of one column, else None.
+
+    ``text`` is 'YYYY-MM'. ``date`` is the first day of the month. No other
+    format or length is read as a month.
+    """
+    from sqlglot import exp
+
+    def _plain(cur: Any, *also: type) -> Any:
+        # A cast to DATE or to text keeps the month; no other cast is read through.
+        plain: tuple[Any, ...] = (exp.Paren, *also)
+        while isinstance(cur, plain) or (
+            isinstance(cur, (exp.Cast, exp.TryCast))
+            and cur.args["to"].is_type("date", *exp.DataType.TEXT_TYPES)
+        ):
+            cur = cur.this
+        return cur
+
+    node = _plain(node)
+    form = "text"
+    inner: Any = None
+    if isinstance(node, exp.TimeToStr):
+        inner, fmt = node.this, node.args.get("format")
+        if isinstance(inner, exp.Literal):  # strftime(format, column)
+            inner, fmt = fmt, inner
+        if not isinstance(fmt, exp.Literal) or fmt.name != "%Y-%m":
+            return None
+    elif isinstance(node, exp.Substring):
+        start, length = node.args.get("start"), node.args.get("length")
+        if (
+            not isinstance(start, exp.Literal)
+            or not isinstance(length, exp.Literal)
+            or (start.name, length.name) != ("1", "7")
+        ):
+            return None
+        inner = node.this
+    elif isinstance(node, exp.Left):
+        length = node.expression
+        if not isinstance(length, exp.Literal) or length.name != "7":
+            return None
+        inner = node.this
+    elif isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
+        unit = node.args.get("unit")
+        if unit is None or str(unit.name).upper() != "MONTH":
+            return None
+        inner, form = node.this, "date"
+    else:
+        return None
+    inner = _plain(inner, exp.TsOrDsToTimestamp)
+    return (inner, form) if isinstance(inner, exp.Column) else None
+
+
+def _quoted(column: str) -> str:
+    return '"' + str(column).replace('"', '""') + '"'
+
+
+def _month_text(dialect: str, column: str) -> str | None:
+    """SQL giving 'YYYY-MM' of ``column`` on this engine, or None when unknown."""
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    if dialect == "sqlite":
+        return f"strftime('%Y-%m', {column})"
+    if dialect == "postgres":
+        return f"to_char({column}, 'YYYY-MM')"
+    if dialect == SERVING_DIALECT:
+        return f"strftime(CAST({column} AS DATE), '%Y-%m')"
+    return None
+
+
+def _month_key(
+    db: Any,
+    tables: dict[str, dict[str, Any]],
+    child: str,
+    ccols: Sequence[str],
+    transforms: Sequence[str],
+    parent: str,
+    pcols: Sequence[str],
+) -> tuple[list[tuple[str, str]], int, int] | None:
+    """(column pairs, rows with a parent row, rows) for a link with month parts.
+
+    None when it cannot be used: a transform we do not read, a child column that
+    is no date, a parent month not written as a month, or a query that fails.
+    """
+    kinds = {
+        t: {str(c["name"]).lower(): str(c["type"]).upper() for c in info["columns"]}
+        for t, info in ((child, tables[child.lower()]), (parent, tables[parent.lower()]))
+    }
+    pairs: list[tuple[str, str]] = []
+    on: list[str] = []
+    cref, pref = db._ref(child), db._ref(parent)
+    try:
+        for ccol, how, pcol in zip(ccols, transforms, pcols, strict=True):
+            c, p = f"c.{_quoted(ccol)}", f"p.{_quoted(pcol)}"
+            if not how:
+                pairs.append((ccol.lower(), pcol.lower()))
+                on.append(f"{c} = {p}")
+                continue
+            ctype = kinds[child].get(ccol.lower(), "")
+            ptype = kinds[parent].get(pcol.lower(), "")
+            # A time zone would move rows across a month end.
+            if how != "month" or not ctype.startswith(("DATE", "TIMESTAMP")) or "ZONE" in ctype:
+                return None
+            month = _month_text(db.dialect, c)
+            if month is None:
+                return None
+            if ptype.startswith("DATE"):
+                bad = db.con.execute(
+                    f"SELECT COUNT(*) FROM {pref} AS p WHERE {p} IS NOT NULL "
+                    f"AND CAST({p} AS VARCHAR) NOT LIKE '%-01'"
+                ).fetchone()[0]
+                form, other = "date", _month_text(db.dialect, p)
+            else:
+                shape = "[0-9]" * 4 + "-" + "[0-9]" * 2
+                match = {
+                    "sqlite": f"{p} GLOB '{shape}'",
+                    "postgres": f"{p} ~ '^{shape}$'",
+                }.get(db.dialect, f"regexp_full_match({p}, '{shape}')")
+                bad = db.con.execute(
+                    f"SELECT COUNT(*) FROM {pref} AS p WHERE {p} IS NOT NULL AND NOT ({match})"
+                ).fetchone()[0]
+                form, other = "text", p
+            if int(bad):
+                return None
+            pairs.append((f"{_MONTH}:{form}:{ccol.lower()}", pcol.lower()))
+            on.append(f"{month} = {other}")
+        total = int(db.con.execute(f"SELECT COUNT(*) FROM {cref}").fetchone()[0])
+        matched = int(
+            db.con.execute(
+                f"SELECT COUNT(*) FROM {cref} AS c WHERE EXISTS "
+                f"(SELECT 1 FROM {pref} AS p WHERE {' AND '.join(on)})"
+            ).fetchone()[0]
         )
-    )
+    except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
+        return None
+    return pairs, matched, total
+
+
+def _key_words(child: str, parent: str, pairs: Iterable[tuple[str, str]]) -> str:
+    said = []
+    for a, b in pairs:
+        left = f"month({child}.{a.split(':', 2)[2]})" if a.startswith(_MONTH) else f"{child}.{a}"
+        said.append(f"{left} = {parent}.{b}")
+    return " AND ".join(said)
+
+
+def _composite_links(
+    db: Any, tables: dict[str, dict[str, Any]], *, space_id: str | None
+) -> list[dict[str, Any]]:
+    """Declared links on several columns, or on the month of one.
+
+    ``usable`` when the parent key is unique now and, for a month key, every child
+    row has its parent row (a row without one would drop out of a total). A join
+    is allowed on a usable key only when it equates every part of it. ``partial``
+    names the parent columns that do not identify a row alone.
+    """
+    if not space_id or len(tables) < 2:
+        return []
+    try:
+        declared = _declared_links(space_id)
+    except Exception:  # noqa: BLE001 - no stored ontology, no composite key
+        return []
+    out: list[dict[str, Any]] = []
+    for name, from_object, ccols, to_object, pcols, transforms in declared:
+        child = _resolve_table_name(tables, from_object)
+        parent = _resolve_table_name(tables, to_object)
+        derived = any(transforms)
+        if not child or not parent or len(ccols) != len(pcols) or (len(ccols) < 2 and not derived):
+            continue
+        partial = [c.lower() for c in pcols if not _unique_now(db, parent, [c])]
+        entry: dict[str, Any] = {
+            "child": child,
+            "parent": parent,
+            "partial": partial,
+            "usable": False,
+            "note": "",
+        }
+        unique = _unique_now(db, parent, pcols)
+        if derived:
+            kinds = [*transforms, *([""] * (len(ccols) - len(transforms)))]
+            found = _month_key(db, tables, child, ccols, kinds, parent, pcols)
+            if found is None:
+                pairs: list[tuple[str, str]] = []
+            else:
+                pairs, matched, total = found
+                covered = f"{matched} of {total} rows of {child} have a row in {parent}"
+                entry["usable"] = unique and matched == total
+                if unique and matched != total:
+                    entry["note"] = f"The declared key is not used: only {covered}."
+        else:
+            pairs = [(a.lower(), b.lower()) for a, b in zip(ccols, pcols, strict=True)]
+            entry["usable"] = unique
+        if entry["usable"]:
+            said = _key_words(child, parent, pairs)
+            entry["columns"] = [a for a, _b in pairs]
+            entry["ref_columns"] = [b for _a, b in pairs]
+            entry["basis"] = f"stored_ontology({name}: {said}{'; ' + covered if derived else ''})"
+        out.append(entry)
+    return out
+
+
+def _required_equalities(root: Any) -> Iterator[Any]:
+    """The ``=`` nodes that must hold for ``root`` to hold: reached through AND only.
+
+    One inside OR, NOT or CASE need not be true of a joined row, so it is no join key.
+    """
+    from sqlglot import exp
+
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (exp.And, exp.Paren)):
+            stack.extend(c for c in (node.args.get("expression"), node.this) if c is not None)
+        elif isinstance(node, exp.EQ):
+            yield node
 
 
 def _build_draft_links(
@@ -1909,7 +2723,13 @@ def _build_draft_links(
         show_in_schema: bool = True,
     ) -> None:
         key = (child.lower(), ccol.lower(), parent.lower(), pcol.lower())
-        if key in seen_pairs or child.lower() == parent.lower():
+        if key in seen_pairs:
+            return
+        # A table points at itself only where someone declared it (a credit note
+        # naming its invoice). A name or value overlap inside one table is not a key.
+        if child.lower() == parent.lower() and (
+            ccol.lower() == pcol.lower() or not basis.startswith(("declared_fk", "stored_ontology"))
+        ):
             return
         seen_pairs.add(key)
         links.append(
@@ -1947,28 +2767,30 @@ def _build_draft_links(
     if len(tables) < 2:
         return links
 
-    # 2. Stored Space ontology links
+    # 2. Stored Space ontology links, and the ones a steward approved
     if space_id:
         try:
-            from dms_executor.space_ontology import load_space_ontology
-
-            stored = load_space_ontology(space_id)
+            declared = _declared_links(space_id)
         except Exception:  # noqa: BLE001
-            stored = None
-        if stored is not None:
-            for lname, link in stored.links.items():
-                r_child = _resolve_table_name(tables, link.from_object)
-                r_parent = _resolve_table_name(tables, link.to_object)
-                one_col = len(link.from_columns) == 1 and len(link.to_columns) == 1
-                if r_child and r_parent and one_col:
-                    ccol, pcol = str(link.from_columns[0]), str(link.to_columns[0])
-                    _add(
-                        r_child,
-                        ccol,
-                        r_parent,
-                        pcol,
-                        f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
-                    )
+            declared = []
+        for lname, from_object, from_columns, to_object, to_columns, transforms in declared:
+            if any(transforms):
+                continue
+            r_child = _resolve_table_name(tables, from_object)
+            r_parent = _resolve_table_name(tables, to_object)
+            if not r_child or not r_parent or len(from_columns) != 1 or len(to_columns) != 1:
+                continue
+            ccol, pcol = from_columns[0], to_columns[0]
+            # A link the data no longer bears out would repeat rows. Measured each build.
+            if not _unique_now(db, r_parent, [pcol]):
+                continue
+            _add(
+                r_child,
+                ccol,
+                r_parent,
+                pcol,
+                f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
+            )
 
     # 3. Profile primary/grouped tables for uniqueness and value overlap
     primary_items = [
@@ -2208,61 +3030,34 @@ def _unwrap_col_expr(node: Any) -> Any:
     from sqlglot import exp
 
     cur = node
-    while isinstance(
-        cur,
-        (exp.Paren, exp.Cast, exp.TryCast, exp.Lower, exp.Upper, exp.Trim, exp.Coalesce),
+    while isinstance(cur, (exp.Paren, exp.Cast, exp.TryCast, exp.Lower, exp.Upper, exp.Trim)) or (
+        # A fallback to another column is a different value on the rows with none.
+        isinstance(cur, exp.Coalesce)
+        and all(isinstance(e, exp.Literal) for e in cur.expressions)
     ):
         cur = cur.this
     return cur
 
 
-def _candidate_key_choices(
-    left_table: str, right_table: str, mapped: Mapping[str, Any]
-) -> list[dict[str, str]]:
-    tables = mapped.get("tables")
-    if not isinstance(tables, Mapping):
-        return []
-    linfo = tables.get(left_table.lower())
-    rinfo = tables.get(right_table.lower())
-    if not isinstance(linfo, Mapping) or not isinstance(rinfo, Mapping):
-        return []
-    lname = str(linfo.get("name") or left_table)
-    rname = str(rinfo.get("name") or right_table)
-    pairs: list[tuple[int, str, str]] = []
-    for lc in linfo.get("columns") or []:
-        if not isinstance(lc, Mapping):
-            continue
-        lcol = str(lc.get("name") or "").strip()
-        if not lcol or lcol in _PROVENANCE_COLS:
-            continue
-        for rc in rinfo.get("columns") or []:
-            if not isinstance(rc, Mapping):
-                continue
-            rcol = str(rc.get("name") or "").strip()
-            if not rcol or rcol in _PROVENANCE_COLS:
-                continue
-            if not _types_ok(str(lc.get("type") or ""), str(rc.get("type") or "")):
-                continue
-            prio = (
-                0
-                if lcol.lower() == rcol.lower()
-                else (1 if (_is_key_col_name(lcol) or _is_key_col_name(rcol)) else 2)
-            )
-            pairs.append((prio, lcol, rcol))
-    pairs.sort()
-    choices: list[dict[str, str]] = []
-    for _prio, lcol, rcol in pairs[:4]:
-        expr = f"{lname}.{lcol} = {rname}.{rcol}"
-        choices.append(
-            {
-                "label": f"Join on {expr}",
-                "sql_preview": f"SELECT * FROM {lname} JOIN {rname} ON {expr}",
-            }
-        )
-    if not choices:
-        expr = f"{lname} x {rname}"
-        choices.append({"label": f"Specify join key for {expr}", "sql_preview": ""})
-    return choices
+_Origin = tuple[str, str]
+
+
+class _Source(NamedTuple):
+    """One thing a SELECT reads from, and the base column behind each of its names."""
+
+    alias: str
+    tables: set[str]
+    cols: dict[str, _Origin | None]
+    open: bool
+    single: bool
+
+
+def _is_outer_join(join: Any) -> bool:
+    side = str(join.args.get("side") or "").upper()
+    kind = str(join.args.get("kind") or "").upper()
+    method = str(join.args.get("method") or "").upper()
+    # SEMI, ANTI, ASOF and the like are held to the stricter rule too.
+    return bool(side or method) or kind not in ("", "INNER", "CROSS")
 
 
 def _evaluate_join_and_union(
@@ -2270,10 +3065,13 @@ def _evaluate_join_and_union(
     *,
     space_id: str | None,
     mapped: Mapping[str, Any],
-) -> tuple[str | None, list[str], list[dict[str, str]]]:
-    """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis."""
-    if not _JOIN_OR_UNION_RE.search(sql):
-        return None, [], []
+) -> tuple[str | None, list[str]]:
+    """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis.
+
+    A join key is an allowlist: a bare column equal to a bare column, in a condition
+    that must hold. The one other shape is a CAST between a number and text that is
+    one-to-one on the data now. A comma join and a subquery are checked the same way.
+    """
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -2284,7 +3082,7 @@ def _evaluate_join_and_union(
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001
-        return ("unverified_join:parse" if space_id else None), [], []
+        return ("unverified_join:parse" if space_id else None), []
 
     raw_tables = mapped.get("tables")
     tables: Mapping[str, Any] = raw_tables if isinstance(raw_tables, Mapping) else {}
@@ -2348,7 +3146,7 @@ def _evaluate_join_and_union(
     phys_tables: set[str] = set()
     for t in tree.find_all(exp.Table):
         if not isinstance(t.this, exp.Identifier):
-            return ("unverified_join:table_function" if space_id else None), [], []
+            return ("unverified_join:table_function" if space_id else None), []
         if not t.db and not t.catalog and str(t.name).lower() in ctes:
             continue
         ct = _canon_table(t)
@@ -2357,7 +3155,7 @@ def _evaluate_join_and_union(
 
     has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
     if len(phys_tables) < 2 and not has_join:
-        return None, bases, []
+        return None, bases
 
     # Build lookup index of plausible links
     direct_basis: dict[tuple[str, str, str, str], str] = {}
@@ -2379,9 +3177,33 @@ def _evaluate_join_and_union(
         parent_target_of.setdefault((c_low, cc_low), set()).add((p_low, pc_low))
         parent_target_of.setdefault((p_low, pc_low), set()).add((p_low, pc_low))
 
+    composite: list[tuple[str, str, frozenset[tuple[str, str]], str]] = []
+    #: (table, other table) -> columns of the other that do not name a row alone.
+    partial: dict[tuple[str, str], set[str]] = {}
+    for lk in mapped.get("composite_links") or ():
+        c_low, p_low = str(lk["child"]).lower(), str(lk["parent"]).lower()
+        partial.setdefault((c_low, p_low), set()).update(lk.get("partial") or ())
+        if not lk.get("usable", True):
+            continue
+        cols = frozenset(
+            (str(a).lower(), str(b).lower())
+            for a, b in zip(lk["columns"], lk["ref_columns"], strict=True)
+        )
+        composite.append((c_low, p_low, cols, str(lk["basis"])))
+        pairs_with_any_link.setdefault(frozenset({c_low, p_low}), []).append(
+            _key_words(str(lk["child"]), str(lk["parent"]), sorted(cols))
+        )
+
     def _match_col_pair(t1: str, c1: str, t2: str, c2: str) -> str | None:
+        # Two rows of one month are not the same row: a month is only ever matched
+        # against the parent column a declared key names (below).
+        if c1.startswith(_MONTH) or c2.startswith(_MONTH):
+            return None
         if t1 == t2 and c1 == c2:
             return f"self_key({t1}.{c1})"
+        # One part of a longer declared key: rows would repeat, whatever a name match says.
+        if c2 in partial.get((t1, t2), ()) or c1 in partial.get((t2, t1), ()):
+            return None
         hit = direct_basis.get((t1, c1, t2, c2))
         if hit:
             return hit
@@ -2391,181 +3213,325 @@ def _evaluate_join_and_union(
             return f"shared_parent_key({t1}.{c1} = {t2}.{c2} via {pt}.{pc})"
         return None
 
-    def _resolve_source(
-        item: exp.Expression, depth: int = 0
-    ) -> tuple[set[str], dict[str, list[tuple[str, str]]], bool]:
-        """Return ``(base_tables, {out_col: [(base_table, base_col)]}, is_single_row)``."""
-        if depth > 8:
-            return set(), {}, False
-        cur = item
-        if isinstance(cur, exp.Alias):
-            cur = cur.this
-        while isinstance(cur, exp.Paren):
-            cur = cur.this
-        if isinstance(cur, exp.Subquery):
-            inner = cur.this
-            if isinstance(inner, exp.Table):
-                cur = inner
-            elif isinstance(inner, exp.Expression):
-                return _resolve_query_cols(inner, depth + 1)
-        if isinstance(cur, exp.Table):
-            if not cur.db and not cur.catalog and str(cur.name).lower() in ctes:
-                return _resolve_query_cols(ctes[str(cur.name).lower()], depth + 1)
-            ct = _canon_table(cur)
-            if not ct:
-                return set(), {}, False
-            tinfo = tables.get(ct)
-            cmap: dict[str, list[tuple[str, str]]] = {}
-            if isinstance(tinfo, Mapping):
-                for col in tinfo.get("columns") or []:
-                    if isinstance(col, Mapping) and col.get("name"):
-                        cn = str(col["name"]).lower()
-                        cmap[cn] = [(ct, cn)]
-            return {ct}, cmap, False
-        if isinstance(cur, (exp.Select, exp.Union)):
-            return _resolve_query_cols(cur, depth + 1)
-        return set(), {}, False
+    def _column_type(table: str, column: str) -> str:
+        info = tables.get(table)
+        for col in (info.get("columns") or []) if isinstance(info, Mapping) else []:
+            if isinstance(col, Mapping) and str(col.get("name") or "").lower() == column:
+                return str(col.get("type") or "")
+        return ""
 
-    def _resolve_query_cols(
-        q: exp.Expression, depth: int
-    ) -> tuple[set[str], dict[str, list[tuple[str, str]]], bool]:
-        if depth > 8:
-            return set(), {}, False
+    proofs: dict[tuple[str, str, str], bool] = {}
+
+    def _one_to_one(table: str, column: str, target: str) -> bool:
+        """Every stored value comes back unchanged from a cast to ``target``."""
+        key = (table, column, target)
+        if key not in proofs:
+            info = tables.get(table)
+            name = str(info["name"]) if isinstance(info, Mapping) else table
+            col = _quote_ident(column)
+            probe = (
+                f"SELECT 1 AS n FROM {_quote_table(name)} WHERE {col} IS NOT NULL AND "
+                f"TRY_CAST(TRY_CAST({col} AS {target}) AS VARCHAR) "
+                f"IS DISTINCT FROM CAST({col} AS VARCHAR) LIMIT 1"
+            )
+            path = mapped.get("path")
+            proofs[key] = False
+            if path is not None:
+                try:
+                    result, err = _execute(Path(path), dialect_raw, probe)
+                    proofs[key] = not err and result is not None and not result.get("rows")
+                except Exception:  # noqa: BLE001 - a cast that cannot be measured is no key
+                    pass
+        return proofs[key]
+
+    def _key_parts(node: exp.Expression) -> tuple[exp.Column | None, str]:
+        """``(column, cast target)`` when ``node`` may be a join key, else ``(None, "")``."""
+        while isinstance(node, exp.Paren):
+            node = node.this
+        target = ""
+        if isinstance(node, (exp.Cast, exp.TryCast)):
+            to = node.args.get("to")
+            if not isinstance(to, exp.DataType):
+                return None, ""
+            if to.is_type(*exp.DataType.TEXT_TYPES):
+                target = "VARCHAR"
+            elif to.is_type(*exp.DataType.INTEGER_TYPES):
+                target = to.sql(dialect=SERVING_DIALECT)
+            else:
+                return None, ""
+            node = node.this
+            while isinstance(node, exp.Paren):
+                node = node.this
+        return (node, target) if isinstance(node, exp.Column) else (None, "")
+
+    # A column resolves to exactly one base column or to None, which is never a key.
+    # A source is ``open`` when the names it offers cannot all be known.
+    def _lookup(col: exp.Column, sources: Sequence[_Source]) -> tuple[int, _Origin] | None:
+        qual, name = str(col.table or "").lower(), col.name.lower()
+        if qual:
+            named = [i for i, src in enumerate(sources) if src.alias == qual]
+            if len(named) != 1:
+                return None
+            origin = sources[named[0]].cols.get(name)
+        else:
+            if any(src.open for src in sources):
+                return None
+            named = [i for i, src in enumerate(sources) if name in src.cols]
+            if len(named) != 1:
+                return None
+            origin = sources[named[0]].cols[name]
+        return None if origin is None else (named[0], origin)
+
+    def _side_of(
+        node: exp.Expression, sources: Sequence[_Source]
+    ) -> tuple[int, _Origin, str] | None:
+        """``(source, base column, cast)`` for one side of a key, else None."""
+        month = _month_of(node)
+        if month is not None:
+            found = _lookup(month[0], sources)
+            if found is None or found[1][1].startswith("@"):
+                return None
+            table, column = found[1]
+            return found[0], (table, f"{_MONTH}:{month[1]}:{column}"), ""
+        col, target = _key_parts(node)
+        found = _lookup(col, sources) if col is not None else None
+        return None if found is None else (found[0], found[1], target)
+
+    def _resolve_source(item: exp.Expression, depth: int = 0) -> _Source:
+        cur = item
+        while isinstance(cur, (exp.Alias, exp.Paren)):
+            cur = cur.this
+        alias = str(item.alias_or_name or "").lower()
+        unknown = _Source(alias, set(), {}, True, False)
+        if depth > 8 or cur.args.get("joins") or cur.args.get("pivots"):
+            return unknown
+        given = cur.args.get("alias")
+        renamed = isinstance(given, exp.TableAlias) and bool(given.columns)
+        if isinstance(cur, exp.Table):
+            name = str(cur.name).lower()
+            if not cur.db and not cur.catalog and name in ctes:
+                declared = ctes[name].parent
+                columns = declared.args.get("alias") if declared is not None else None
+                renamed = renamed or (
+                    isinstance(columns, exp.TableAlias) and bool(columns.columns)
+                )
+                out = _resolve_query(ctes[name], depth + 1)
+            else:
+                ct = _canon_table(cur)
+                info = tables.get(ct) if ct else None
+                if not ct or not isinstance(info, Mapping):
+                    return _Source(alias, {ct} if ct else set(), {}, True, False)
+                cols: dict[str, _Origin | None] = {
+                    str(c["name"]).lower(): (ct, str(c["name"]).lower())
+                    for c in info.get("columns") or []
+                    if isinstance(c, Mapping) and c.get("name")
+                }
+                out = _Source(alias, {ct}, cols, False, False)
+        elif isinstance(cur, exp.Subquery):
+            if cur.this.args.get("pivots"):
+                return unknown
+            out = _resolve_query(cur.this, depth + 1)
+        elif isinstance(cur, (exp.Select, exp.Union)):
+            out = _resolve_query(cur, depth + 1)
+        else:
+            return unknown
+        if renamed:
+            # A column list renames by position, so no name says which column it is.
+            return _Source(alias, out.tables, {}, True, out.single)
+        return _Source(alias, out.tables, out.cols, out.open, out.single)
+
+    def _sources(select: exp.Select, depth: int) -> list[_Source]:
+        frm = select.args.get("from") or select.args.get("from_")
+        items: list[exp.Expression] = []
+        if isinstance(frm, exp.From) and frm.this is not None:
+            items = [frm.this, *frm.expressions]
+        items += [j.this for j in select.args.get("joins") or [] if j.this is not None]
+        return [_resolve_source(item, depth) for item in items]
+
+    def _resolve_query(q: exp.Expression, depth: int) -> _Source:
         while isinstance(q, (exp.Paren, exp.Subquery)):
             q = q.this
+        if depth > 8 or q.args.get("pivots"):
+            return _Source("", set(), {}, True, False)
         if isinstance(q, exp.Union):
-            lt, lc, _l1 = _resolve_query_cols(q.this, depth + 1)
-            rt, rc, _r1 = _resolve_query_cols(q.expression, depth + 1)
-            merged: dict[str, list[tuple[str, str]]] = {}
-            for k in set(lc) | set(rc):
-                merged[k] = list(dict.fromkeys([*lc.get(k, ()), *rc.get(k, ())]))
-            return lt | rt, merged, False
+            left, right = _resolve_query(q.this, depth + 1), _resolve_query(q.expression, depth + 1)
+            lnames = [str(p.alias_or_name or "").lower() for p in getattr(q.this, "selects", [])]
+            rnames = [
+                str(p.alias_or_name or "").lower() for p in getattr(q.expression, "selects", [])
+            ]
+            both = left.tables | right.tables
+            if "*" in lnames + rnames or q.args.get("by_name") or len(lnames) != len(rnames):
+                return _Source("", both, {}, True, False)
+            # Arms line up by position. A key only when both are the same base column.
+            cols: dict[str, _Origin | None] = {}
+            for ln, rn in zip(lnames, rnames, strict=True):
+                same = left.cols.get(ln) == right.cols.get(rn)
+                cols[ln] = left.cols.get(ln) if same and ln not in cols else None
+            return _Source("", both, cols, False, False)
         if not isinstance(q, exp.Select):
-            return set(), {}, False
-        frm = q.args.get("from") or q.args.get("from_")
-        joins = list(q.args.get("joins") or [])
-        if frm is None and not joins:
-            return set(), {}, True
-        src_items: list[exp.Expression] = []
-        if isinstance(frm, exp.From) and frm.this is not None:
-            src_items.append(frm.this)
-            src_items.extend(frm.expressions)
-        for j in joins:
-            if isinstance(j, exp.Join) and j.this is not None:
-                src_items.append(j.this)
-        by_alias: dict[str, dict[str, list[tuple[str, str]]]] = {}
-        all_bt: set[str] = set()
-        for s_it in src_items:
-            al = str(s_it.alias_or_name or "").lower()
-            bt, cm, _sr = _resolve_source(s_it, depth + 1)
-            all_bt |= bt
-            by_alias[al] = cm
-        out_map: dict[str, list[tuple[str, str]]] = {}
+            return _Source("", set(), {}, True, False)
+        sources = _sources(q, depth + 1)
+        used = {t for src in sources for t in src.tables}
+        if not sources:
+            return _Source("", set(), {}, True, True)
+        out: dict[str, _Origin | None] = {}
+        opened = False
+
+        def _add(name: str, origin: _Origin | None) -> None:
+            out[name] = None if name in out else origin
+
         for proj in q.expressions:
-            if isinstance(proj, exp.Star):
-                for cm in by_alias.values():
-                    for cn, origins in cm.items():
-                        out_map.setdefault(cn, []).extend(origins)
+            star = proj if isinstance(proj, exp.Star) else None
+            qual = ""
+            if isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+                star, qual = proj.this, str(proj.table or "").lower()
+            if star is not None:
+                picked = [src for src in sources if not qual or src.alias == qual]
+                # EXCLUDE only removes names. REPLACE and RENAME change what a name
+                # holds, which is not tracked.
+                changed = any(v for k, v in star.args.items() if k != "except")
+                if changed or not picked or any(src.open for src in picked):
+                    opened = True
+                    continue
+                dropped = {c.name.lower() for c in star.args.get("except") or []}
+                for src in picked:
+                    for name, origin in src.cols.items():
+                        if name not in dropped:
+                            _add(name, origin)
                 continue
-            out_name = str(proj.alias_or_name or "").lower()
-            inner = _unwrap_col_expr(proj.this if isinstance(proj, exp.Alias) else proj)
-            if isinstance(inner, exp.Column):
-                qual = str(inner.table or "").lower()
-                cname = inner.name.lower()
-                if qual and qual in by_alias:
-                    origins = by_alias[qual].get(cname, [])
-                else:
-                    origins = [
-                        orig
-                        for cm in by_alias.values()
-                        for orig in cm.get(cname, [])
-                    ]
-                if out_name and origins:
-                    out_map[out_name] = list(dict.fromkeys(origins))
-        is_one = one_row_select(q)
-        return all_bt, out_map, is_one
+            _i, origin, target = _side_of(
+                proj.this if isinstance(proj, exp.Alias) else proj, sources
+            ) or (0, None, "")
+            if origin and target and not _one_to_one(*origin, target):
+                origin = None
+            _add(str(proj.alias_or_name or "").lower(), origin)
+        if opened:
+            # Only a qualified, explicitly named column can still be trusted: none here.
+            return _Source("", used, {}, True, bool(one_row_select(q)))
+        return _Source("", used, out, False, bool(one_row_select(q)))
+
+    def _not_a_key(ta: str, tb: str) -> str:
+        return (
+            f"unverified_join:{ta} x {tb} key_not_bare: join them as bare column = bare column "
+            "on a known key, with no function, CAST, COALESCE or arithmetic on either side. "
+            "A CAST between a number id and a text id is allowed only when no value changes."
+        )
+
+    def _sides_hold(a: _Origin, ato: str, b: _Origin, bto: str) -> bool:
+        if (ato and not _one_to_one(*a, ato)) or (bto and not _one_to_one(*b, bto)):
+            return False
+        at, bt = _column_type(*a), _column_type(*b)
+        if not _types_ok(ato or at, bto or bt):
+            # Number against text with no cast is compared by casting the text.
+            if "str" not in (_type_family(at), _type_family(bt)):
+                return False
+        if _types_ok(at, bt):
+            return True
+        # One side is stored as text: every value of it must be the number's one spelling.
+        if _type_family(at) == "str":
+            return _one_to_one(*a, bt)
+        return _type_family(bt) == "str" and _one_to_one(*b, at)
+
+    def _correlated(
+        sub: exp.Select, outer: list[_Source], outer_tables: set[str]
+    ) -> tuple[str, str] | None:
+        """The table pair a correlated subquery relates without a key, else None."""
+        inner = _sources(sub, 1)
+        if not inner:
+            return None
+        inner_tables = {t for src in inner for t in src.tables}
+
+        def _side(col: exp.Column) -> tuple[bool, _Origin | None] | None:
+            qual, name = str(col.table or "").lower(), col.name.lower()
+            for is_outer, entries in ((False, inner), (True, outer)):
+                if any(src.alias == qual if qual else name in src.cols for src in entries):
+                    found = _lookup(col, entries)
+                    return is_outer, found[1] if found else None
+            return None
+
+        outward = [c for c in sub.find_all(exp.Column) if (_side(c) or (False, None))[0]]
+        if not outward or (len(outer_tables) == 1 and inner_tables == outer_tables):
+            return None
+        where = sub.args.get("where")
+        for eq in _required_equalities(where.this) if isinstance(where, exp.Where) else ():
+            (lcol, lto), (rcol, rto) = _key_parts(eq.this), _key_parts(eq.expression)
+            if lcol is None or rcol is None or lto or rto:
+                continue
+            left, right = _side(lcol), _side(rcol)
+            if left and right and left[0] != right[0] and left[1] and right[1]:
+                if _match_col_pair(*left[1], *right[1]):
+                    return None
+        ta = sorted(outer_tables)[0]
+        return ta, sorted(inner_tables - outer_tables or inner_tables or outer_tables)[0]
+
+    declared_ctes = [str(c.alias_or_name or "").lower() for c in tree.find_all(exp.CTE)]
+    if space_id and (
+        len(declared_ctes) != len(set(declared_ctes)) or any(n in tables for n in declared_ctes)
+    ):
+        # One name for two things: which one a column comes from is not knowable here.
+        return "unverified_join:a WITH name repeats or hides a table; rename it", []
 
     # Inspect every SELECT scope for multi-source joins and IN/EXISTS subqueries
     for sel in tree.find_all(exp.Select):
         frm = sel.args.get("from") or sel.args.get("from_")
-        joins = list(sel.args.get("joins") or [])
-        src_entries: list[tuple[str, set[str], dict[str, list[tuple[str, str]]], bool]] = []
-        if isinstance(frm, exp.From) and frm.this is not None:
-            for s_it in [frm.this, *frm.expressions]:
-                al = str(s_it.alias_or_name or "").lower()
-                bt, cm, sr = _resolve_source(s_it)
-                src_entries.append((al, bt, cm, sr))
+        if not isinstance(frm, exp.From) or frm.this is None:
+            continue
+        src_entries = _sources(sel, 0)
         join_nodes: list[tuple[int, exp.Join]] = []
-        for j in joins:
-            if isinstance(j, exp.Join) and j.this is not None:
-                al = str(j.this.alias_or_name or "").lower()
-                bt, cm, sr = _resolve_source(j.this)
-                idx = len(src_entries)
-                src_entries.append((al, bt, cm, sr))
-                join_nodes.append((idx, j))
-
-        def _col_origins_in_sel(col: exp.Column) -> list[tuple[int, str, str]]:
-            qual = str(col.table or "").lower()
-            cname = col.name.lower()
-            hits: list[tuple[int, str, str]] = []
-            for idx, (al, bt, cm, _sr) in enumerate(src_entries):
-                if qual:
-                    if qual != al and not any(_bare(t) == qual or t == qual for t in bt):
-                        continue
-                for orig_t, orig_c in cm.get(cname, ()):
-                    hits.append((idx, orig_t, orig_c))
-            return hits
+        first = 1 + len(frm.expressions)
+        for offset, j in enumerate(j for j in sel.args.get("joins") or [] if j.this is not None):
+            join_nodes.append((first + offset, j))
 
         multi_indices = [
-            idx
-            for idx, (_al, bt, _cm, sr) in enumerate(src_entries)
-            if bt and not sr
+            idx for idx, src in enumerate(src_entries) if src.tables and not src.single
         ]
         if len(multi_indices) >= 2:
-            eq_pairs: list[tuple[int, str, str, int, str, str]] = []
-            # USING clauses
+            # (join that holds it or None for WHERE, source, column, source, column)
+            eq_pairs: list[tuple[int | None, int, _Origin, int, _Origin]] = []
+            not_a_key: list[tuple[str, str]] = []
+            merged_by_using: dict[str, set[int]] = {}
             for j_idx, j_node in join_nodes:
-                using_cols = j_node.args.get("using") or []
-                for uexpr in using_cols:
-                    uname = str(
-                        uexpr.name if hasattr(uexpr, "name") else uexpr
-                    ).strip('"').lower()
-                    if not uname:
+                for uexpr in j_node.args.get("using") or []:
+                    uname = str(getattr(uexpr, "name", uexpr)).strip('"').lower()
+                    right = src_entries[j_idx].cols.get(uname)
+                    before = src_entries[:j_idx]
+                    holders = [i for i, src in enumerate(before) if uname in src.cols]
+                    if right is None or not holders or any(src.open for src in before):
                         continue
-                    right_origins = src_entries[j_idx][2].get(uname, [])
-                    for prev_idx in range(j_idx):
-                        left_origins = src_entries[prev_idx][2].get(uname, [])
-                        for lt, lc in left_origins:
-                            for rt, rc in right_origins:
-                                eq_pairs.append((prev_idx, lt, lc, j_idx, rt, rc))
-            # ON and WHERE equalities
-            cond_roots: list[exp.Expression] = [
-                j_node.args["on"]
-                for _ji, j_node in join_nodes
+                    merged = merged_by_using.setdefault(uname, set())
+                    if len(holders) > 1 and not set(holders) <= merged:
+                        continue
+                    left = src_entries[holders[0]].cols[uname]
+                    if left is not None and _sides_hold(left, "", right, ""):
+                        eq_pairs.append((j_idx, holders[0], left, j_idx, right))
+                        if not _is_outer_join(j_node):
+                            merged.update((holders[0], j_idx))
+            conds: list[tuple[int | None, exp.Expression]] = [
+                (j_idx, j_node.args["on"])
+                for j_idx, j_node in join_nodes
                 if isinstance(j_node.args.get("on"), exp.Expression)
             ]
             where_node = sel.args.get("where")
             if isinstance(where_node, exp.Where) and isinstance(where_node.this, exp.Expression):
-                cond_roots.append(where_node.this)
-            for croot in cond_roots:
-                for eq in croot.find_all(exp.EQ):
-                    # Stay in this SELECT (not nested subqueries)
-                    anc = eq.parent
-                    in_sub = False
-                    while anc is not None and anc is not sel:
-                        if isinstance(anc, exp.Select):
-                            in_sub = True
-                            break
-                        anc = anc.parent
-                    if in_sub:
+                conds.append((None, where_node.this))
+            for held_in, croot in conds:
+                for eq in _required_equalities(croot):
+                    lf = _side_of(eq.this, src_entries)
+                    rf = _side_of(eq.expression, src_entries)
+                    if lf and rf and _sides_hold(lf[1], lf[2], rf[1], rf[2]):
+                        if lf[0] != rf[0]:
+                            eq_pairs.append((held_in, lf[0], lf[1], rf[0], rf[1]))
                         continue
-                    lhs = _unwrap_col_expr(eq.this)
-                    rhs = _unwrap_col_expr(eq.expression)
-                    if isinstance(lhs, exp.Column) and isinstance(rhs, exp.Column):
-                        for i1, t1, c1 in _col_origins_in_sel(lhs):
-                            for i2, t2, c2 in _col_origins_in_sel(rhs):
-                                if i1 != i2:
-                                    eq_pairs.append((i1, t1, c1, i2, t2, c2))
+                    touched: dict[int, str] = {}
+                    for c in eq.find_all(exp.Column):
+                        qual, name = str(c.table or "").lower(), c.name.lower()
+                        for i, src in enumerate(src_entries):
+                            if src.tables and (src.alias == qual if qual else name in src.cols):
+                                touched.setdefault(i, sorted(src.tables)[0])
+                                break
+                    if len(touched) >= 2:
+                        ta, tb = list(touched.values())[:2]
+                        not_a_key.append((ta, tb))
 
             parent_uf = {idx: idx for idx in multi_indices}
 
@@ -2574,82 +3540,143 @@ def _evaluate_join_and_union(
                     x = parent_uf[x]
                 return x
 
+            outer_joins = {j_idx for j_idx, j_node in join_nodes if _is_outer_join(j_node)}
             attempted_unmatched: list[tuple[str, str]] = []
-            for i1, t1, c1, i2, t2, c2 in eq_pairs:
+            on_outer: list[tuple[int, int, int, str]] = []
+            for held_in, i1, o1, i2, o2 in eq_pairs:
                 if i1 not in parent_uf or i2 not in parent_uf:
                     continue
-                matched_basis = _match_col_pair(t1, c1, t2, c2)
-                if matched_basis:
+                matched_basis = _match_col_pair(*o1, *o2)
+                if not matched_basis:
+                    attempted_unmatched.append((o1[0], o2[0]))
+                elif held_in in outer_joins:
+                    # An outer join's ON only says which rows of the new side attach.
+                    if held_in in (i1, i2):
+                        on_outer.append((held_in, i1, i2, matched_basis))
+                elif held_in is None or max(i1, i2) <= held_in:
                     _record_basis(matched_basis)
                     parent_uf[_find(i1)] = _find(i2)
+            # A two-column key joins two sources only when every column is equated, in
+            # WHERE and inner ONs together, or in the one outer ON that attaches a side.
+            equated: dict[tuple[int | None, int, str, int, str], set[tuple[str, str]]] = {}
+            for held_in, i1, o1, i2, o2 in eq_pairs:
+                if i1 not in parent_uf or i2 not in parent_uf:
+                    continue
+                if held_in in outer_joins:
+                    if held_in not in (i1, i2):
+                        continue
+                    where_held: int | None = held_in
                 else:
-                    attempted_unmatched.append((t1, t2))
+                    if held_in is not None and max(i1, i2) > held_in:
+                        continue
+                    where_held = None
+                equated.setdefault((where_held, i1, o1[0], i2, o2[0]), set()).add((o1[1], o2[1]))
+                equated.setdefault((where_held, i2, o2[0], i1, o1[0]), set()).add((o2[1], o1[1]))
+            for (where_held, i1, t1, i2, t2), have in equated.items():
+                for child, parent, cols, basis in composite:
+                    if t1 == child and t2 == parent and cols <= have:
+                        if where_held is None:
+                            _record_basis(basis)
+                            parent_uf[_find(i1)] = _find(i2)
+                        else:
+                            on_outer.append((where_held, i1, i2, basis))
+
+            # It attaches the side it introduces, once: it never links two earlier sources.
+            attached: set[int] = set()
+            for j_idx, i1, i2, matched_basis in sorted(on_outer):
+                if j_idx not in attached and _find(i1) != _find(i2):
+                    attached.add(j_idx)
+                    _record_basis(matched_basis)
+                    parent_uf[_find(i1)] = _find(i2)
 
             roots = {_find(idx) for idx in multi_indices}
+            if len(roots) > 1 and space_id and not_a_key:
+                return _not_a_key(*not_a_key[0]), []
             if len(roots) > 1 and space_id:
+                if any(
+                    isinstance(j.args.get("on"), exp.Expression) and j.args["on"].find(exp.Exists)
+                    for _i, j in join_nodes
+                ):
+                    return (
+                        "unverified_join:EXISTS is not a join key; join on bare column = bare "
+                        "column in ON and put the EXISTS in WHERE",
+                        [],
+                    )
                 if attempted_unmatched:
                     ta, tb = attempted_unmatched[0]
                 else:
                     r_list = sorted(roots)
-                    ta = sorted(src_entries[r_list[0]][1])[0]
-                    tb = sorted(src_entries[r_list[1]][1])[0]
+                    ta = sorted(src_entries[r_list[0]].tables)[0]
+                    tb = sorted(src_entries[r_list[1]].tables)[0]
                 known = pairs_with_any_link.get(frozenset({ta, tb}))
                 if known:
                     return (
                         f"unverified_join:{ta} x {tb} joined without its key; "
                         f"plausible key: {known[0]}",
                         [],
-                        [],
                     )
-                return (
-                    f"unverified_join:no_plausible_key:{ta} x {tb}",
-                    [],
-                    _candidate_key_choices(ta, tb, mapped),
-                )
+                return f"unverified_join:no_plausible_key:{ta} x {tb}", []
 
-        # Also check col IN (SELECT col FROM other) in WHERE
-        where_node = sel.args.get("where")
-        if isinstance(where_node, exp.Where) and src_entries:
-            for in_node in where_node.find_all(exp.In):
-                q_arg = in_node.args.get("query")
-                lhs = _unwrap_col_expr(in_node.this)
-                if not isinstance(lhs, exp.Column) or not isinstance(q_arg, exp.Expression):
+        # A subquery that filters or totals by another table joins to it too.
+        if not src_entries:
+            continue
+        outer_tables = {t for src in src_entries for t in src.tables}
+        for semi in sel.find_all(exp.In, exp.Any):
+            if semi.find_ancestor(exp.Select) is not sel:
+                continue
+            node = semi if isinstance(semi, exp.In) else semi.parent
+            q_arg = semi.args.get("query") if isinstance(semi, exp.In) else semi.this
+            if not isinstance(q_arg, exp.Expression) or node is None:
+                continue
+            sub = _resolve_query(q_arg, 1)
+            if not sub.tables:
+                continue
+            probe = node.this if isinstance(node, (exp.In, exp.EQ, exp.NEQ)) else None
+            lhs, lto = _key_parts(probe) if probe is not None else (None, "")
+            found = _lookup(lhs, src_entries) if lhs is not None else None
+            inner_q = q_arg
+            while isinstance(inner_q, (exp.Paren, exp.Subquery)):
+                inner_q = inner_q.this
+            selects = list(getattr(inner_q, "selects", []))
+            if found and len(selects) == 1:
+                one = selects[0].this if isinstance(selects[0], exp.Alias) else selects[0]
+                # The newest (or oldest) value of the very same column is a filter.
+                if (
+                    isinstance(one, (exp.Max, exp.Min))
+                    and isinstance(one.this, exp.Column)
+                    and sub.tables == {found[1][0]}
+                    and one.this.name.lower() == found[1][1]
+                ):
                     continue
-                sub_bt, sub_cm, _sr = _resolve_query_cols(q_arg, 1)
-                if not sub_bt:
-                    continue
-                inner_sel = q_arg.this if isinstance(q_arg, exp.Subquery) else q_arg
-                if isinstance(inner_sel, exp.Select) and len(inner_sel.expressions) == 1:
-                    pname = str(inner_sel.expressions[0].alias_or_name or "").lower()
-                    rhs_origins = sub_cm.get(pname, [])
-                    lhs_origins = _col_origins_in_sel(lhs)
-                    matched_in = False
-                    pair_in: tuple[str, str] | None = None
-                    for _idx, lt, lc in lhs_origins:
-                        for rt, rc in rhs_origins:
-                            b = _match_col_pair(lt, lc, rt, rc)
-                            if b:
-                                _record_basis(b)
-                                matched_in = True
-                            elif lt != rt:
-                                pair_in = (lt, rt)
-                    if not matched_in and pair_in and space_id:
-                        ta, tb = pair_in
-                        known = pairs_with_any_link.get(frozenset({ta, tb}))
-                        if known:
-                            return (
-                                f"unverified_join:{ta} x {tb} subquery without its key; "
-                                f"plausible key: {known[0]}",
-                                [],
-                                [],
-                            )
-                        return (
-                            f"unverified_join:no_plausible_key:{ta} x {tb}",
-                            [],
-                            _candidate_key_choices(ta, tb, mapped),
-                        )
+            names = [str(p.alias_or_name or "").lower() for p in selects]
+            rhs = sub.cols.get(names[0]) if len(names) == 1 else None
+            semi_basis = (
+                _match_col_pair(*found[1], *rhs)
+                if found and rhs and _sides_hold(found[1], lto, rhs, "")
+                else None
+            )
+            if semi_basis:
+                _record_basis(semi_basis)
+            elif space_id:
+                ta = sorted(outer_tables)[0]
+                tb = sorted(sub.tables - outer_tables or sub.tables)[0]
+                return _not_a_key(ta, tb), []
 
-    return None, bases, []
+        for sub_select in sel.find_all(exp.Select):
+            if sub_select is sel or sub_select.parent_select is not sel:
+                continue
+            holder = sub_select.parent
+            while holder is not None and holder is not sel:
+                if isinstance(holder, (exp.From, exp.Join, exp.CTE)):
+                    break
+                holder = holder.parent
+            if holder is not sel:
+                continue
+            why = _correlated(sub_select, src_entries, outer_tables)
+            if why and space_id:
+                return _not_a_key(*why), []
+
+    return None, bases
 
 
 def _col_stem(col: str) -> str | None:
@@ -2748,7 +3775,9 @@ def _normalize_left_join_sql(
         if b and b not in filter_bases:
             filter_bases.append(b)
 
-    for sel in tree.find_all(exp.Select):
+    # Only the answer's own SELECT. Inside a CTE or subquery the rows are read by
+    # something this cannot see, so adding or keeping rows there can change a total.
+    for sel in [tree] if isinstance(tree, exp.Select) else []:
         joins = list(sel.args.get("joins") or [])
         if not any(
             isinstance(j, exp.Join) and str(j.args.get("side") or "").upper() == "LEFT"
@@ -2769,6 +3798,22 @@ def _normalize_left_join_sql(
         preserved: set[str] = {f_al}
         left_joins: dict[str, exp.Join] = {}
         chained_parent: dict[str, tuple[str, str, str, exp.Table]] = {}
+
+        def _adds_nothing(optional: set[str], picked: Any = sel) -> bool:
+            """A listing whose every total reads only ``optional`` sources."""
+            listed = any(
+                col.find_ancestor(exp.AggFunc) is None
+                for expr in picked.expressions
+                for col in expr.find_all(exp.Column)
+            )
+            totals = [a for a in picked.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is sel]
+            return listed and all(
+                not isinstance(agg.this, exp.Star)
+                and all(
+                    str(col.table or "").lower() in optional for col in agg.find_all(exp.Column)
+                )
+                for agg in totals
+            )
 
         def _col_owner(col: exp.Column) -> str | None:
             qual = str(col.table or "").lower()
@@ -2820,7 +3865,10 @@ def _normalize_left_join_sql(
                                 eq_links.append((lo, lc.name, rc.name))
                             elif ro in left_joins and lo == j_al:
                                 eq_links.append((ro, rc.name, lc.name))
-                if eq_links and not touches_preserved:
+                # Only a per-row or per-group listing, and only when every total reads
+                # the optional side: the rows this adds or keeps then add nothing to it.
+                # Elsewhere the join is a filter, and LEFT would count what it removes.
+                if eq_links and not touches_preserved and _adds_nothing({*left_joins, j_al}):
                     j.set("side", "LEFT")
                     left_joins[j_al] = j
                     p_al, p_col, o_col = eq_links[0]
@@ -2847,11 +3895,19 @@ def _normalize_left_join_sql(
                             elif ro in left_joins and ro != j_al and lo == j_al:
                                 chained_parent[j_al] = (ro, rc.name, lc.name, j_tbl)
 
-        projected_left = {
-            own_a
+        # LEFT-ZERO-01: "COALESCE(SUM(s.qty), 0)" says the rows without a match are wanted, so
+        # a filter on s belongs in ON. Without it the statement means what it says: moving the
+        # filter listed every order, blank, for "orders of customers in the north".
+        shown_left = [
+            (own_a, col.find_ancestor(exp.Coalesce, exp.Select))
             for expr in sel.expressions
             for col in expr.find_all(exp.Column)
             if (own_a := _col_owner(col)) in left_joins
+        ]
+        projected_left = {
+            own_a
+            for own_a, _under in shown_left
+            if all(isinstance(u, exp.Coalesce) for o, u in shown_left if o == own_a)
         }
 
         where_node = sel.args.get("where")
@@ -2872,7 +3928,7 @@ def _normalize_left_join_sql(
                 continue
             if len(owners_in_c) == 1:
                 target = str(next(iter(owners_in_c)))
-                if target in left_joins and (
+                if target in left_joins and _adds_nothing(set(left_joins)) and (
                     target in projected_left
                     or (
                         target in chained_parent
@@ -3167,6 +4223,48 @@ def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
     return None
 
 
+#: Errors in which the engine copies the cell it could not read. DuckDB, Postgres, MySQL.
+_ECHOES_A_CELL = frozenset(
+    {
+        "ConversionException",
+        "InvalidInputException",
+        "OutOfRangeException",
+        "DataError",
+        "InvalidTextRepresentation",
+        "InvalidDatetimeFormat",
+        "DatetimeFieldOverflow",
+        "NumericValueOutOfRange",
+    }
+)
+
+
+def database_error(exc: BaseException, sql: str, dialect: str | None, *, width: int = 400) -> str:
+    """What the database said, for the writer and the notes, without a stored cell.
+
+    ``Could not convert string 'RS622XK' to INT32`` names the column instead, which the
+    writer needs and the asker may read (C-LOOP's rule, ``sql_loop.typed_db_error``).
+    """
+    name = type(exc).__name__
+    if name not in _ECHOES_A_CELL:
+        return f"{name}: {str(exc)[:width]}"
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.sql_loop import typed_db_error
+
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
+        columns = {c.name for c in tree.find_all(exp.Column) if c.name}
+    except Exception:  # noqa: BLE001 - no name is the safe answer
+        columns = set()
+    column = typed_db_error(exc, columns).partition(":")[2]
+    where = f" in {column}" if column else ""
+    return (
+        f"{name}: a stored value{where} does not convert to the type this statement casts it "
+        "to. TRY_CAST reads it as NULL instead of stopping."
+    )
+
+
 def _execute(
     path: Path, dialect: str, sql: str, *, store: bool = True
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -3197,7 +4295,7 @@ def _execute(
     except Exception as exc:
         if fired["hit"] or "interrupt" in type(exc).__name__.lower():
             return None, "statement_timeout"
-        return None, f"{type(exc).__name__}: {str(exc)[:400]}"
+        return None, database_error(exc, sql, dialect)
     finally:
         timer.cancel()
         db.close()
@@ -3256,6 +4354,16 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "the schema and the rows (a preview of the first 400 and last "
                 "100 when there are more than 500), or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
+                "Before filtering a text column on a value the schema block does not "
+                "show, read its distinct values with peek_sql and filter on exactly "
+                "those; never guess a spelling. "
+                "When the person asks for one total in one currency and the amounts are "
+                "in several: with a granted exchange rate table, return one row per "
+                "currency (its own total, its converted total) plus the overall "
+                "converted total, and name the rate table and month rule; without one, "
+                "return the total of each currency, say that no exchange rate is held "
+                "and that a table of currency, month and rate is needed. Never assume "
+                "a rate. "
                 "Every row is returned in full; only runaway statements time out. "
                 "The harness does not inject LIMIT."
             ),
@@ -3276,7 +4384,226 @@ def _tool_defs() -> list[dict[str, Any]]:
             {"sql": {"type": "string", "description": "One read-only SELECT."}},
             ["sql"],
         ),
+        _tool(
+            "ask_person",
+            (
+                "Answer the person with a question or a refusal instead of figures. "
+                "Use it when the question has two or more honest readings that would give "
+                "materially different results and nothing in the ontology settles which "
+                "is meant, or when the granted data does not hold what is asked, so any "
+                "query would answer a different question. It ends the turn: no query runs "
+                "after it. A request to change, add or delete records is refused this way "
+                "(why not_in_data): DMS only reads, so say that nothing was changed and "
+                "run no query in its place. Do not use it to ask for table or column names, "
+                "or for a detail "
+                "you can state as a plain assumption without changing the figures."
+            ),
+            {
+                "why": {"type": "string", "enum": ["several_readings", "not_in_data"]},
+                "message": {
+                    "type": "string",
+                    "description": "One or two plain sentences to the person, with no figures.",
+                },
+                "readings": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "description": "The reading, in plain words.",
+                            },
+                            "sql": {
+                                "type": "string",
+                                "description": (
+                                    "The one read-only SELECT that answers this reading. "
+                                    "It is checked now and run if the person picks it."
+                                ),
+                            },
+                        },
+                        "required": ["text", "sql"],
+                    },
+                    "description": "Up to three readings to pick from; empty when not_in_data.",
+                },
+                "closest_question": {
+                    "type": "string",
+                    "description": (
+                        "When not_in_data: the closest question the granted data can answer, "
+                        "in the person's language, with no figures. Empty when nothing is "
+                        "close, or when several_readings."
+                    ),
+                },
+            },
+            ["why", "message", "readings", "closest_question"],
+        ),
     ]
+
+
+#: What DMS says about itself. Fixed here so no model can invent a promise.
+ABOUT_SERVICE = (
+    "Your data is held by this DMS installation and the sources connected to it, and "
+    "queries run read-only. To answer a question, DMS sends your question, the names of "
+    "the tables and columns this Space is granted, definitions, sample values and query "
+    "results to the AI model service your administrator set up; in samples and results, "
+    "values DMS recognises as personal data are masked first. Your administrator can tell "
+    "you which provider that is and where it runs."
+)
+ABOUT_REASON = "about_service"
+
+
+#: A column with more values than this is not a column with spellings.
+SPELLINGS_MAX = 200
+NOT_SHOWN = "(not shown)"
+NO_VALUE = "(empty)"
+
+
+def _spellings_tool() -> dict[str, Any]:
+    return _tool(
+        "list_spellings",
+        (
+            "Every way one column's value is written in the stored data, with the number "
+            "of rows using each spelling. Use it when the person asks how something is "
+            "written or spelled, or which variants exist. Its list is the whole answer: "
+            "to look at values before writing a filter or a count, use peek_sql. "
+            "It is not a count per thing: two "
+            "spellings of one thing stay two lines. DMS writes the answer from the rows."
+        ),
+        {"table": {"type": "string"}, "column": {"type": "string"}},
+        ["table", "column"],
+    )
+
+
+def _space_tags(space_id: str | None) -> list[Mapping[str, Any]]:
+    """This Space's approved ``non_personal`` tags. No Space, or doubt: none."""
+    if not space_id:
+        return []
+    try:
+        return [
+            row["payload"]
+            for row in _onto_rows(space_id, None)
+            if row.get("kind") == "non_personal" and isinstance(row.get("payload"), Mapping)
+        ]
+    except Exception:  # noqa: BLE001 - doubt: no column is tagged
+        return []
+
+
+def _list_spellings(state: _Loop, args: Mapping[str, Any]) -> tuple[str, bool, bool]:
+    """(tool result, failed, stop). Values pass the same clearance a refusal listing does."""
+    from dms_executor.ai_floor_direct import Db
+    from dms_executor.stated_values import (
+        _listable,
+        bind_ask_values,
+        bind_value_groups,
+        column_classed_personal,
+        people_in,
+        reset_ask_values,
+    )
+
+    def told(why: str) -> tuple[str, bool, bool]:
+        return json.dumps({"error": why}), True, False
+
+    tables = state.mapped.get("tables") or {}
+    name = _resolve_table_name(tables, str(args.get("table") or ""))
+    if not name:
+        return told("table_not_granted_or_unknown")
+    info = tables[name.lower()]
+    wanted = str(args.get("column") or "").strip().lower()
+    column = next((str(c["name"]) for c in info["columns"] if str(c["name"]).lower() == wanted), "")
+    if not column:
+        return told("unknown_column")
+    db = Db(state.mapped["path"], state.mapped["dialect"])
+    quoted = _quoted(column)
+    sql = (
+        f"SELECT CAST({quoted} AS VARCHAR) AS spelling, COUNT(*) AS n FROM {db._ref(name)} "
+        f"GROUP BY 1 ORDER BY 1 LIMIT {SPELLINGS_MAX + 1}"
+    )
+    try:
+        found = db.con.execute(sql).fetchall()
+    except Exception:  # noqa: BLE001 - a column that cannot be read lists nothing
+        return told("column_not_readable")
+    finally:
+        db.close()
+    if len(found) > SPELLINGS_MAX:
+        return told("too_many_distinct_values")
+    values = [str(v) for v, _n in found if v is not None]
+    if column_classed_personal(name, column, values):
+        return told("personal_data_not_listed")
+    tagged = _space_tags(state.space_id)
+    tokens = bind_ask_values()
+    try:
+        bind_value_groups(SimpleNamespace(non_personal=tagged, measures={}))
+        shown, _hidden = _listable(name, column, values)
+    finally:
+        reset_ask_values(tokens)
+    kept = set(shown)
+    if not any(
+        str(t.get("table", "")).lower() == name.lower()
+        and str(t.get("column", "")).lower() == column.lower()
+        for t in tagged
+    ):
+        # Decided for the column, not value by value.
+        whole, people = people_in(values)
+        if whole:
+            return told("personal_data_not_listed")
+        kept -= people
+    rows: list[dict[str, Any]] = [
+        {column: str(v), "rows": int(n)} for v, n in found if v is not None and str(v) in kept
+    ]
+    withheld = sum(int(n) for v, n in found if v is not None and str(v) not in kept)
+    empty = sum(int(n) for v, n in found if v is None)
+    if empty:
+        rows.append({column: NO_VALUE, "rows": empty})
+    if withheld:
+        rows.append({column: NOT_SHOWN, "rows": withheld})
+    state.spelled = (name, column, sql, rows, bool(withheld))
+    return json.dumps({"ok": True}), False, True
+
+
+def _spellings_envelope(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    from dms_core.ids import mint_id
+
+    from dms_executor.envelope import build_answer_envelope
+
+    name, column, sql, rows, withheld = state.spelled or ("", "", "", [], False)
+    text = (
+        f"These are the ways {column} in {name} is written in the stored data. Each line is "
+        "one spelling with the rows that use it; spellings of one thing are not added together."
+    )
+    if withheld:
+        text += (
+            f" Some spellings are not shown because they may be personal data; their rows are "
+            f"the {NOT_SHOWN} line. A data steward can mark the column as not personal."
+        )
+    env = build_answer_envelope(
+        answer_id=mint_id("ans"),
+        text=text,
+        badge=PLAIN_BADGE,
+        abstained=False,
+        sql_used=sql,
+        rows=rows,
+        assumptions=["stored_spellings_as_written"],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="sql",
+    )
+    return _stamp(env, state)
+
+
+def _about_tool() -> dict[str, Any]:
+    return _tool(
+        "about_this_service",
+        (
+            "Call this, and no other tool, when the person asks about this service "
+            "itself rather than about what is in their data: where their data goes, who "
+            "can see it, whether it is sent anywhere, what this is. DMS replies with its "
+            "own product facts; you write nothing."
+        ),
+        {},
+        [],
+    )
 
 
 def _answer_tool() -> list[dict[str, Any]]:
@@ -3302,9 +4629,12 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "digits (110,277.31) in. Prefer a name column over an id for chart_hint.x. "
                 "A quantity already in the rows may be written as digits. A quantity "
                 "that is not in the rows stops the answer. "
-                "Do not call this until run_sql has returned."
+                "Do not call this until run_sql has returned. "
+                "When answers_question is false, direct_answer says in plain words what "
+                "the data does not hold, with no figures."
             ),
             {
+                "answers_question": answer_declared.answer_field(),
                 "direct_answer": {"type": "string"},
                 "explanation": {"type": "string"},
                 "chart_hint": {"type": "string"},
@@ -3315,7 +4645,7 @@ def _answer_tool() -> list[dict[str, Any]]:
                     "description": "Every quantity the answer states. figures[0] is {f1}.",
                 },
             },
-            ["direct_answer", "figures"],
+            ["answers_question", "direct_answer", "figures"],
         )
     ]
 
@@ -3449,6 +4779,57 @@ def _system_message(prefix: str) -> dict[str, Any]:
     }
 
 
+#: Questions already asked, per (session, Space, person). Questions only: no SQL, no
+#: figure. In this process, so a restart forgets them and a follow-up asks back.
+_EARLIER: OrderedDict[tuple[str, str, str], list[tuple[str, frozenset[str]]]] = OrderedDict()
+_EARLIER_LOCK = threading.Lock()
+EARLIER_TURNS = 3
+EARLIER_SESSIONS = 256
+
+
+def _turn_owner(session_id: str | None, space_id: str | None) -> tuple[str, str, str] | None:
+    from dms_core.people_map import current_caller
+
+    session = (session_id or "").strip()
+    if not session:
+        return None
+    return (session, (space_id or "").strip(), str(current_caller() or ""))
+
+
+def _with_earlier(
+    content: Any, question: str, grants: set[str], session_id: str | None, space_id: str | None
+) -> Any:
+    """``content`` with the earlier questions of this conversation before the question.
+
+    Only to the person who asked them, and only while they may still read every table
+    they could then. A first question is sent unchanged.
+    """
+    key = _turn_owner(session_id, space_id)
+    if key is None:
+        return content
+    held = frozenset(g.lower() for g in grants)
+    with _EARLIER_LOCK:
+        # The same words asked again carry no context, so they are not repeated.
+        turns = [
+            q for q, then in _EARLIER.get(key, []) if then <= held and q != question.strip()
+        ]
+        _EARLIER[key] = [*_EARLIER.get(key, []), (question.strip(), held)][-EARLIER_TURNS:]
+        _EARLIER.move_to_end(key)
+        while len(_EARLIER) > EARLIER_SESSIONS:
+            _EARLIER.popitem(last=False)
+    if not turns or not isinstance(content, str):
+        return content
+    block = (
+        "<earlier_questions>\n"
+        "Asked before in this conversation, oldest first. Use them only to read what the "
+        "question below leaves out. Every figure comes from a query you run now.\n"
+        + _xml("\n".join(turns))
+        + "\n</earlier_questions>\n"
+    )
+    before, tag, after = content.partition("<question>")
+    return before + block + tag + after
+
+
 def _user_block(question: str, examples: str) -> str:
     example_body = examples.strip() or "none"
     return (
@@ -3488,6 +4869,7 @@ def _retry_e4_from_rows(
     if not recover(state):
         return env
     text = f"{lead}\n{_served_text(state).strip()}".strip()
+    text = personal_output.say_withheld(state, text)
     rows = _served_rows(state)
     rebuilt = build_answer_envelope(
         answer_id=mint_id("ans"),
@@ -3503,6 +4885,7 @@ def _retry_e4_from_rows(
         question=state.question,
         ask_mode="live",
         route="sql",
+        judged=state.judged,
     )
     return _stamp(
         _restore(
@@ -3516,15 +4899,227 @@ def _retry_e4_from_rows(
     )
 
 
+def ungranted_text(table: str) -> str:
+    """What the person reads. An ungranted table's name is not theirs to read, so the plain
+    sentence says who grants it and leaves the name out, as every other door does."""
+    from dms_executor.plain_reasons import plain_text
+
+    return plain_text(
+        "plain_ask_back",
+        f"This question needs the table {table}, which this Space has not granted, so no "
+        "figure was worked out. Ask your administrator to grant it, then ask again.",
+    )
+
+
+def _unlinked_text(reason: str, mapped: Mapping[str, Any]) -> str:
+    """Name the two tables of an ``unverified_join:no_plausible_key:a x b`` refusal."""
+    info = mapped.get("tables") if isinstance(mapped, Mapping) else None
+    names = []
+    for key in reason.split(":", 2)[-1].split(" x ", 1):
+        entry = info.get(key) if isinstance(info, Mapping) else None
+        names.append(str(entry["name"]) if isinstance(entry, Mapping) else key)
+    wanted = {n.lower() for n in names}
+    notes = [
+        str(lk["note"])
+        for lk in mapped.get("composite_links") or ()
+        if lk.get("note") and {str(lk["child"]).lower(), str(lk["parent"]).lower()} == wanted
+    ]
+    said = (
+        f"This question needs {' and '.join(names)} combined, and there is no confirmed link "
+        "between them in this Space, so no figure was worked out. A data steward can confirm "
+        "the link in Studio, then ask again."
+    )
+    return " ".join([said, *notes])
+
+
+#: More distinct cells than this are not listed in one statement.
+_CELLS_SHOWN = 50
+
+
+def _unread_envelope(
+    state: _Loop,
+    found: Finding,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+    offer: bool = True,
+) -> dict[str, Any]:
+    """PARSE-COVERAGE-02 (dms#947): no figure, how many cells of how many, and the choices.
+
+    The first choice runs the refused statement as it stands, with the cells it leaves out
+    said beside the figure. It is offered only when each of them came out as nothing: a
+    cell read as another number is not one a person can choose to leave out.
+    """
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+    from dms_executor.clarify import save_question_readings
+    from dms_executor.envelope import attach_clarify_block
+
+    env = build_abstain(
+        reason=parse_coverage.REASON_NO_PARSEABLE_VALUE,
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text=found.text(),
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=[found.reason()],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="abstain",
+    )
+    readings: list[dict[str, Any]] = []
+    if offer and found.can_leave_out:
+        cells = "cell" if found.unread == 1 else "cells"
+        readings.append(
+            {
+                "text": f"Give the figure without the {found.unread} {cells} in {found.name} "
+                "that could not be read",
+                "sql": state.unread_sql,
+                "leaves_out": True,
+            }
+        )
+    if (
+        offer
+        and found.kind != "mixed"
+        and found.examples()
+        and len(found.cells) <= _CELLS_SHOWN
+        and state.mapped.get("dialect") == SERVING_DIALECT
+    ):
+        ref = ".".join(_quote_ident(part) for part in str(found.relation).split("."))
+        cast = f"TRIM(CAST({_quote_ident(str(found.column))} AS VARCHAR))"
+        listed = ", ".join("'" + c.replace("'", "''") + "'" for c in found.cells)
+        readings.append(
+            {
+                "text": f"Show me the rows where {found.name} could not be read",
+                "sql": f"SELECT * FROM {ref} WHERE {cast} IN ({listed})",
+            }
+        )
+    if not readings:
+        return env
+    clarify_id = mint_id("clr")
+    for n, item in enumerate(readings, 1):
+        item.update(
+            id=f"r{n}",
+            sql_preview="",
+            ask_question=f"{state.question} ({item['text']})",
+            plain=True,
+        )
+    attach_clarify_block(env, question=state.question, readings=readings, clarify_id=clarify_id)
+    save_question_readings(
+        clarify_id,
+        question=state.question,
+        readings=readings,
+        space_id=space_id,
+        session_id=session_id,
+        tables=None,
+    )
+    return env
+
+
+def _asked_envelope(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    """The model's question back, or its word that the data does not hold the answer."""
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+
+    asked = state.asked or {}
+    closest = str(asked.get("closest") or "")
+    several = asked["why"] == "several_readings"
+    reason = "two_readings" if several else "plain_not_in_data"
+    env = build_abstain(
+        reason=reason,
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text="\n".join(part for part in (asked["message"], closest) if part),
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=[reason],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="needs_clarification" if several else "abstain",
+    )
+    if several:
+        texts = asked["readings"] or [asked["message"]]
+        statements = asked.get("statements") or [""] * len(texts)
+        from dms_executor.clarify import save_question_readings
+        from dms_executor.envelope import attach_clarify_block
+
+        clarify_id = mint_id("clr")
+        # A pick re-asks the question with the reading, not the reading alone.
+        readings = [
+            {
+                "id": f"r{n}",
+                "text": text,
+                "sql_preview": "",
+                "ask_question": f"{state.question} ({text})",
+                # Server side only: a pick asks the same question as this
+                # reading and runs this statement first.
+                "plain": True,
+                "sql": sql,
+            }
+            for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
+        ]
+        attach_clarify_block(
+            env, question=state.question, readings=readings, clarify_id=clarify_id
+        )
+        # A pick answers this card; an unstored card returned 404.
+        save_question_readings(
+            clarify_id,
+            question=state.question,
+            readings=readings,
+            space_id=space_id,
+            session_id=session_id,
+            tables=None,
+        )
+    if closest:
+        # The reconfirm step mints the Yes token; Yes runs it through the normal ask.
+        env["reconfirm"] = {"suggested_question": closest}
+    return env
+
+
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
-    from dms_executor.envelope import attach_clarify_block, build_answer_envelope
+    from dms_executor.envelope import build_answer_envelope, say_each_currency, say_one_total
 
+    private = personal_output.refusal(state, session_id=session_id)
+    if private is not None:
+        return _stamp(private, state)
+    if state.spelled and not state.rows:
+        return _spellings_envelope(state, space_id=space_id, session_id=session_id)
+    if state.about and not state.rows:
+        env = build_abstain(
+            reason=ABOUT_REASON,
+            question=state.question,
+            stage="plain",
+            answer_id=mint_id("ans"),
+            text=ABOUT_SERVICE,
+            values=[],
+            rows=[],
+            sql_used=None,
+            assumptions=[ABOUT_REASON],
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="abstain",
+            log_ticket=False,
+        )
+        return _stamp(env, state)
+    if state.asked and not state.rows:
+        return _stamp(_asked_envelope(state, space_id=space_id, session_id=session_id), state)
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
-        text = f"This question needs the table {table}, which this Space has not granted."
+        text = ungranted_text(table)
         env = build_abstain(
             reason="plain_ask_back",
             question=state.question,
@@ -3537,15 +5132,25 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             space_id=space_id,
             session_id=session_id,
             ask_mode="live",
-            route="needs_clarification",
-        )
-        attach_clarify_block(
-            env,
-            question=state.question,
-            readings=[{"id": "r1", "text": text, "sql_preview": ""}],
-            clarify_id=mint_id("clr"),
+            route="abstain",
         )
         return _stamp(env, state)
+    if (not state.rows) and state.unlinked:
+        env = _abstain_env(
+            state.question,
+            state.unlinked,
+            space_id=space_id,
+            session_id=session_id,
+            ask_back=False,
+            sql=state.sql,
+            text=_unlinked_text(state.unlinked, state.mapped),
+        )
+        return _stamp(env, state)
+    if (not state.rows) and state.unread is not None:
+        return _stamp(
+            _unread_envelope(state, state.unread, space_id=space_id, session_id=session_id),
+            state,
+        )
     thin = (not state.rows) and state.failed in {
         "empty_result",
         "no_sql",
@@ -3562,7 +5167,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             if state.failed in {"empty_result", "identical_sql"}
             else "I could not complete a query for this question."
         )
-        text = plain_text(state.failed or "no_sql", fallback)
+        said = state.repeated if state.failed == "identical_sql" else ""
+        text = plain_text(reason_code(said or state.failed or "no_sql"), fallback)
         env = build_abstain(
             reason=state.failed or "no_sql",
             question=state.question,
@@ -3577,42 +5183,6 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             session_id=session_id,
             ask_mode="live",
             route="abstain",
-        )
-        return _stamp(env, state)
-    if (not state.rows) and state.join_choices:
-        choice_labels = ", ".join(c["label"] for c in state.join_choices)
-        text = (
-            "No verified or inferred join key links those tables yet. "
-            f"Choose the candidate join key to use: {choice_labels}."
-        )
-        reason = state.failed or "unverified_join:no_plausible_key"
-        env = build_abstain(
-            reason=reason,
-            question=state.question,
-            sql=state.sql,
-            stage="plain",
-            answer_id=mint_id("ans"),
-            text=text,
-            sql_used=None,
-            rows=[],
-            assumptions=[reason],
-            space_id=space_id,
-            session_id=session_id,
-            ask_mode="live",
-            route="needs_clarification",
-        )
-        attach_clarify_block(
-            env,
-            question=state.question,
-            readings=[
-                {
-                    "id": f"k{idx + 1}",
-                    "text": item["label"],
-                    "sql_preview": item.get("sql_preview", ""),
-                }
-                for idx, item in enumerate(state.join_choices)
-            ],
-            clarify_id=mint_id("clr"),
         )
         return _stamp(env, state)
     if state.rows:
@@ -3632,9 +5202,14 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         if figure_fail and recover(state):
             checked = _joined_answer(state).strip()
-        if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
-            reason = state.failed or NOT_IN_ROWS
-            text = refusal_text(reason)
+        unstored = unstored_currency(checked, state.stored_codes)
+        if (
+            unstored
+            or not checked
+            or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}
+        ):
+            reason = "currency_mismatch" if unstored else state.failed or NOT_IN_ROWS
+            text = unstored or personal_output.only_pay(state) or refusal_text(reason)
             # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
             # executed rows are unjudged figures, and E13 requires row_count 0.
             rows: list[dict[str, Any]] = []
@@ -3654,18 +5229,56 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
         lead = " ".join(r.line() for r in state.reads)
-        beside = " ".join(item.line() for item in state.lookalikes)
-        text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
+        as_of = counted_from(
+            str(state.sql or ""),
+            str(state.mapped.get("dialect") or ""),
+            state.mapped.get("period_end"),
+        )
+        lead = f"{lead} {as_of}".strip()
+        beside = " ".join(
+            item.line() for item in [*state.lookalikes, *state.shared_names, *state.notices]
+        )
+        if state.left_out is not None:
+            beside = f"{beside} {state.left_out.left_out_line()}".strip()
         rows = _served_rows(state)
+        said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
+        said = say_one_total(said, state.question, rows, str(state.sql or ""))
+        text = f"{lead}\n{said}\n{beside}".strip()
+        text = personal_output.say_withheld(state, text)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         from dms_executor.chart_spec import grouped_chart
 
         chart = grouped_chart(rows, hint, result_id="", title="")
+        bases = None
+        if row_state.enabled():
+            dialect = str(state.mapped.get("dialect") or "")
+            bases = row_state.read(str(state.sql or ""), dialect, rows)
+        if bases is not None and bases.refuse:
+            env = _abstain_env(
+                state.question,
+                "row_state_unlabelled",
+                space_id=space_id,
+                session_id=session_id,
+                ask_back=False,
+                sql=state.sql,
+                text="The query counts the same figure two ways and I cannot label them "
+                "safely, so I am not showing either. Ask for one total at a time.",
+            )
+            return _stamp(env, state)
+        if bases is not None:
+            # The labels come from the SQL, not the model; no chart picks a basis.
+            text = f"{lead}\n{bases.text}\n{beside}".strip()
+            hint, chart = "", None
         trace_assumptions = [r.assumption() for r in state.reads]
         trace_assumptions += [f"value_lookalike: {item.line()}" for item in state.lookalikes]
+        trace_assumptions += [f"shared_name: {item.line()}" for item in state.shared_names]
+        trace_assumptions += [f"{item.name}: {item.line()}" for item in state.notices]
+        if state.left_out is not None:
+            trace_assumptions.append(f"left_out: {state.left_out.left_out_line()}")
         for basis in state.join_basis:
             trace_assumptions.append(f"join_basis: {basis}")
-        env = build_answer_envelope(
+        make = partial(
+            build_answer_envelope,
             answer_id=mint_id("ans"),
             text=text,
             badge=PLAIN_BADGE,
@@ -3680,6 +5293,9 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             ask_mode="live",
             route="sql",
         )
+        env = answer_check.second_look(
+            state, str(state.sql or ""), lambda judged: make(judged=judged)
+        )
         env = _stamp(
             _restore(
                 env,
@@ -3690,7 +5306,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             ),
             state,
         )
-        if env.get("abstained") is True:
+        if env.get("abstained") is True and bases is None:
             env = _retry_e4_from_rows(
                 state,
                 env,
@@ -3705,6 +5321,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 env.pop("chart_spec", None)
                 env.pop("join_basis", None)
                 return env
+        personal_output.mark(env, state)
         if state.join_basis:
             env["join_basis"] = list(state.join_basis)
         if hint and hint.casefold() != "none":
@@ -3735,9 +5352,41 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             session_id=session_id,
             ask_back=False,
             sql=state.sql,
+            code=state.stop_code,
         ),
         state,
     )
+
+
+#: The exception that ended the ask, as the reason a person can act on (``plain_reasons``).
+_STOPPED_BY = {
+    "OvBusy": "ov_busy",
+    "OvBudgetStop": "ov_ask_budget_exceeded",
+    "OvCallError": "model_unreachable",
+    "TenantBudgetDenied": "tenant_budget_denied",
+    "CallCountUnwritable": "call_count_unwritable",
+    "TimeoutError": "model_timeout",
+    "ConnectionError": "model_unreachable",
+    "ValueError": "ask_failed",
+}
+#: ``<ExceptionName>: <engine text>``, what ``_execute`` keeps when the database refuses.
+_DB_ERROR = re.compile(r"[A-Z]\w*(?:Exception|Error):")
+_DB_NAMES = re.compile(r"(?:Binder|Catalog)Exception:")
+
+
+def reason_code(reason: str) -> str:
+    """The ``plain_reasons`` code of a stop that kept an exception's name or text."""
+    if reason in _STOPPED_BY:
+        return _STOPPED_BY[reason]
+    if _DB_ERROR.match(reason):
+        return "explain_binder_error" if _DB_NAMES.match(reason) else "execute_failed"
+    return reason
+
+
+ANSWER_CHECK_TEXT = (
+    "I ran a query, but a check found that its result does not answer your question, "
+    "so I'm not showing it. Say which figure, grouping or period you want."
+)
 
 
 def _abstain_env(
@@ -3748,25 +5397,33 @@ def _abstain_env(
     session_id: str | None,
     ask_back: bool,
     sql: str | None = None,
+    text: str | None = None,
+    code: str = "",
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
+    from dms_core.ov_chat import vault_locked
 
     from dms_executor.abstain import build_abstain
     from dms_executor.plain_reasons import plain_text
 
     _ = ask_back
+    stated = text  # a sentence that names tables; the reason table has none
     text = "I could not complete a query for this question."
-    code = reason
-    if reason == "OvCallError":
+    code = code or reason_code(reason)
+    if reason in ("OvCallError", "model_unreachable") and vault_locked():
+        code = "vault_locked"
+        text = VAULT_LOCKED
+    elif reason == "OvCallError":
         # The model call failed. Say that, not that the question failed.
-        code = "model_unreachable"
+        text = MODEL_SILENT
+    elif reason == "CallCountUnwritable":
+        code = "call_count_unwritable"
         text = (
-            "The AI model did not answer, so no figure was worked out and none was made up. "
-            "Ask again in a minute, and if it keeps happening, tell your administrator."
+            "This server cannot write to its disk, so no figure was worked out and none "
+            "was made up. Ask your administrator to free disk space."
         )
     elif reason == "TenantBudgetDenied":
         # DMS_HARNESS_SEC: the daily call limit refused the model call (HARNESS-BUDGET-01).
-        code = "tenant_budget_denied"
         text = (
             "Today's limit of AI calls is used up, so no figure was worked out and none "
             "was made up. It resets at 00:00 UTC, and your administrator can raise the limit."
@@ -3775,13 +5432,15 @@ def _abstain_env(
         text = "I could not read a granted table for this question."
     elif str(reason).startswith("fanout_refused"):
         text = "That join would count the same records more than once."
+    elif reason == "answer_check":
+        text = ANSWER_CHECK_TEXT
     return build_abstain(
         reason=reason,
         question=question,
         sql=sql,
         stage="plain",
         answer_id=mint_id("ans"),
-        text=plain_text(code, text),
+        text=stated or plain_text(code, text),
         sql_used=sql,
         rows=[],
         assumptions=[reason],
@@ -3964,6 +5623,34 @@ def _note_ungranted(state: _Loop, table: str) -> None:
         state.ungranted.append(table)
 
 
+def mask_result(
+    state: _Loop,
+    sql: str,
+    rows: list[dict[str, Any]],
+    run: Callable[[str], list[list[Any]]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], _Lineage]:
+    """The one door an executed result passes, on an upload or a connected database.
+
+    Returns the rows the answer may be built from, the rows the model may see,
+    and the lineage. ``run`` executes a counting probe where the data is.
+    """
+    lineage = _output_lineage(state, sql, run, list(rows[0]) if rows else [])
+    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
+    if UNMASK_ALL in state.unmask_columns:
+        # Nothing later may write one person's pay: not the recovery sentence,
+        # not the row narrative, not the served rows.
+        rows = [
+            {
+                key: cover[key] if str(cover.get(key, "")).startswith(_PAY_TOKEN) else value
+                for key, value in row.items()
+            }
+            for row, cover in zip(rows, masked, strict=True)
+        ]
+    if personal_output.enabled():
+        rows, masked = personal_output.withhold(state, sql, rows, masked, lineage.sources, run)
+    return rows, masked, lineage
+
+
 def _mask_cell(
     masker: Any,
     table: str,
@@ -3986,6 +5673,7 @@ def _mask_cell(
         return None
     sources: frozenset[str] = frozenset()
     try:
+        name = (output or str(column)).casefold()
         kind = classify_column(column, [value], table=table)
         if lineage is not None:
             sources = lineage.sources.get(
@@ -4000,6 +5688,10 @@ def _mask_cell(
                     # that column's value, so it is not its personal data.
                     continue
                 kind = classify_column(src_col, [value], table=src_table or None)
+                if kind == "pay" and name in lineage.pay:
+                    kind = None  # decided below, from the traced columns and the data
+            if name in lineage.pay and is_withheld(lineage.pay[name], value):
+                kind = "pay"
             if not kind and not sources and lineage.reads_pii and isinstance(value, str):
                 kind = "unknown"
     except Exception:
@@ -4041,10 +5733,13 @@ class _Lineage:
         sources: Mapping[str, frozenset[str]],
         reads_pii: bool,
         text_columns: Collection[str] = (),
+        pay: Withheld | None = None,
     ) -> None:
         self.sources = dict(sources)
         self.reads_pii = reads_pii
         self.text_columns = frozenset(str(name).casefold() for name in text_columns)
+        #: What each output may not show of pay (``pay_withheld``).
+        self.pay = dict(pay or {})
 
     def can_carry(self, source: str, value: Any) -> bool:
         """Whether ``value`` could be a value of the source column.
@@ -4062,7 +5757,26 @@ class _Lineage:
 _UNTRACED = "\x00untraced"
 
 
-def _output_lineage(state: _Loop, sql: str) -> _Lineage:
+def _without_exists_columns(sql: str, dialect: str | None) -> str:
+    """``EXISTS(SELECT * ...)`` never reads its own columns: trace it as ``SELECT 1``."""
+    import sqlglot
+    from sqlglot import exp
+
+    tree = sqlglot.parse_one(sql, read=dialect)
+    found = [e.this for e in tree.find_all(exp.Exists) if isinstance(e.this, exp.Select)]
+    if not found:
+        return sql
+    for inner in found:
+        inner.set("expressions", [exp.Literal.number(1)])
+    return str(tree.sql(dialect=dialect))
+
+
+def _output_lineage(
+    state: _Loop,
+    sql: str,
+    run: Callable[[str], list[list[Any]]] | None = None,
+    outputs: Sequence[str] = (),
+) -> _Lineage:
     """Source columns per output, from ``sql_currency.served_column_sources``."""
     from dms_core.pii import classify_column
 
@@ -4088,7 +5802,8 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
                         str(col.get("type") or "").upper()
                     )
     try:
-        sources = served_column_sources(sql, schema=schema or None)
+        traced = _without_exists_columns(sql, state.mapped.get("dialect") or None)
+        sources = served_column_sources(traced, schema=schema or None)
     except Exception:  # noqa: BLE001 - untraced outputs fail closed below
         sources = {}
     reads_pii = True
@@ -4118,7 +5833,20 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
     text_columns = {
         name for name, types in declared.items() if types and all(map(_text_type, types))
     }
-    return _Lineage(sources, reads_pii, text_columns)
+    path, dialect = state.mapped.get("path"), str(state.mapped.get("dialect") or "")
+
+    def run_here(probe: str) -> list[list[Any]]:
+        result, _ = _execute(Path(str(path)), dialect, probe, store=False)
+        return [list(dict(row).values()) for row in (result or {}).get("rows") or []]
+
+    held = pay_withheld(
+        sql,
+        {t: list(c) for t, c in schema.items()},
+        outputs,
+        run or (run_here if path else None),
+        dialect=dialect,
+    )
+    return _Lineage(sources, reads_pii, text_columns, held)
 
 
 def _owners(column: str, lineage: _Lineage | None) -> frozenset[str]:
@@ -4145,7 +5873,7 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
     if not isinstance(text, str) or "DMSMASK_" not in text or not allowed:
         return text
     if UNMASK_ALL in allowed:
-        return str(masker.unmask(text))
+        return _unmask_all_but_pay(masker, text)
     raw_by = getattr(masker, "_raw_by_token", None)
     owners = getattr(masker, "token_columns", None)
     if not isinstance(raw_by, dict) or not isinstance(owners, dict):
@@ -4159,6 +5887,22 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
         return text
     ordered = sorted(keep, key=len, reverse=True)
     pattern = re.compile("|".join(re.escape(token) for token in ordered))
+    return pattern.sub(lambda match: str(raw_by[match.group(0)]), text)
+
+
+#: One person's pay is shown only under a grant that names its column.
+_PAY_TOKEN = "DMSMASK_pay_"
+
+
+def _unmask_all_but_pay(masker: Any, text: str) -> str:
+    """No column grant is configured: the asker reads every value but a person's pay."""
+    raw_by = getattr(masker, "_raw_by_token", None)
+    if not isinstance(raw_by, dict):
+        return text
+    keep = sorted((t for t in raw_by if not t.startswith(_PAY_TOKEN)), key=len, reverse=True)
+    if not keep:
+        return text
+    pattern = re.compile("|".join(re.escape(token) for token in keep))
     return pattern.sub(lambda match: str(raw_by[match.group(0)]), text)
 
 
@@ -4179,7 +5923,7 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
     if UNMASK_ALL in allowed:
         return [
             {
-                str(key): str(masker.unmask(value))
+                str(key): _unmask_all_but_pay(masker, value)
                 if isinstance(value, str) and "DMSMASK_" in value
                 else value
                 for key, value in row.items()

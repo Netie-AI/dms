@@ -18,6 +18,7 @@ Swap: a customer install leaves this process off and uses OpenVault.
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import json
 import logging
@@ -88,6 +89,12 @@ _TOOLS_INSTRUCTION = (
 #: Agent mode, for a chat agent with its own tools (Netie Crew). Off by default.
 AGENT_ENV = "CLI_SHIM_AGENT"
 AGENT_MODELS = frozenset({"opus", "sonnet", "haiku", "fable"})
+#: Resume the last CLI session on a like request. Off: the next request, which may be
+#: another person's, would otherwise see the earlier prompts and rows.
+RESUME_ENV = "CLI_SHIM_RESUME"
+#: Processes kept started per command line. 0: every request starts its own.
+WARM_ENV = "CLI_SHIM_WARM"
+WARM_MAX_IDLE_S = 600.0
 MODEL_ENV = "DMS_SHIM_MODEL"  # the model when the caller names none, for example claude-sonnet-5-6
 _AGENT_INSTRUCTION = (
     "You are the model behind an assistant. The tools listed here are the only tools that "
@@ -1128,6 +1135,89 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
     return code, json.dumps(done) if done else "".join(other), "".join(errors)
 
 
+class WarmPool:
+    """``claude`` processes started before their request arrives. Off unless CLI_SHIM_WARM.
+
+    Each one serves a single request and is then thrown away, so no request can
+    see another's text. What is saved is the wait for the CLI to start.
+    """
+
+    def __init__(self) -> None:
+        self._ready: dict[tuple[str, ...], list[tuple[float, subprocess.Popen[str]]]] = {}
+        self._lock = threading.Lock()
+
+    def take(self, argv: tuple[str, ...], size: int) -> subprocess.Popen[str] | None:
+        """A waiting process for this command line, or None. Starts the next ones."""
+        found = None
+        with self._lock:
+            waiting = self._ready.setdefault(argv, [])
+            while waiting and found is None:
+                born, child = waiting.pop(0)
+                if child.poll() is None and time.monotonic() - born < WARM_MAX_IDLE_S:
+                    found = child
+                else:
+                    _drop(child)
+            while len(waiting) < size:
+                try:
+                    child = subprocess.Popen(
+                        list(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                        errors="replace", env=_child_env(),
+                    )
+                except OSError:
+                    break
+                waiting.append((time.monotonic(), child))
+        return found
+
+    def close(self) -> None:
+        with self._lock:
+            for waiting in self._ready.values():
+                for _born, child in waiting:
+                    _drop(child)
+            self._ready.clear()
+
+
+def _drop(child: subprocess.Popen[str]) -> None:
+    if child.poll() is None:
+        child.kill()
+    child.wait()
+    for pipe in (child.stdin, child.stdout):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+WARM = WarmPool()
+atexit.register(WARM.close)
+
+
+def _run_warm(child: subprocess.Popen[str], prompt: str, timeout_s: float) -> str | None:
+    """Send one request to a waiting process. None: it did not answer, run cold."""
+    assert child.stdin is not None and child.stdout is not None
+    clock = threading.Timer(timeout_s, child.kill)
+    clock.daemon = True
+    clock.start()
+    try:
+        message = {"type": "user", "message": {"role": "user", "content": prompt}}
+        child.stdin.write(json.dumps(message) + "\n")
+        child.stdin.close()
+        for line in child.stdout:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and row.get("type") == "result":
+                return None if row.get("is_error") else json.dumps(row)
+        return None
+    except OSError:
+        return None
+    finally:
+        clock.cancel()
+        _drop(child)
+
+
 def run_cli(
     backend: str,
     prompt: str,
@@ -1161,6 +1251,18 @@ def run_cli(
         argv[at : at + 2] = [
             "--output-format", "stream-json", "--include-partial-messages", "--verbose",
         ]
+    warm = _env_int(WARM_ENV, 0)
+    if warm and backend == "claude" and system is None and not resume_id:
+        line = [chosen, "-p", "--input-format", "stream-json", "--output-format",
+                "stream-json", "--verbose", "--no-session-persistence"]
+        if pick_model(model):
+            line.extend(["--model", pick_model(model)])
+        child = WARM.take(tuple(line), warm)
+        if child is not None:
+            answer = _run_warm(child, prompt, config.timeout_s)
+            if answer is not None:
+                return 200, answer
+            LOG.warning("warm process gave no result, running cold")
     use_stdin = system is not None or len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT_BYTES
     if not use_stdin:
         argv.append(prompt)
@@ -1298,7 +1400,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                 else:
                     session_key = (
                         f"{slot.backend}:{slot.target}:{job.session_scope}"
-                        if job.session_scope
+                        if job.session_scope and os.environ.get(RESUME_ENV, "").strip() == "1"
                         else ""
                     )
                     resume = sessions.get(session_key) if session_key else None

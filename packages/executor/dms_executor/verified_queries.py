@@ -49,6 +49,7 @@ from dms_executor.demo_warehouse import (
 from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
 from dms_executor.grant_struct import serve_gap
 from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+from dms_executor.pay_totals import is_withheld, pay_withheld
 from dms_executor.row_listing import found_rows_text
 from dms_executor.skills_quarantine import (
     canonical_pack_hash,
@@ -1340,12 +1341,30 @@ def _source_kinds(
             return seen[(table, column)]
 
         kinds = output_kinds(sql, tables, kind_of, dialect=dialect or SERVING_DIALECT)
+
+        def run(probe: str) -> list[tuple[Any, ...]]:
+            con = connect_serving(db)
+            try:
+                return list(con.execute(probe).fetchall())
+            finally:
+                con.close()
+
+        held = pay_withheld(sql, tables, keys, run, dialect=dialect or SERVING_DIALECT)
     except Exception:
         logger.warning("adjust_sql_source_kinds_unavailable")
         kinds = None
     if kinds is None or len(kinds) != len(keys):
         return {key: "unknown" for key in keys}
-    return {key: kind for key, kind in zip(keys, kinds, strict=True) if kind}
+    out = {
+        key: kind
+        for key, kind in zip(keys, kinds, strict=True)
+        if kind and not (kind == "pay" and key.casefold() in held)
+    }
+    for key in keys:
+        name = key.casefold()
+        if name in held and any(is_withheld(held[name], row.get(key)) for row in rows):
+            out[key] = "pay"
+    return out
 
 
 def _mask_adjust_rows(
@@ -1388,7 +1407,8 @@ def run_gated_sql(
     """Model SQL gates, then one read-only run. No feature flag of its own.
 
     ``validate_compiled_sql`` is the grant, hostile, statement-count, and
-    EXPLAIN check. ``run_readonly`` is the read-only execute. A refusal is
+    EXPLAIN check. ``replay_join_reason`` is rule 16 (verified links, no
+    fan-out). ``run_readonly`` is the read-only execute. A refusal is
     ``ValueError`` whose text is that checker code. Rows are masked.
 
     ``model_checks`` is for SQL a caller or a model wrote (RULE-16-CALLER-SQL-01):

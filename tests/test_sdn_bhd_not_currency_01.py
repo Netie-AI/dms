@@ -12,6 +12,7 @@ the result is not in is still refused. Asserted on the POST /v1/chat/ask envelop
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -169,8 +170,14 @@ def test_a_berhad_company_name_is_not_a_currency(
     assert "currency_mismatch" not in str(body.get("assumptions")), body.get("assumptions")
     assert body["abstained"] is False, body["text"]
     assert body["badge"] != "ABSTAIN"
-    assert [r[column] for r in body["rows"]] == [value]
-    assert str(value) in body["text"], body["text"]
+    # A contact person is a named individual, so the name is masked (PII tightening,
+    # 2026-12-24). This test is about the currency reading, not about the name.
+    if column == "contact_person":
+        assert [r[column] for r in body["rows"]] == ["DMSMASK_name_01"]
+        assert str(value) not in json.dumps(body, default=str)
+    else:
+        assert [r[column] for r in body["rows"]] == [value]
+        assert str(value) in body["text"], body["text"]
     assert submitted
 
 

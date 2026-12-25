@@ -173,7 +173,7 @@ def test_no_appends_a_pipeline_failure(
     assert pending is not None
     before = decline_count()
     declined = decline_envelope(pending)
-    assert declined["text"] == "not found in the database"
+    assert declined["text"].startswith("Nothing was looked up")
     assert declined["abstained"] is True
     assert "reconfirm" not in declined
     assert decline_count() == before + 1

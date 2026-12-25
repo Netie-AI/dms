@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
+from dms_core.request_owner import may_use_space
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
@@ -39,7 +40,8 @@ class SpaceCreate(BaseModel):
 
 @router.get("")
 def list_spaces(store: SpaceStoreDep, binding: StoreBindingDep) -> dict[str, Any]:
-    records = store.list_spaces()
+    # SPACE-ACCESS-01: a person sees the Spaces they belong to, and no count of others.
+    records = [s for s in store.list_spaces() if may_use_space(s.id)]
     counts = effective_space_source_counts(records)
     spaces = [
         SpaceOut(

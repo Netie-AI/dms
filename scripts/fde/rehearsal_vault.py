@@ -74,6 +74,7 @@ class Handler(BaseHTTPRequestHandler):
                 status, out = 502, b'{"error":{"type":"upstream_unreachable"}}'
         with LOG.open("a") as fh:
             row = {"role": role, "status": status, "s": round(time.time() - started, 1)}
+            row["at"] = round(started, 2)
             row["reply"] = _reply_head(out)
             fh.write(json.dumps(row) + "\n")
         self._send(status, out)

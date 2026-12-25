@@ -70,3 +70,8 @@ def test_a_long_suggestion_keeps_its_definitions(monkeypatch: pytest.MonkeyPatch
     env = _abstain()
     _ask(env, long)
     assert env["reconfirm"]["suggested_question"] == long
+
+
+def test_a_picked_key_says_how_to_join_before_picking() -> None:
+    hint = join_help("unverified_join:a x b key_not_bare: join them as bare column = bare column")
+    assert "join the lookup table first" in hint and "leave the join out" in hint
