@@ -4783,7 +4783,7 @@ def _system_message(prefix: str) -> dict[str, Any]:
 #: figure. In this process, so a restart forgets them and a follow-up asks back.
 _EARLIER: OrderedDict[tuple[str, str, str], list[tuple[str, frozenset[str]]]] = OrderedDict()
 _EARLIER_LOCK = threading.Lock()
-EARLIER_TURNS = 3
+EARLIER_TURNS = 6
 EARLIER_SESSIONS = 256
 
 
@@ -4813,7 +4813,10 @@ def _with_earlier(
         turns = [
             q for q, then in _EARLIER.get(key, []) if then <= held and q != question.strip()
         ]
-        _EARLIER[key] = [*_EARLIER.get(key, []), (question.strip(), held)][-EARLIER_TURNS:]
+        # Asked again (a retry after a failed call) it moves to the end. Kept twice it
+        # would push the question the follow-ups hang on out of the window.
+        again = [(q, then) for q, then in _EARLIER.get(key, []) if q != question.strip()]
+        _EARLIER[key] = [*again, (question.strip(), held)][-EARLIER_TURNS:]
         _EARLIER.move_to_end(key)
         while len(_EARLIER) > EARLIER_SESSIONS:
             _EARLIER.popitem(last=False)
