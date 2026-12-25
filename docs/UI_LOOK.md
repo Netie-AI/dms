@@ -40,11 +40,17 @@ look changed. A restyle may add words. It may not remove or fold away any of the
 
 ## Netie Crew and the app switcher
 
+- The top left holds `<netie-switch here="dms">`: the Netie tile with the other Netie apps behind it. The
+  element is Netie Crew's own file, `apps/ui/src/netie-bar/netie-bar.js`. Never edit it here: change it
+  in Netie Crew and take it again (`tests/test_app_switcher_01.py` compares the copy).
+- The list comes from DMS itself. `GET /v1/suite` reads the file that `DMS_SUITE_FILE` names: the
+  `suite.json` that Netie Crew writes on its page "Netie apps". The contract is `docs/SUITE.md` there.
+  Unset, there is no route, nothing is loaded, and the tile and "DMS" stand there. The same with fewer
+  than two apps in the list. A signed-in viewer gets the apps that were opened to viewers and no others.
+- In a container, mount the folder of that file and not the file: a change makes a new file.
 - "Make it a job" on an answer opens `<crew>/app#/jobs?new=<question>&from=dms&ref=<answer address>`
-  in a new page. Set the Crew address at build time with `DMS_CREW_URL`. Without it there is no
-  button.
-- The top left holds `<netie-switch app="dms">`. DMS does not define it. Until another bundle defines
-  it, the Netie tile and "DMS" show.
+  in a new page. Crew's address is the one in the list. Without Crew in the list it is the build setting
+  `DMS_CREW_URL`, and without both there is no button.
 
 ## Screenshots
 
