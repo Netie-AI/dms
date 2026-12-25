@@ -13,6 +13,7 @@ import re
 import threading
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from decimal import Decimal
 from itertools import groupby
 from pathlib import Path
@@ -294,24 +295,43 @@ def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
     return out
 
 
-# A name that says birth, and one that says date. ``dms_core.pii`` reads only lower snake case
-# (``order_date``), and a sheet header lands as written: ``Order Date``, ``InvoiceDate``.
-_BIRTH_NAME = re.compile(
-    r"(?i:birth|lahir|(?:^|[\W_])(?:dob|bday|(?:born|b[\W_]?date)(?![a-z])))"
-    r"|(?<=[a-z])(?:D(?:ob|OB)|BDay|BDate)"
+# ``dms_core.pii`` reads names in lower snake case, and a sheet header lands as written:
+# ``Full Name``, ``D.O.B.``, ``InvoiceDate``. The first pattern is birth, spelled as it is found.
+_BIRTH = re.compile(
+    r"birth|lahir|(?:^|_)(?:dob|born|bday|b_day)(?:_|$)|(?:dob|born|b)(?:date|dt)$"
+    r"|(?:^|_)(?:b|bd|dob|born)_(?:date|dt)$"
 )
-_DATE_NAME = re.compile(r"(?i)(?:date|(?:^|[\W_])dt)$")
-_TEXT_DATE = re.compile(
-    r"(?:\d{4}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{1,2}"
-    r"|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{4})(?:[ T][\d:.]+)?"
-)
+_DATE = re.compile(r"date$|(?:^|_)dt$")
+_TIME_OF_DAY = re.compile(r"[ T]\d{1,2}:\d{2}.*$")
+_WORD_DATES = ("%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y", "%d %b %y")
+_NUMBER_DATES = ("%d %m %Y", "%m %d %Y", "%Y %m %d")
+_SLASH_DATES = ("%d/%m/%y", "%m/%d/%y")
 
 
-def _says_date(column: str) -> bool:
-    name = column.strip()
-    if _BIRTH_NAME.search(name):
-        return False
-    return bool(_DATE_NAME.search(name)) or pii._typed_date_column(re.sub(r"\W+", "_", name))
+def _name(column: str) -> str:
+    """The column name as the PII classifier reads it: ``dob``, ``event_date`` or snake case."""
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", column.strip())
+    name = re.sub(r"[\W_]+", "_", name).strip("_").lower()
+    name = re.sub(r"(?:^|(?<=_))([a-z])_([a-z])_([a-z])(?=_|$)", r"\1\2\3", name)  # D.O.B.
+    if _BIRTH.search(name):
+        return "dob"
+    return "event_date" if _DATE.search(name) else name
+
+
+def _is_date(value: object) -> bool:
+    """A whole value that is one calendar date, typed or written. A code such as a tariff
+    number (``8471.30.90``) has no such month or year."""
+    if not isinstance(value, str) or pii._cell_is_date(value):
+        return pii._cell_is_date(value)
+    text = _TIME_OF_DAY.sub("", value.strip())
+    words = " ".join(re.split(r"[-/., ]+", text))
+    for given, forms in ((words, _WORD_DATES + _NUMBER_DATES), (text, _SLASH_DATES)):
+        for form in forms:
+            try:
+                return 1900 <= datetime.strptime(given, form).year <= 2100
+            except ValueError:
+                continue
+    return False
 
 
 def _mask_sources(statement: str) -> dict[str, frozenset[str]]:
@@ -319,7 +339,7 @@ def _mask_sources(statement: str) -> dict[str, frozenset[str]]:
 
     def spelled(source: str) -> str:
         table, _, column = source.rpartition(".")
-        return f"{table}.event_date" if _says_date(column.strip('"`')) else source
+        return f"{table}.event_date" if _name(column.strip('"`')) == "event_date" else source
 
     return {
         name: frozenset(map(spelled, found))
@@ -328,19 +348,20 @@ def _mask_sources(statement: str) -> dict[str, frozenset[str]]:
 
 
 class _Strict(Judge):
-    """The ask path's judge, and dates under a name that does not say date.
+    """The ask path's judge, for any spelling of a name and for dates in any table.
 
-    The judge calls those birth dates only in a table it knows to be about people, by an
-    English name, and only when every value is a date. Here one date is enough, in any table.
+    The judge calls whole dates birth dates only in a table it knows to be about people, by
+    an English name, and only when every value is a date. Here half of them is enough, in
+    any table, unless the column's name says date.
     """
 
     def _kind_from_data(self, table: str, column: str) -> str | None:
-        found = super()._kind_from_data(table, column)
-        if found not in (None, "dob"):
+        name = _name(column)
+        named = pii.classify_column(name, (), table=table)
+        found = named or super()._kind_from_data(table, column)
+        if found not in (None, "dob") or named:
             return found
-        if _BIRTH_NAME.search(column):
-            return "dob"
-        if _says_date(column):
+        if pii._typed_date_column(name):
             return None
         col = _ident(column)
         try:
@@ -350,12 +371,8 @@ class _Strict(Judge):
             )
         except Exception:  # noqa: BLE001 - an unread column is not known to be clear
             return UNKNOWN
-        dated = any(
-            pii._cell_is_date(value)
-            or (isinstance(value, str) and _TEXT_DATE.fullmatch(value.strip()))
-            for (value,) in got
-        )
-        return "dob" if dated else found
+        dates = sum(_is_date(value) for (value,) in got)
+        return "dob" if dates and dates * 2 >= len(got) else found
 
 
 def _judge(con: Any, tables: Sequence[str], space_id: str) -> Judge:
@@ -384,12 +401,34 @@ def _judge(con: Any, tables: Sequence[str], space_id: str) -> Judge:
 
 def _whole_row(root: exp.Expression, columns: Mapping[str, Sequence[str]]) -> bool:
     """A table named where a column goes (``SELECT o FROM orders o``) is every column at once."""
-    known = {name.casefold() for names in columns.values() for name in names}
-    sources = {s.alias_or_name.casefold() for s in root.find_all(exp.Table, exp.Subquery, exp.CTE)}
-    return any(
-        not col.table and col.name.casefold() in sources - known
-        for col in root.find_all(exp.Column)
-    )
+    outputs = {
+        q.alias_or_name.casefold(): {n.casefold() for n in q.this.named_selects}
+        for q in root.find_all(exp.Subquery, exp.CTE)
+        if isinstance(q.this, exp.Query)
+    }
+    stored = {_bare_main(name): {c.casefold() for c in cols} for name, cols in columns.items()}
+    for col in root.find_all(exp.Column):
+        query = col.find_ancestor(exp.Select)
+        if col.table or query is None:
+            continue
+        joined = [query.args.get("from"), *(query.args.get("joins") or [])]
+        sources = {
+            s.this.alias_or_name.casefold(): s.this
+            for s in joined
+            if s is not None and isinstance(s.this, exp.Expression)
+        }
+        has: set[str] = set()
+        for name, source in sources.items():
+            table = (
+                _bare_main(f"{source.db}.{source.name}".strip("."))
+                if isinstance(source, exp.Table)
+                else ""
+            )
+            bare = source.name.casefold() if table else name
+            has |= stored.get(table, outputs.get(bare, set()))
+        if col.name.casefold() in sources and col.name.casefold() not in has:
+            return True
+    return False
 
 
 def _personal(statement: str, *, space_id: str, warehouse: Path, grantable: set[str]) -> bool:

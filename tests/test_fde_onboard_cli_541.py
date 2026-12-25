@@ -542,6 +542,13 @@ def test_the_record_is_read_from_the_server_when_the_folder_lacks_it(
     assert RECORD in _index(out)["files"]
 
 
+def test_a_digest_is_read_in_any_case_and_a_cut_one_is_usage(tmp_path: Path) -> None:
+    assert _run(_server(), tmp_path / "a", "--confirm-pack", f" {DIGEST.upper()}") == 0
+    cut = _server()
+    assert _run(cut, tmp_path / "b", "--confirm-pack", DIGEST[:12]) == 4
+    assert cut.calls == [] and not (tmp_path / "b").exists()
+
+
 def test_a_digest_of_an_older_manifest_stops_before_any_send(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -552,10 +559,21 @@ def test_a_digest_of_an_older_manifest_stops_before_any_send(
     assert "pack_changed" in said.err and f"--confirm-pack {DIGEST}" in said.out
 
 
-@pytest.mark.parametrize("reply", [ConnectionError("down"), _Res(503, {"detail": "x"})])
-def test_nothing_is_sent_when_the_record_cannot_be_kept(tmp_path: Path, reply: Any) -> None:
+@pytest.mark.parametrize(
+    ("reply", "code"),
+    [
+        (ConnectionError("down"), 4),
+        (_Res(503, {"detail": "x"}), 4),
+        (_Res(429, {"detail": "slow down"}), 4),
+        (_Res(409, {"detail": "samples_on"}), 2),
+        (_Res(404, {"detail": "Not Found"}), 3),
+    ],
+)
+def test_nothing_is_sent_when_the_record_cannot_be_kept(
+    tmp_path: Path, reply: Any, code: int
+) -> None:
     client = _server(manifest=reply)
-    assert _run(client, tmp_path / "pack", "--confirm-pack", DIGEST) == 4
+    assert _run(client, tmp_path / "pack", "--confirm-pack", DIGEST) == code
     assert client.paths() == [STEPS_PATH + "manifest"]
     assert not (tmp_path / "pack").exists()
 

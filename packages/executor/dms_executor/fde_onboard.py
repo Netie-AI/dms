@@ -395,7 +395,7 @@ def _flat(sql: str) -> str:
         root = parse_one(sql, read=SERVING_DIALECT)
     except SqlglotError:  # an imported example may be in another dialect
         return " ".join(sql.split()).rstrip("; ").casefold()
-    if isinstance(root, exp.Select):
+    if isinstance(root, exp.Select) and not root.is_star:  # a star has no countable outputs
         names = [item.alias_or_name.casefold() for item in root.expressions]
         order = root.args.get("order")
         for key in order.expressions if order else ():

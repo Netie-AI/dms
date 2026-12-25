@@ -575,7 +575,7 @@ def test_a_birth_date_under_an_unknown_name_is_personal(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "header",
-    ["Date", "Order Date", "InvoiceDate", "orderDate", "TransactionDate", "Order_Dt", "created_at"],
+    ["Date", "Order Date", "InvoiceDate", "orderDate", "ORDERDATE", "Order_Dt", "created_at"],
 )
 def test_a_date_under_a_sheet_header_is_kept(tmp_path: Path, header: str) -> None:
     lake = tmp_path / "sales.duckdb"
@@ -601,6 +601,15 @@ def test_a_date_under_a_sheet_header_is_kept(tmp_path: Path, header: str) -> Non
         ("birthday_date", "DATE '1980-01-05'"),
         ("custBirthDt", "DATE '1980-01-05'"),
         ("custDob", "DATE '1980-01-05'"),
+        ("BornDate", "DATE '1980-01-05'"),
+        ("EmpBdate", "DATE '1980-01-05'"),
+        ("EMPBDATE", "DATE '1980-01-05'"),
+        ("D.O.B. Date", "DATE '1980-01-05'"),
+        ("B_DT", "DATE '1980-01-05'"),
+        ("D.O.B.", "'01-Oct-90'"),
+        ("geb", "'March 12, 1980'"),
+        ("geb", "'12/03/80'"),
+        ("geb", "'3/12/1980 12:00:00 AM'"),
         ("B Date", "DATE '1980-01-05'"),
         ("lahir_date", "DATE '1980-01-05'"),
         ("birthyear", "1980"),
@@ -634,6 +643,57 @@ def test_a_name_that_only_holds_the_letters_is_not_birth(tmp_path: Path, header:
     con.close()
     got = _ask(f"SELECT SUM({header}) AS n FROM bronze.it", lake, {"bronze.it"})
     assert got[::2] == (None, [{"n": 7}])
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ["8471.30.90", "8517.13.00", "9403.60.90"],
+        ["4000-10-00", "5000-20-00"],
+        ["1200-10-3", "2024-10-3", "AB-1", "AB-2"],
+        ["1000 Plus 24", "2024 LS 5"],
+        ["1.2.13", "10.11.12"],
+    ],
+)
+def test_a_code_that_looks_like_a_date_is_kept(tmp_path: Path, codes: list[str]) -> None:
+    lake = tmp_path / "codes.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze; CREATE TABLE bronze.lines (code VARCHAR, duty INTEGER)")
+    con.executemany("INSERT INTO bronze.lines VALUES (?, 5)", [[c] for c in codes])
+    con.close()
+    sql = "SELECT code AS code, SUM(duty) AS duty FROM bronze.lines GROUP BY code"
+    why, _ran, rows = _ask(sql, lake, {"bronze.lines"})
+    assert why is None and sorted(r["code"] for r in rows) == sorted(codes)
+
+
+def test_a_person_under_a_sheet_header_is_personal(tmp_path: Path) -> None:
+    lake = tmp_path / "people.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(
+        "CREATE TABLE bronze.list AS SELECT 'Siti Aminah' AS \"Full Name\","
+        " 'Siti Aminah' AS \"Customer Name\", 'Blue Mug' AS \"Product Name\", 3 AS qty"
+    )
+    con.close()
+    for header, why in (("Full Name", "personal_output"), ("Customer Name", "personal_output")):
+        sql = f'SELECT "{header}" AS v, SUM(qty) AS n FROM bronze.list GROUP BY 1'
+        assert _ask(sql, lake, {"bronze.list"})[0] == why, header
+    kept = 'SELECT "Product Name" AS v, SUM(qty) AS n FROM bronze.list GROUP BY 1'
+    assert _ask(kept, lake, {"bronze.list"})[::2] == (None, [{"v": "Blue Mug", "n": 3}])
+
+
+def test_a_whole_row_is_told_from_an_output_of_that_name(lake: Path) -> None:
+    kept = (
+        "WITH spend AS (SELECT customer_id AS c, SUM(amount) AS spend FROM bronze.orders"
+        " GROUP BY customer_id) SELECT c AS c, spend AS spend FROM spend"
+    )
+    assert _ask(kept, lake)[0] is None and len(_ask(kept, lake)[2]) == 3
+    for sql in (
+        "SELECT s AS s FROM bronze.customers s",
+        "SELECT s AS s FROM (SELECT s AS s FROM bronze.customers s) x",
+        "WITH s AS (SELECT email AS e FROM bronze.customers) SELECT s AS s FROM s",
+    ):
+        assert _ask(sql, lake)[::2] == ("personal_output", []), sql
 
 
 def test_unreadable_marks_make_every_column_personal(

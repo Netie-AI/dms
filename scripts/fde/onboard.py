@@ -262,23 +262,25 @@ def _confirmed(
     if fresh:
         raw = shown.read_bytes() if shown.is_file() else b""
         if hashlib.sha256(raw).hexdigest() != digest:  # shown in another folder, or replaced
+            status, detail = 0, ""
             try:
                 res = client.get(f"/v1/spaces/{space_id}/onboard/manifest")
-                failed = f"HTTP {res.status_code}" if res.status_code >= 500 else ""
-                raw = _canonical(res.json()["manifest"]) if res.status_code == 200 else b""
+                status, detail = res.status_code, _detail(res)
+                raw = _canonical(res.json()["manifest"]) if status == 200 else b""
             except Exception as exc:
-                failed = type(exc).__name__
-            if failed:
-                print(f"manifest not read: {failed}. Nothing was sent.", file=sys.stderr)
+                status, detail = 0, type(exc).__name__
+            if status != 200:  # no record, so no send
                 if made:
                     out.rmdir()
-                return 4
-        fresh = hashlib.sha256(raw).hexdigest() == digest
-        if fresh:
-            record.write_bytes(raw)
-        elif raw:
-            print("refused: pack_changed", file=sys.stderr)
-            return _show_manifest(client, space_id, out)
+                if status == 404 and detail in ("", "Not Found"):
+                    print("DMS_FDE_ONBOARD is off on the server", file=sys.stderr)
+                    return 3
+                print(f"manifest not read: HTTP {status} {detail}. Not sent.", file=sys.stderr)
+                return 2 if status == 409 else 4
+            if hashlib.sha256(raw).hexdigest() != digest:
+                print("refused: pack_changed", file=sys.stderr)
+                return _show_manifest(client, space_id, out)
+        record.write_bytes(raw)
     unanswered = False
     replies: dict[str, dict[str, Any]] = {}
     written: list[Path] = []
@@ -645,6 +647,8 @@ def main(argv: list[str] | None = None, *, client: Any = None) -> int:
         usage = "--only and --measure need --confirm-pack"
     elif not set(only) <= set(STEPS):
         usage = f"--only takes a comma list of {', '.join(STEPS)}"
+    elif confirmed and not re.fullmatch("[0-9a-f]{64}", args.confirm_pack.strip().lower()):
+        usage = "--confirm-pack takes the 64 character sha256 the first command printed"
     elif args.measure and "questions" not in only:
         usage = "--measure needs the questions step"
     elif confirmed and args.advice:
@@ -671,7 +675,7 @@ def main(argv: list[str] | None = None, *, client: Any = None) -> int:
             client,
             space_id=space_id,
             out=args.out,
-            digest=args.confirm_pack,
+            digest=args.confirm_pack.strip().lower(),
             only=only,
             measure=args.measure,
         )
