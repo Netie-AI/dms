@@ -90,6 +90,11 @@ dev = [
   "python-pptx>=0.6.23",
   # Chart PNGs in the confirmed pdf and html. Swap: another PNG renderer.
   "matplotlib>=3.8",
+  # Tests only. tests/test_provider_mock.py and tests/test_provider_claude_cli_shim.py
+  # drive the local stand-ins with the official client, on loopback, with a test key.
+  # Nothing under apps/ or packages/ may import it (tests/test_egress_gate_01.py).
+  # Swap: raw httpx against the same stand-ins, which loses the typed errors check.
+  "anthropic>=2.15,<3",
 ]
 
 [tool.setuptools.packages.find]
