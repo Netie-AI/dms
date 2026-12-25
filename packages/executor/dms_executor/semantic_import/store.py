@@ -19,6 +19,8 @@ from dms_executor.semantic_import.flags import enabled
 
 _EXAMPLES = "main._semantic_import_examples"
 _BENCHMARKS = "main._semantic_import_benchmarks"
+#: dms#541: onboarding rows are approved one at a time, never by the blanket import approval.
+ONBOARD_PREFIX = "onboard:"
 _LOCK = threading.Lock()
 _ABSENT: set[str] = set()
 
@@ -116,6 +118,7 @@ def approve_examples(*, space_id: str, actor: str, warehouse: Path) -> int:
                 UPDATE {_EXAMPLES}
                 SET status = 'approved', actor = ?
                 WHERE space_id = ? AND status = 'candidate'
+                  AND NOT starts_with(COALESCE(provenance, ''), '{ONBOARD_PREFIX}')
                 RETURNING asset_id
                 """,
                 [actor, space_id],
@@ -125,8 +128,41 @@ def approve_examples(*, space_id: str, actor: str, warehouse: Path) -> int:
     return len(updated)
 
 
-def example_rows(warehouse: Path, space_id: str) -> list[dict[str, Any]]:
-    return _read(warehouse, space_id, _EXAMPLES, _ensure_examples)
+def set_example_status(
+    asset_id: str, *, space_id: str, status: str, actor: str, warehouse: Path
+) -> bool:
+    """One onboarding row: candidate to approved, or candidate or approved to revoked.
+
+    False when no such row of this Space changed. The ask reader selects
+    ``approved`` only, so ``revoked`` needs no change there.
+    """
+    was = {"approved": ("candidate",), "revoked": ("candidate", "approved")}.get(status)
+    if was is None:
+        raise ValueError("example_status")
+    _forget(warehouse)
+    with _LOCK:
+        con = _writer(warehouse)
+        try:
+            _ensure_examples(con)
+            updated = con.execute(
+                f"""
+                UPDATE {_EXAMPLES}
+                SET status = ?, actor = ?
+                WHERE asset_id = ? AND space_id = ?
+                  AND starts_with(COALESCE(provenance, ''), ?)
+                  AND list_contains(?, status)
+                RETURNING asset_id
+                """,
+                [status, actor, asset_id, space_id, ONBOARD_PREFIX, list(was)],
+            ).fetchall()
+        finally:
+            con.close()
+    return bool(updated)
+
+
+def example_rows(warehouse: Path, space_id: str, *, strict: bool = False) -> list[dict[str, Any]]:
+    """Every stored row. ``strict`` raises when they cannot be read, instead of none."""
+    return _read(warehouse, space_id, _EXAMPLES, _ensure_examples, strict=strict)
 
 
 def benchmark_rows(warehouse: Path, space_id: str) -> list[dict[str, Any]]:
@@ -221,7 +257,9 @@ def _approved(warehouse: Path, space_id: str) -> list[dict[str, Any]] | None:
     return [_public(row) for row in fetched]
 
 
-def _read(warehouse: Path, space_id: str, table: str, ensure: Any) -> list[dict[str, Any]]:
+def _read(
+    warehouse: Path, space_id: str, table: str, ensure: Any, *, strict: bool = False
+) -> list[dict[str, Any]]:
     del ensure
     from dms_executor.demo_warehouse import connect_serving
 
@@ -239,6 +277,8 @@ def _read(warehouse: Path, space_id: str, table: str, ensure: Any) -> list[dict[
             [space_id],
         ).fetchall()
     except Exception:
+        if strict:
+            raise
         return []
     finally:
         con.close()

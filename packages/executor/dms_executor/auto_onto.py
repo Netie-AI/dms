@@ -51,6 +51,10 @@ _durable_check: Callable[[], bool] | None = None
 
 def enabled() -> bool:
     """True when ``DMS_AUTO_ONTO`` is digit 1 or ``DMS_SEMANTIC_DRAFT`` is exactly 1."""
+    from dms_executor.onto_propose import confirm_required
+
+    if confirm_required():  # dms#541: a send needs a named person's yes
+        return False
     if os.environ.get(FLAG, "").strip() == "1":
         return True
     return os.environ.get(SEMANTIC_FLAG) == "1"

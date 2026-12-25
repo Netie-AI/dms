@@ -57,6 +57,8 @@ SAMPLES_FLAG = "DMS_ONTO_PROPOSE_SAMPLES"
 HINTS_FLAG = "DMS_ONTO_PROPOSE_HINTS"
 #: Grain aliases from the draft. Exact digit 1. ``true``, ``yes``, ``on``, `` 1`` are off.
 ALIAS_FLAG = "DMS_ONTO_MODEL_ALIASES"
+#: dms#541: on, a draft is sent only by a client a person confirmed (``fde_onboard``).
+CONFIRM_FLAG = "DMS_FDE_ONBOARD"
 SOURCE = "onto-propose-ai"
 SCHEMA_NAME = "OntologyDraft"
 PROMPT_VERSION = "onto-propose-02/v1"
@@ -199,6 +201,10 @@ def samples_enabled() -> bool:
     return os.environ.get(SAMPLES_FLAG, "").strip() == "1"
 
 
+def confirm_required() -> bool:
+    return os.environ.get(CONFIRM_FLAG, "").strip() == "1"
+
+
 def propose_space_ontology(
     warehouse: Path | str,
     tables: Sequence[str],
@@ -238,6 +244,8 @@ def draft_space_ontology(
     ``trigger`` is recorded in the version provenance. Stores ``proposed``
     only; nothing here approves.
     """
+    if client is None and confirm_required():
+        return _refused("pack_not_confirmed")
     granted, cut_tables = _granted_and_cut(tables)
     path = Path(warehouse)
     if not granted:

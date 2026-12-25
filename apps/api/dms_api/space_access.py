@@ -427,6 +427,7 @@ RULES: dict[str, Rule] = {
     "sources.look_again": SPACE,
     "runs.list_runs": SPACE,
     "semantic_import.*": SPACE,
+    "fde_onboard.*": SPACE,
     # proposals and ontology
     "amend.list_proposals": SPACE,
     "amend.propose": SPACE,

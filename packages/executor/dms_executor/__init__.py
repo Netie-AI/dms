@@ -30,6 +30,7 @@ from dms_executor import (
     personal_output,
     source_book,  # noqa: F401 - the API reaches it through wiring
 )
+from dms_executor import fde_onboard as fde_onboard  # dms#541, for wiring
 from dms_executor import feedback_loop as feedback_loop
 from dms_executor import inplace_query as inplace_query  # QUERY-IN-PLACE, for wiring
 from dms_executor import onto_objects as onto_objects  # dms#280, for wiring
