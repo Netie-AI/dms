@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any, Literal
+from uuid import uuid4
 
 from dms_core.control_plane.spaces import member_email
 from dms_core.request_owner import owner_key
@@ -93,7 +94,8 @@ def person_key() -> str:
     person = _person()
     if person is None:
         return ""
-    return owner_key(person.tenant_id, person.user_id) or ""
+    # "" is the operator, who reads any ask, so a person never gets it.
+    return owner_key(person.tenant_id, person.user_id) or f"nobody:{uuid4()}"
 
 
 def _ids_in(body: Any) -> list[str]:
