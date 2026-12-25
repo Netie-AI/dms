@@ -1236,6 +1236,9 @@ def run_cli(
             argv.extend(["--model", pick_model(model)])
     if resume_id:
         argv.extend(["--resume", resume_id])
+    elif backend == "claude" and system is None and os.environ.get(RESUME_ENV, "").strip() != "1":
+        # Nothing will resume this request, so its text is not kept on disk either.
+        argv.append("--no-session-persistence")
     rules_dir = None
     if system is not None and backend == "claude":
         # None of the CLI's own tools, settings, servers or saved sessions: the

@@ -94,3 +94,20 @@ def test_a_follow_up_on_a_connected_database_sees_the_question_before(
     assert "what do the orders under nine come to" in second.split("<question>")[0]
     _env, other = _ask(space, "and the same for last year?", session="someone else")
     assert "orders under nine" not in other
+
+
+def test_a_retried_follow_up_does_not_push_out_the_first_question(
+    space: Any,  # noqa: F811
+) -> None:
+    """Seen with mock users: a follow-up failed, was sent again twice, and the next
+    follow-up no longer had the question they all hang on."""
+    _EARLIER.clear()
+    first = "what do the orders under nine come to"
+    _ask(space, first, session="retry")
+    for _ in range(4):
+        _ask(space, "and for last year?", session="retry")
+    _ask(space, "try that again, same as before but for last year", session="retry")
+    _env, sent = _ask(space, "and just the north?", session="retry")
+    before = sent.split("<question>")[0]
+    assert first in before
+    assert before.count("and for last year?") == 1
