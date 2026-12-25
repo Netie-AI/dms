@@ -102,7 +102,7 @@ export function SignInView({
         onSubmit={(e) => void submit(e)}
         className="w-full max-w-sm border border-[var(--color-line)] bg-[var(--color-panel)] p-6"
       >
-        <h1 className="text-2xl font-semibold text-[var(--color-ink)]">Sign in to Netie</h1>
+        <h1 className="text-page font-semibold text-[var(--color-ink)]">Sign in to Netie</h1>
         <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
           Use the email and password your company gave you.
         </p>
@@ -157,7 +157,7 @@ export function SignInView({
           type="submit"
           disabled={busy || !email.trim() || !password}
           data-testid="sign-in-submit"
-          className="mt-5 h-11 w-full border border-[var(--color-accent)] bg-[var(--color-accent)] text-sm font-medium text-white max-lg:text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
+          className="mt-5 h-11 w-full border border-[var(--color-fill)] bg-[var(--color-fill)] text-sm font-medium text-[var(--color-on-fill)] hover:opacity-90 disabled:opacity-50"
         >
           {busy ? "Signing in…" : "Sign in"}
         </button>

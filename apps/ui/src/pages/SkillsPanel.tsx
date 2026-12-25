@@ -33,7 +33,7 @@ export function SkillsPanel({
       data-testid="skills-panel"
       className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
     >
-      <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
         Skills
       </p>
       <p className="mt-2 text-sm text-[var(--color-ink)]">

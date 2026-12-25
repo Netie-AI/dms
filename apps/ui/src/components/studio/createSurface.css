@@ -4,7 +4,7 @@
 }
 
 .create-kicker {
-  font-size: 0.75rem;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -13,9 +13,9 @@
 
 .create-title {
   margin-top: 0.4rem;
-  font-family: var(--font-display);
-  font-size: 2.4rem;
-  font-weight: 560;
+  font-family: var(--sans);
+  font-size: var(--s-page);
+  font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.05;
 }
@@ -24,7 +24,7 @@
   margin-top: 0.75rem;
   max-width: 36rem;
   color: var(--color-ink-muted);
-  font-size: 1.02rem;
+  font-size: var(--s-talk);
   line-height: 1.5;
 }
 
@@ -41,7 +41,7 @@
   padding: 1.1rem 1rem 1.15rem;
   text-align: left;
   color: var(--color-ink);
-  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+  transition: transform var(--t-press) var(--ease), opacity var(--t-press) var(--ease);
 }
 
 .create-action:hover:not(:disabled) {
@@ -55,16 +55,16 @@
 
 .create-action strong {
   display: block;
-  font-family: var(--font-display);
-  font-size: 1.25rem;
-  font-weight: 560;
+  font-family: var(--sans);
+  font-size: var(--s-talk);
+  font-weight: 500;
 }
 
 .create-action span {
   display: block;
   margin-top: 0.35rem;
   color: var(--color-ink-muted);
-  font-size: 0.85rem;
+  font-size: var(--s-body);
   line-height: 1.4;
 }
 
@@ -82,14 +82,14 @@
   color: var(--color-ink-muted);
   border-radius: 999px;
   padding: 0.35rem 0.75rem;
-  font-size: 0.75rem;
+  font-size: 12px;
   letter-spacing: 0.04em;
 }
 
 .create-step.is-active {
   color: var(--color-ink);
   border-color: var(--color-accent);
-  animation: create-breathe 3.6s ease-in-out infinite;
+  animation: create-breathe 3.6s var(--ease) infinite;
 }
 
 .create-thinking {
@@ -98,7 +98,7 @@
   align-items: center;
   gap: 0.55rem;
   color: var(--color-ink);
-  animation: create-breathe 2.4s ease-in-out infinite;
+  animation: create-breathe 2.4s var(--ease) infinite;
   border-radius: 999px;
   padding: 0.35rem 0.8rem;
 }
@@ -109,21 +109,21 @@
   border: 1px solid var(--color-line);
   background: var(--color-surface);
   padding: 1.25rem 1.3rem 1.4rem;
-  transition: opacity 220ms ease;
+  transition: transform var(--t-press) var(--ease), opacity var(--t-press) var(--ease);
 }
 
 .create-card h3,
 .create-artifact h3 {
-  font-family: var(--font-display);
-  font-size: 1.45rem;
-  font-weight: 560;
+  font-family: var(--sans);
+  font-size: var(--s-page);
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
 .create-field {
   display: block;
   margin-top: 0.85rem;
-  font-size: 0.75rem;
+  font-size: 12px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--color-ink-muted);
@@ -139,7 +139,7 @@
   background: var(--color-panel);
   color: var(--color-ink);
   padding: 0.65rem 0.7rem;
-  font-size: 0.95rem;
+  font-size: var(--s-talk);
   text-transform: none;
   letter-spacing: 0;
 }
@@ -151,7 +151,7 @@
   background: var(--color-accent);
   color: var(--color-on-accent);
   padding: 0.55rem 0.9rem;
-  font-size: 0.9rem;
+  font-size: var(--s-body);
 }
 
 .create-quiet {
@@ -168,8 +168,8 @@
 }
 
 .create-ready p {
-  font-family: var(--font-display);
-  font-size: 1.6rem;
+  font-family: var(--sans);
+  font-size: var(--s-page);
   letter-spacing: -0.03em;
 }
 
@@ -190,13 +190,13 @@
 .create-ready-mark circle {
   stroke-dasharray: 126;
   stroke-dashoffset: 126;
-  animation: create-draw 0.9s ease forwards;
+  animation: create-draw 0.9s var(--ease) forwards;
 }
 
 .create-ready-mark path {
   stroke-dasharray: 40;
   stroke-dashoffset: 40;
-  animation: create-draw 0.45s ease 0.4s forwards;
+  animation: create-draw 0.45s var(--ease) 0.4s forwards;
 }
 
 .create-forecast {
@@ -212,7 +212,7 @@
 .create-note {
   margin-top: 0.45rem;
   color: var(--color-ink-muted);
-  font-size: 0.82rem;
+  font-size: var(--s-table);
   line-height: 1.45;
 }
 
@@ -224,17 +224,17 @@
 }
 
 .create-columns p {
-  font-size: 0.9rem;
+  font-size: var(--s-body);
   line-height: 1.4;
 }
 
 @keyframes create-breathe {
   0%,
   100% {
-    box-shadow: 0 0 0 1px var(--color-accent), 0 0 0 0 var(--color-accent-soft);
+    opacity: 1;
   }
   50% {
-    box-shadow: 0 0 0 1px var(--color-accent), 0 0 22px 2px var(--color-accent-soft);
+    opacity: 0.72;
   }
 }
 
@@ -247,7 +247,7 @@
 .create-estimate,
 .create-warn {
   margin-top: 0.6rem;
-  font-size: 0.9rem;
+  font-size: var(--s-body);
 }
 
 .create-warn {
@@ -258,7 +258,7 @@
   display: block;
   margin-top: 0.2rem;
   color: var(--color-ink-muted);
-  font-size: 0.78rem;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 

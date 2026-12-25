@@ -170,10 +170,10 @@ export function AuditPage() {
 
   return (
     <div className="h-full overflow-y-auto px-8 py-8">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
         Record
       </p>
-      <h1 className="mt-2 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight">
+      <h1 className="mt-2 text-page font-semibold">
         Audit
       </h1>
       <p className="mt-3 max-w-xl text-[var(--color-ink-muted)]">

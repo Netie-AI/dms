@@ -3,7 +3,7 @@
   border: 1px solid var(--color-line);
   background: var(--color-surface);
   padding: 1.25rem 1.2rem 1.35rem;
-  animation: fap-enter 420ms ease both;
+  animation: fap-enter 420ms var(--ease) both;
 }
 
 .fap-kicker {
@@ -14,7 +14,7 @@
 }
 
 .fap-kicker-label {
-  font-size: 0.75rem;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -28,7 +28,7 @@
   border: 1px solid var(--color-accent);
   background: var(--color-accent-soft);
   color: var(--color-badge-ok);
-  font-size: 0.75rem;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -44,9 +44,9 @@
 
 .fap-title {
   margin: 0.45rem 0 0;
-  font-family: var(--font-display);
-  font-size: 1.7rem;
-  font-weight: 560;
+  font-family: var(--sans);
+  font-size: var(--s-page);
+  font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.1;
 }
@@ -55,7 +55,7 @@
   margin: 0.55rem 0 0;
   max-width: 38rem;
   color: var(--color-ink-muted);
-  font-size: 0.95rem;
+  font-size: var(--s-talk);
   line-height: 1.5;
 }
 
@@ -81,11 +81,10 @@
   background: var(--color-panel);
   color: var(--color-ink);
   padding: 0.4rem 0.85rem;
-  font-size: 0.85rem;
+  font-size: var(--s-body);
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease,
-    background 180ms ease;
+  transition: transform var(--t-press) var(--ease), opacity var(--t-press) var(--ease);
 }
 
 .fap-btn:hover:not(:disabled) {
@@ -105,7 +104,7 @@
 }
 
 .fap-btn-primary:hover:not(:disabled) {
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-accent) 28%, transparent);
+  box-shadow: var(--edge);
 }
 
 .fap-stages {
@@ -122,7 +121,7 @@
   border: 1px solid var(--color-line);
   background: var(--color-panel);
   padding: 0.45rem 0.55rem 0.5rem;
-  font-size: 0.75rem;
+  font-size: 12px;
   color: var(--color-ink-muted);
   position: relative;
   overflow: hidden;
@@ -151,7 +150,7 @@
   height: 2px;
   width: 40%;
   background: var(--color-accent);
-  animation: fap-sweep 1.2s ease-in-out infinite;
+  animation: fap-sweep 1.2s var(--ease) infinite;
 }
 
 .fap-cards {
@@ -165,7 +164,7 @@
   border: 1px solid var(--color-line);
   background: var(--color-panel);
   padding: 0.9rem 0.95rem 1rem;
-  animation: fap-card-in 480ms ease both;
+  animation: fap-card-in 480ms var(--ease) both;
 }
 
 .fap-card:nth-child(2) {
@@ -193,17 +192,17 @@
 
 .fap-card h3 {
   margin: 0;
-  font-family: var(--font-display);
-  font-size: 1.15rem;
-  font-weight: 560;
+  font-family: var(--sans);
+  font-size: var(--s-page);
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.2;
 }
 
 .fap-pill {
   flex-shrink: 0;
-  font-size: 0.75rem;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   padding: 0.16rem 0.45rem;
@@ -226,7 +225,7 @@
 
 .fap-summary {
   margin: 0.55rem 0 0;
-  font-size: 0.9rem;
+  font-size: var(--s-body);
   line-height: 1.45;
 }
 
@@ -239,7 +238,7 @@
 
 .fap-metrics li,
 .fap-assumptions li {
-  font-size: 0.8rem;
+  font-size: var(--s-table);
   color: var(--color-ink-muted);
   line-height: 1.4;
   padding-left: 0.9rem;
@@ -259,12 +258,12 @@
 
 .fap-impact {
   margin: 0.7rem 0 0;
-  font-size: 0.82rem;
+  font-size: var(--s-table);
 }
 
 .fap-next {
   margin: 0.55rem 0 0;
-  font-size: 0.75rem;
+  font-size: 12px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--color-ink-muted);
@@ -273,7 +272,7 @@
 .fap-empty,
 .fap-error {
   margin: 0.9rem 0 0;
-  font-size: 0.9rem;
+  font-size: var(--s-body);
   color: var(--color-ink-muted);
 }
 
@@ -289,7 +288,7 @@
 }
 
 .fap-artifact {
-  font-size: 0.85rem;
+  font-size: var(--s-body);
   font-weight: 600;
   color: var(--color-accent);
   text-underline-offset: 3px;

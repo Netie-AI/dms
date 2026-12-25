@@ -164,7 +164,7 @@ export function CatalogPanel() {
       className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
           Estate catalog: {page.total} sources, {page.object_total} objects
         </p>
         <button
@@ -221,7 +221,7 @@ export function CatalogPanel() {
                     type="button"
                     disabled={busy}
                     onClick={() => void decide(p.proposal_id, "confirm")}
-                    className="bg-[var(--color-accent)] px-2 py-1 font-semibold text-[var(--color-on-accent)] disabled:opacity-50"
+                    className="bg-[var(--color-fill)] px-2 py-1 font-semibold text-[var(--color-on-accent)] disabled:opacity-50"
                   >
                     Confirm as Space
                   </button>

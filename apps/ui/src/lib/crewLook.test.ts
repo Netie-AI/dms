@@ -33,7 +33,7 @@ const rel = (p: string) => relative(ui, p);
 
 const HEX = /#[0-9a-fA-F]{3,8}\b/g;
 const RGB = /\b(?:rgba?|hsla?)\([^)]*\)/g;
-const NAMED = /:\s*[^;{}]*\b(white|black|red|green|blue|gray|grey|silver|navy|teal|orange|yellow|purple|pink)\b/g;
+const NAMED = /:\s*[^;{}]*(?<![\w-])(white|black|red|green|blue|gray|grey|silver|navy|teal|orange|yellow|purple|pink)\b/g;
 
 function norm(colour: string): string {
   return colour.toLowerCase().replace(/\s+/g, " ").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
@@ -107,7 +107,7 @@ export function cssProblems(file: string, css: string): string[] {
       if (prop === "font-size" && !sizeOk(value, selector)) bad.push(`${where}: ${selector} font-size ${value}`);
       if (/^--text-[a-z0-9]+$/.test(prop) && !sizeOk(value, selector)) bad.push(`${where}: ${prop} ${value}`);
       if (prop === "font-weight" && !fontFace && !WEIGHTS.has(value)) bad.push(`${where}: ${selector} font-weight ${value}`);
-      if (/^--font-weight-/.test(prop) && !WEIGHTS.has(value)) bad.push(`${where}: ${prop} ${value}`);
+      if (/^--font-weight-/.test(prop) && !WEIGHTS.has(value) && value !== "initial")bad.push(`${where}: ${prop} ${value}`);
       if (prop === "font-family" && fontFace && value !== '"Inter Crew"') bad.push(`${where}: @font-face ${value}`);
       if (prop === "font-family" && !fontFace && !/^(var\(--(sans|show|font-sans|font-mono)\)|inherit)$/.test(value)) {
         bad.push(`${where}: ${selector} font-family ${value}`);
@@ -144,7 +144,10 @@ export function codeProblems(file: string, code: string): string[] {
     if (!/^var\(--(sans|show)\)$/.test(m[1])) bad.push(`${where}: font family ${m[1]}`);
   }
   if (/(?<![\w-])italic(?![\w-])/.test(code.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, ""))) bad.push(`${where}: italic`);
-  for (const m of code.matchAll(/\[#[0-9a-fA-F]{3,8}\]|["'`]#[0-9a-fA-F]{3,8}["'`]/g)) bad.push(`${where}: colour ${m[0]}`);
+  const colours = allowedColours();
+  for (const m of code.matchAll(/\[(#[0-9a-fA-F]{3,8})\]|["'`](#[0-9a-fA-F]{3,8})["'`]/g)) {
+    if (!colours.has(norm(m[1] ?? m[2]))) bad.push(`${where}: colour ${m[0]}`);
+  }
   for (const m of code.matchAll(/(?<![\w-])(?:[a-z0-9]+:)*(bg-gradient-[a-z-]+|gradient\()/g)) bad.push(`${where}: ${m[1]}`);
   for (const m of code.matchAll(/(?<=["'`\s])(?:[a-z0-9]+:)*shadow(-(?:sm|md|lg|xl|2xl|inner))?(?=["'`\s])/g)) {
     bad.push(`${where}: shadow${m[1] ?? ""} (use shadow-[var(--shade-3)] on what floats)`);
@@ -197,6 +200,7 @@ describe("the one Netie look", () => {
     expect(codeProblems(t, '<p className="text-3xl" />')).toHaveLength(1);
     expect(codeProblems(t, '<p className="text-[13px] font-semibold text-sm" />')).toEqual([]);
     expect(codeProblems(t, '<p className="bg-[#050505] shadow-sm" />')).toHaveLength(2);
+    expect(codeProblems(t, '<p className="bg-[#fff]" />')).toEqual([]);
     expect(codeProblems(t, '<p className="shadow-[var(--shade-3)]" />')).toEqual([]);
     expect(codeProblems(t, '<p className="font-[family-name:var(--font-display)]" />')).toHaveLength(1);
     expect(codeProblems(t, '<p className="text-white" />')).toHaveLength(1);

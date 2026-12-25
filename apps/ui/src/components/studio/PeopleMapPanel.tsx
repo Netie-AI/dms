@@ -156,7 +156,7 @@ export function PeopleMapPanelView({
         className="mt-6 flex flex-wrap items-center justify-between gap-3 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-3"
       >
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
             People &amp; data map
           </p>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
@@ -223,7 +223,7 @@ export function PeopleMapPanelView({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
             People &amp; distributed data map
           </p>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
@@ -275,13 +275,13 @@ export function PeopleMapPanelView({
       {/* Data requests: who has not yet sent data and who is responsible */}
       {map.data_requests.length > 0 && (
         <div className="mt-4" data-testid="people-map-requests">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
             Data requests ({pending.length} not yet sent · {received.length} received)
           </p>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-[36rem] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-[var(--color-line)] text-[10px] uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
+                <tr className="border-b border-[var(--color-line)] text-xs uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
                   <th className="py-1.5 pr-3 font-semibold">Request</th>
                   <th className="py-1.5 pr-3 font-semibold">Status</th>
                   <th className="py-1.5 pr-3 font-semibold">Responsible owner</th>
@@ -299,7 +299,7 @@ export function PeopleMapPanelView({
                   >
                     <td className="py-2 pr-3 font-medium text-[var(--color-ink)]">
                       {req.title}
-                      <span className="block text-[11px] font-normal text-[var(--color-ink-muted)]">
+                      <span className="block text-xs font-normal text-[var(--color-ink-muted)]">
                         Requested by {req.requested_by_name}
                       </span>
                     </td>
@@ -331,7 +331,7 @@ export function PeopleMapPanelView({
                           Mark received
                         </button>
                       ) : (
-                        <span className="text-[11px] text-[var(--color-ink-muted)]">Sent</span>
+                        <span className="text-xs text-[var(--color-ink-muted)]">Sent</span>
                       )}
                     </td>
                   </tr>
@@ -345,13 +345,13 @@ export function PeopleMapPanelView({
       {/* Sources & query access */}
       {map.sources.length > 0 && (
         <div className="mt-5" data-testid="people-map-sources">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
             Owned data sources &amp; query access
           </p>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-[36rem] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-[var(--color-line)] text-[10px] uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
+                <tr className="border-b border-[var(--color-line)] text-xs uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
                   <th className="py-1.5 pr-3 font-semibold">Source</th>
                   <th className="py-1.5 pr-3 font-semibold">Mode</th>
                   <th className="py-1.5 pr-3 font-semibold">Owner &amp; location</th>
@@ -369,7 +369,7 @@ export function PeopleMapPanelView({
                     <td className="py-2 pr-3 font-medium text-[var(--color-ink)]">
                       {src.name}
                       {src.tables.length > 0 && (
-                        <span className="block font-mono text-[11px] font-normal text-[var(--color-ink-muted)]">
+                        <span className="block font-mono text-xs font-normal text-[var(--color-ink-muted)]">
                           {src.tables.join(", ")}
                         </span>
                       )}
@@ -402,7 +402,7 @@ export function PeopleMapPanelView({
       {/* People directory */}
       {map.people.length > 0 && (
         <div className="mt-5" data-testid="people-map-directory">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--color-ink-muted)]">
             People directory
           </p>
           <ul className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -414,13 +414,13 @@ export function PeopleMapPanelView({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-[var(--color-ink)]">{p.name}</span>
-                  <span className="text-[11px] text-[var(--color-ink-muted)]">{p.location}</span>
+                  <span className="text-xs text-[var(--color-ink-muted)]">{p.location}</span>
                 </div>
                 <p className="mt-0.5 text-[var(--color-ink-muted)]">
                   {p.role} · {p.team}
                   {p.chat_channel ? ` · ${p.chat_channel}` : ""}
                 </p>
-                <p className="mt-1 text-[11px] text-[var(--color-ink-muted)]">
+                <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
                   Owns {p.owned_sources.length} · Can query {p.queryable_source_ids.length}
                   {p.can_gather ? " · Can gather data" : ""}
                   {p.pending_requests_count > 0
@@ -508,7 +508,7 @@ export function PeopleMapPanelView({
               <button
                 type="submit"
                 disabled={busy}
-                className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
+                className="border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
               >
                 Save person
               </button>
@@ -562,7 +562,7 @@ export function PeopleMapPanelView({
               <button
                 type="submit"
                 disabled={busy || map.people.length === 0}
-                className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
+                className="border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
               >
                 Send request
               </button>

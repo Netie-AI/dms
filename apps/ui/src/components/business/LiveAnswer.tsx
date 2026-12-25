@@ -50,7 +50,7 @@ export function AnswerBlock({ side, waiting }: { side: Side; waiting: string }) 
   }
   return (
     <div ref={box}>
-      <p className={`whitespace-pre-line text-[17px] leading-relaxed ${side.state === "failed" ? "text-[var(--biz-bad)]" : ""}`}>
+      <p className={`whitespace-pre-line text-base leading-relaxed ${side.state === "failed" ? "text-[var(--biz-bad)]" : ""}`}>
         {side.text || "It gave no answer."}
       </p>
       <p className="mt-2 text-sm text-[var(--biz-soft)]">

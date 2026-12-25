@@ -291,7 +291,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
       data-testid="studio-chat-turn"
       className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
     >
-      <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
         Studio ask
       </p>
       <p className="mt-2 max-w-3xl text-sm text-[var(--color-ink-muted)]">
@@ -316,7 +316,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
           data-testid="studio-sell-ask"
           disabled={busy || !draft.trim()}
           onClick={() => void askNow()}
-          className="mt-2 border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
+          className="mt-2 border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
         >
           {busy ? "Working..." : "Ask"}
         </button>
@@ -326,7 +326,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
           data-testid="studio-chat-plan"
           disabled={busy || !draft.trim()}
           onClick={() => void plan(draft)}
-          className="mt-2 border border-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-on-accent)] disabled:opacity-50"
+          className="mt-2 border border-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-fill)] hover:text-[var(--color-on-accent)] disabled:opacity-50"
         >
           {busy ? "Working..." : "Show plan"}
         </button>
@@ -339,7 +339,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
       {turn && !sellProfile && (
         <div className="mt-4 grid gap-3">
           <div data-testid="studio-chat-plan-body">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+            <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
               Plan
             </p>
             {turn.plan.provided && turn.plan.query_plan ? (
@@ -358,7 +358,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
             )}
           </div>
           <div data-testid="studio-chat-ontology">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+            <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
               Ontology picks
             </p>
             <p className="mt-1 text-sm" data-testid="studio-chat-ontology-tables">
@@ -389,7 +389,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
             </p>
           </div>
           <div data-testid="studio-chat-clarify">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+            <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
               Clarify
             </p>
             <p className="mt-1 text-sm text-[var(--color-ink)]">{slotText(turn.clarify) || turn.clarify.text}</p>
@@ -432,7 +432,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
               data-testid="studio-chat-confirm"
               disabled={!canConfirm}
               onClick={() => void confirm()}
-              className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
+              className="border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
             >
               Confirm and run
             </button>
@@ -472,7 +472,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
             />
           ) : null}
           <div className="mt-2" data-testid="studio-chat-suggestions">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+            <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
               Follow-up questions
             </p>
             {suggestions === null ? (

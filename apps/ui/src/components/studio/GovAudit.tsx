@@ -57,10 +57,10 @@ export function GovAudit() {
 
   return (
     <section data-testid="gov-audit" className="mt-8">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
         Asks
       </p>
-      <h2 className="mt-2 text-xl font-semibold">Who asked what</h2>
+      <h2 className="mt-2 text-page font-semibold">Who asked what</h2>
       {redact && (
         <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
           Sensitive values are redacted in this view.
