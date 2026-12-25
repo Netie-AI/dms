@@ -88,6 +88,14 @@ def _person() -> auth_sso.Principal | None:
     return found if found is not None and found.kind == "user" else None
 
 
+def person_key() -> str:
+    """The signed-in person, for what only they may read back. "" with none."""
+    person = _person()
+    if person is None:
+        return ""
+    return owner_key(person.tenant_id, person.user_id) or ""
+
+
 def _ids_in(body: Any) -> list[str]:
     """Every id in an answer that opens rows later."""
     if not isinstance(body, dict):
@@ -606,7 +614,9 @@ RULES: dict[str, Rule] = {
     "skill_runner.skill_runner_runs": SPACE,
     "skill_runner.skill_runner_run": SPACE,
     # known gaps: people are refused, the service bearer is not
-    "studio_chat.studio_ask_events": _NO_SPACE_ON_ID,
+    "studio_chat.studio_ask_events": _open(
+        "the route streams only the signed-in person's own ask"
+    ),
     "studio.xlsx_orch_crosscheck_route": _PATH,
     "studio.xlsx_orch_extract_route": _PATH,
     "studio.xlsx_orch_golden_route": _PATH,

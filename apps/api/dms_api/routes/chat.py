@@ -26,7 +26,7 @@ from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep, Spa
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature, guard_text
 from dms_api.settings import Settings
-from dms_api.space_access import note_answer
+from dms_api.space_access import note_answer, person_key
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
@@ -394,7 +394,7 @@ def chat_ask(
     # The clock covers the gate and the answer. A refused lane or an unknown
     # Space never reaches here, so those are not asks.
     clock_token = ensure_clock()
-    stream_token = bind_ask(request.headers.get("x-dms-ask-id"))
+    stream_token = bind_ask(request.headers.get("x-dms-ask-id"), person_key())
     try:
         asked_at = datetime.now(UTC)
         with span("tasks_choose"):
@@ -864,7 +864,7 @@ def chat_ask_confirm(
             },
         )
     asked_at = datetime.now(UTC)
-    stream_token = bind_ask(request.headers.get("x-dms-ask-id"))
+    stream_token = bind_ask(request.headers.get("x-dms-ask-id"), person_key())
     try:
         try:
             try:
