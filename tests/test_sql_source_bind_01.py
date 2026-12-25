@@ -152,9 +152,10 @@ def test_flag_off_openapi_is_flag_on_minus_the_grant_path(
     settings_mod.get_settings.cache_clear()
     off = create_app().openapi()
     new_path = "/v1/studio/sources/{source_id}/grants"
-    assert new_path in on["paths"]
-    assert new_path not in off["paths"]
-    new_paths = {new_path}
+    new_paths = {new_path, "/v1/studio/sources/{source_id}/revoke"}
+    for path in new_paths:
+        assert path in on["paths"]
+        assert path not in off["paths"]
     stripped = copy.deepcopy(on)
     for path in new_paths:
         del stripped["paths"][path]

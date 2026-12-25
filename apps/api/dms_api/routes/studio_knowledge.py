@@ -14,12 +14,12 @@ import os
 from typing import Any
 
 from cortex_client import compliance_gate
-from dms_core.control_plane.onto_data import ontology_data_store
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.space_access import steward_actor
 from dms_api.wiring import (
     approve_space_knowledge,
     list_space_knowledge,
@@ -52,13 +52,6 @@ class KnowledgeReviseIn(BaseModel):
     sql_fragment: str | None = Field(default=None, max_length=2000)
 
 
-def _steward(settings: Any) -> str:
-    actor = "" if settings.dms_actor_user_id is None else str(settings.dms_actor_user_id).strip()
-    if not ontology_data_store().holds_steward_grant(role=settings.dms_actor_role, actor_id=actor):
-        raise HTTPException(status_code=403, detail="steward_grant_required")
-    return actor
-
-
 def _http(exc: BaseException) -> HTTPException:
     if type(exc).__name__ == "KnowledgeDisabled":
         return HTTPException(status_code=404, detail="Not Found")
@@ -73,10 +66,10 @@ def propose_knowledge(
     cortex: CortexDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
-    actor = _steward(settings)
+    actor = steward_actor(settings)
     decision = compliance_gate(
         action="studio.knowledge_propose",
-        actor=settings.dms_actor_user_id,
+        actor=actor,
         metadata={"task_id": "studio.knowledge_propose", "space_id": body.space_id},
         client=cortex,
     )
@@ -98,10 +91,10 @@ def approve_knowledge(
     cortex: CortexDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
-    actor = _steward(settings)
+    actor = steward_actor(settings)
     decision = compliance_gate(
         action="studio.knowledge_approve",
-        actor=settings.dms_actor_user_id,
+        actor=actor,
         metadata={"task_id": "studio.knowledge_approve", "note_id": note_id},
         client=cortex,
     )
@@ -119,10 +112,10 @@ def revise_knowledge(
     cortex: CortexDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
-    actor = _steward(settings)
+    actor = steward_actor(settings)
     decision = compliance_gate(
         action="studio.knowledge_revise",
-        actor=settings.dms_actor_user_id,
+        actor=actor,
         metadata={"task_id": "studio.knowledge_revise", "note_id": note_id},
         client=cortex,
     )
@@ -144,10 +137,10 @@ def list_knowledge(
     settings: SettingsDep,
     space_id: str = Query(..., min_length=1, max_length=128),
 ) -> list[dict[str, Any]]:
-    _steward(settings)
+    actor = steward_actor(settings)
     decision = compliance_gate(
         action="studio.knowledge_list",
-        actor=settings.dms_actor_user_id,
+        actor=actor,
         metadata={"task_id": "studio.knowledge_list", "space_id": space_id},
         client=cortex,
     )
