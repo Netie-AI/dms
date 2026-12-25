@@ -38,7 +38,6 @@ from test_onto_propose_e2e_01 import (
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "fde" / "onboard.py"
 SPACE = "spc_cli"
-DIGEST = "a" * 64
 QUESTION = "What is total revenue by customer region?"
 SQL = (
     "SELECT c.region, SUM(o.amount) AS revenue FROM bronze.orders o "
@@ -193,7 +192,21 @@ def _server(**over: Any) -> _Fake:
     return _Fake(replies)
 
 
+DIGEST = _manifest()["sha256"]
+RECORD = f"send_manifest.{DIGEST[:12]}.json"
+
+
+def _shown(out: Path) -> None:
+    """The manifest a person read, as the first command leaves it."""
+    out.mkdir(exist_ok=True)
+    doc = _manifest()["manifest"]
+    raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    (out / "send_manifest.json").write_bytes(raw)
+
+
 def _run(client: _Fake, out: Path, *extra: str) -> int:
+    if not out.is_file() and "--confirm-pack" not in extra:
+        _shown(out)
     argv = ["--space", SPACE, "--out", str(out), "--confirm-pack", DIGEST, *extra]
     return onboard.main(argv, client=client)
 
@@ -368,7 +381,8 @@ def test_first_step_failure_writes_no_pack_file(
     assert _run(client, out) == code
     assert said in capsys.readouterr().err
     assert client.paths() == [STEPS_PATH + "ontology"]
-    assert not out.exists()
+    sent = {RECORD} if isinstance(reply, TimeoutError) else set()
+    assert {p.name for p in out.iterdir()} == {"send_manifest.json"} | sent
 
 
 def test_pack_changed_shows_the_new_manifest_and_leaves_earlier_files(
@@ -388,7 +402,7 @@ def test_a_later_refusal_keeps_the_files_of_the_finished_steps(tmp_path: Path) -
     assert _run(client, tmp_path) == 2
     assert client.paths() == [STEPS_PATH + "ontology", STEPS_PATH + "questions"]
     files = json.loads((tmp_path / "manifest.json").read_text("utf-8"))["files"]
-    assert set(files) == {"proposal.json", "REVIEW.md"}
+    assert set(files) == {"proposal.json", "REVIEW.md", RECORD}
 
 
 @pytest.mark.parametrize(
@@ -435,7 +449,7 @@ def test_a_missing_grader_is_named_before_anything_is_sent(
 
     monkeypatch.setattr(onboard, "_eval_pack", missing)
     client = _server()
-    assert _run(client, tmp_path / "pack", "--measure") == 4
+    assert _run(client, tmp_path / "pack", "--confirm-pack", DIGEST, "--measure") == 4
     assert client.calls == [] and not (tmp_path / "pack").exists()
     assert "duckdb" in capsys.readouterr().err
 
@@ -448,7 +462,7 @@ def test_a_lost_connection_keeps_what_was_already_answered(
     )
     assert _run(client, tmp_path) == 4
     assert "ConnectionError" in capsys.readouterr().err
-    assert set(_index(tmp_path)["files"]) == {"proposal.json", "REVIEW.md"}
+    assert set(_index(tmp_path)["files"]) == {"proposal.json", "REVIEW.md", RECORD}
     assert "questions: pack_changed" in (tmp_path / "REVIEW.md").read_text("utf-8")
 
 
@@ -512,10 +526,38 @@ def test_files_of_an_earlier_run_are_marked_and_every_hash_holds(tmp_path: Path)
     assert set(_index(tmp_path)["files"]) == {"questions.json", "REVIEW.md", kept}
 
 
-def test_a_manifest_that_is_not_the_confirmed_one_is_not_listed(tmp_path: Path) -> None:
-    (tmp_path / "send_manifest.json").write_bytes(b'{"space_id":"another space"}')
-    assert _run(_server(), tmp_path) == 0
-    assert not [n for n in _index(tmp_path)["files"] if n.startswith("send_manifest")]
+@pytest.mark.parametrize("left", ["nothing", "another manifest", "a cut record"])
+def test_the_record_is_read_from_the_server_when_the_folder_lacks_it(
+    tmp_path: Path, left: str
+) -> None:
+    out = tmp_path / "pack"
+    if left != "nothing":
+        out.mkdir()
+        name = "send_manifest.json" if left == "another manifest" else RECORD
+        (out / name).write_bytes(b'{"space_id":')
+    client = _server()
+    assert _run(client, out, "--confirm-pack", DIGEST) == 0
+    assert client.paths()[0] == STEPS_PATH + "manifest"
+    assert hashlib.sha256((out / RECORD).read_bytes()).hexdigest() == DIGEST
+    assert RECORD in _index(out)["files"]
+
+
+def test_a_digest_of_an_older_manifest_stops_before_any_send(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = _server()
+    assert _run(client, tmp_path / "pack", "--confirm-pack", "b" * 64) == 2
+    assert set(client.paths()) == {STEPS_PATH + "manifest"}
+    said = capsys.readouterr()
+    assert "pack_changed" in said.err and f"--confirm-pack {DIGEST}" in said.out
+
+
+@pytest.mark.parametrize("reply", [ConnectionError("down"), _Res(503, {"detail": "x"})])
+def test_nothing_is_sent_when_the_record_cannot_be_kept(tmp_path: Path, reply: Any) -> None:
+    client = _server(manifest=reply)
+    assert _run(client, tmp_path / "pack", "--confirm-pack", DIGEST) == 4
+    assert client.paths() == [STEPS_PATH + "manifest"]
+    assert not (tmp_path / "pack").exists()
 
 
 def test_the_manifest_prints_on_a_terminal_that_cannot_show_a_name(
@@ -612,7 +654,7 @@ def test_measure_http_error_exits_2_with_files_written(tmp_path: Path, reply: An
     assert code == 2
     assert got["http_error"] == got["asked"] == 1
     files = json.loads((tmp_path / "manifest.json").read_text("utf-8"))["files"]
-    assert set(files) == {"questions.json", "measure.json", "REVIEW.md"}
+    assert set(files) == {"questions.json", "measure.json", "REVIEW.md", RECORD}
 
 
 def test_the_same_kept_question_is_asked_once(tmp_path: Path) -> None:

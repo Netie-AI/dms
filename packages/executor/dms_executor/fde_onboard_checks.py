@@ -18,8 +18,9 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
+from dms_core import pii
 from dms_core.control_plane import onto_data
-from dms_core.pii import classify_column, fail_closed_mask_payload
+from dms_core.pii import fail_closed_mask_payload
 from sqlglot import exp, parse, parse_one
 
 from dms_executor.demo_warehouse import SERVING_DIALECT, connect_serving
@@ -264,7 +265,8 @@ def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
             payload = row["payload"]
             column = str(payload.get("column") or "").strip().casefold()
             name = column or str(payload.get("name") or "").strip().casefold()
-            table = str(payload.get("table") or payload.get("relation") or "").strip().casefold()
+            table = str(payload.get("table") or payload.get("relation") or "").casefold()
+            table = ".".join(part.strip(' "') for part in table.split("."))
             if not name:
                 continue
             plain = ".".join(part.strip(' "') for part in name.split("."))
@@ -279,7 +281,11 @@ def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
                 for full in map(_bare_main, named)
                 if full.startswith(head)
             }
-            if not found and not (table and column):
+            if not found and table and column:
+                # another spelling of the table: its last part decides
+                last = table.rsplit(".", 1)[-1]
+                found = {(held, column) for held in known if held.rsplit(".", 1)[-1] == last}
+            elif not found:
                 tails = plain.split(".")
                 found = {("", ".".join(tails[i:])) for i in range(len(tails))}
             out |= found
@@ -288,27 +294,68 @@ def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
     return out
 
 
+# A name that says birth, and one that says date. ``dms_core.pii`` reads only lower snake case
+# (``order_date``), and a sheet header lands as written: ``Order Date``, ``InvoiceDate``.
+_BIRTH_NAME = re.compile(
+    r"(?i:birth|lahir|(?:^|[\W_])(?:dob|bday|(?:born|b[\W_]?date)(?![a-z])))"
+    r"|(?<=[a-z])(?:D(?:ob|OB)|BDay|BDate)"
+)
+_DATE_NAME = re.compile(r"(?i)(?:date|(?:^|[\W_])dt)$")
+_TEXT_DATE = re.compile(
+    r"(?:\d{4}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{1,2}"
+    r"|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{4})(?:[ T][\d:.]+)?"
+)
+
+
+def _says_date(column: str) -> bool:
+    name = column.strip()
+    if _BIRTH_NAME.search(name):
+        return False
+    return bool(_DATE_NAME.search(name)) or pii._typed_date_column(re.sub(r"\W+", "_", name))
+
+
+def _mask_sources(statement: str) -> dict[str, frozenset[str]]:
+    """The mask's lineage, with a column whose name says date spelled as the mask reads it."""
+
+    def spelled(source: str) -> str:
+        table, _, column = source.rpartition(".")
+        return f"{table}.event_date" if _says_date(column.strip('"`')) else source
+
+    return {
+        name: frozenset(map(spelled, found))
+        for name, found in served_column_sources(statement).items()
+    }
+
+
 class _Strict(Judge):
-    """The ask path's judge, and whole dates under a name that does not say date.
+    """The ask path's judge, and dates under a name that does not say date.
 
     The judge calls those birth dates only in a table it knows to be about people, by an
-    English name. Here they are personal in any table, as in the ``pii`` draft DMS makes.
+    English name, and only when every value is a date. Here one date is enough, in any table.
     """
 
     def _kind_from_data(self, table: str, column: str) -> str | None:
         found = super()._kind_from_data(table, column)
-        if found is not None:
+        if found not in (None, "dob"):
             return found
+        if _BIRTH_NAME.search(column):
+            return "dob"
+        if _says_date(column):
+            return None
         col = _ident(column)
         try:
             got = self.run(
                 f"SELECT DISTINCT {col} FROM {_relation(table)} "
                 f"WHERE {col} IS NOT NULL LIMIT {SAMPLE}"
             )
-            kind = classify_column(column, [row[0] for row in got], table=table)
         except Exception:  # noqa: BLE001 - an unread column is not known to be clear
             return UNKNOWN
-        return "dob" if kind == "dob" else None
+        dated = any(
+            pii._cell_is_date(value)
+            or (isinstance(value, str) and _TEXT_DATE.fullmatch(value.strip()))
+            for (value,) in got
+        )
+        return "dob" if dated else found
 
 
 def _judge(con: Any, tables: Sequence[str], space_id: str) -> Judge:
@@ -331,8 +378,18 @@ def _judge(con: Any, tables: Sequence[str], space_id: str) -> Judge:
     judge.granted = set()  # rows go to the pack, not to one person with a column grant
     marks = _marks(space_id, tables)
     judge.marks_read = judge.marks_read and marks is not None
-    judge.marked |= marks or set()
+    judge.marked = marks or set()
     return judge
+
+
+def _whole_row(root: exp.Expression, columns: Mapping[str, Sequence[str]]) -> bool:
+    """A table named where a column goes (``SELECT o FROM orders o``) is every column at once."""
+    known = {name.casefold() for names in columns.values() for name in names}
+    sources = {s.alias_or_name.casefold() for s in root.find_all(exp.Table, exp.Subquery, exp.CTE)}
+    return any(
+        not col.table and col.name.casefold() in sources - known
+        for col in root.find_all(exp.Column)
+    )
 
 
 def _personal(statement: str, *, space_id: str, warehouse: Path, grantable: set[str]) -> bool:
@@ -341,9 +398,12 @@ def _personal(statement: str, *, space_id: str, warehouse: Path, grantable: set[
         return True
     con = connect_serving(warehouse)
     try:
-        found = _judge(con, sorted(grantable), space_id).judge(statement)
+        judge = _judge(con, sorted(grantable), space_id)
+        found = judge.judge(statement)
     finally:
         con.close()
+    if _whole_row(parse_one(statement, read=SERVING_DIALECT), judge.columns):
+        return True
     if not found.known_tables or found.untraced or found.refused is not None:
         return True
     return found.withheld is None or any(found.withheld)
@@ -499,7 +559,7 @@ def question_reason(
             rows=rows,
             values=[],
             sources=[],
-            column_sources=served_column_sources(statement),
+            column_sources=_mask_sources(statement),
         )
         if "DMSMASK_" in json.dumps(masked["rows"], default=str):
             return "personal_output", statement, []

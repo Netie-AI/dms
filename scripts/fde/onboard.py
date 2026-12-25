@@ -154,6 +154,12 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _canonical(doc: Any) -> bytes:
+    """The bytes the server hashes."""
+    text = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return text.encode("utf-8")
+
+
 def _plain(text: Any) -> str:
     """``text`` with every control, bidi and other unprintable character spelled out."""
     return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in str(text))
@@ -193,9 +199,7 @@ def _show_manifest(client: Any, space_id: str, out: Path, sent: list[str] | None
     reply = res.json()
     doc = reply["manifest"]
     # the server hashes these bytes, so `sha256sum send_manifest.json` is the digest
-    raw = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
-        "utf-8"
-    )
+    raw = _canonical(doc)
     digest = hashlib.sha256(raw).hexdigest()
     out.mkdir(parents=True, exist_ok=True)
     path = out / "send_manifest.json"
@@ -254,9 +258,27 @@ def _confirmed(
         return 4
     # The record of what is sent is kept before the first call: an answer may never come.
     shown, record = out / "send_manifest.json", out / f"send_manifest.{digest[:12]}.json"
-    fresh = shown.is_file() and _sha(shown) == digest and not record.is_file()
+    fresh = not (record.is_file() and _sha(record) == digest)
     if fresh:
-        record.write_bytes(shown.read_bytes())
+        raw = shown.read_bytes() if shown.is_file() else b""
+        if hashlib.sha256(raw).hexdigest() != digest:  # shown in another folder, or replaced
+            try:
+                res = client.get(f"/v1/spaces/{space_id}/onboard/manifest")
+                failed = f"HTTP {res.status_code}" if res.status_code >= 500 else ""
+                raw = _canonical(res.json()["manifest"]) if res.status_code == 200 else b""
+            except Exception as exc:
+                failed = type(exc).__name__
+            if failed:
+                print(f"manifest not read: {failed}. Nothing was sent.", file=sys.stderr)
+                if made:
+                    out.rmdir()
+                return 4
+        fresh = hashlib.sha256(raw).hexdigest() == digest
+        if fresh:
+            record.write_bytes(raw)
+        elif raw:
+            print("refused: pack_changed", file=sys.stderr)
+            return _show_manifest(client, space_id, out)
     unanswered = False
     replies: dict[str, dict[str, Any]] = {}
     written: list[Path] = []

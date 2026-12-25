@@ -507,6 +507,7 @@ def test_a_steward_mark_makes_a_harmless_column_personal(lake: Path) -> None:
         {"name": "bronze.customers.tier", "table": "bronze.customers", "column": "tier"},
         {"name": "tier", "table": "bronze.customers"},
         {"name": "tier", "table": "customers"},
+        {"name": "customer_tier", "relation": "customers", "column": "tier"},
     ],
 )
 def test_a_steward_mark_holds_its_own_table_only(payload: dict[str, str], tmp_path: Path) -> None:
@@ -539,6 +540,8 @@ def test_a_mark_that_names_no_table_holds_every_table(lake: Path) -> None:
         {"name": "bronze.customers.tier", "table": "customers"},
         {"name": "x", "column": "bronze.customers.tier", "table": "customers"},
         {"name": "customer_tier", "relation": "customers", "column": "tier"},
+        {"name": "x", "table": '"bronze"."customers"', "column": "tier"},
+        {"name": "x", "table": "lake.bronze.customers", "column": "tier"},
     ],
 )
 def test_a_mark_in_another_form_still_protects(payload: dict[str, str], lake: Path) -> None:
@@ -568,6 +571,69 @@ def test_a_birth_date_under_an_unknown_name_is_personal(tmp_path: Path) -> None:
         assert _ask(sql, lake, grants)[::2] == ("personal_output", []), sql
     why, _ran, rows = _ask("SELECT MAX(order_date) AS d FROM bronze.hr_master", lake, grants)
     assert why is None and str(rows[0]["d"])[:10] == "2026-01-03"
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["Date", "Order Date", "InvoiceDate", "orderDate", "TransactionDate", "Order_Dt", "created_at"],
+)
+def test_a_date_under_a_sheet_header_is_kept(tmp_path: Path, header: str) -> None:
+    lake = tmp_path / "sales.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(
+        f"CREATE TABLE bronze.sales AS SELECT DATE '2026-01-05' AS \"{header}\", 460.40 AS amount"
+    )
+    con.close()
+    month = f"DATE_TRUNC('month', \"{header}\")"
+    sql = f"SELECT {month} AS m, SUM(amount) AS t FROM bronze.sales GROUP BY 1"
+    why, _ran, rows = _ask(sql, lake, {"bronze.sales"})
+    assert why is None and str(rows[0]["m"])[:10] == "2026-01-01" and rows[0]["t"] == 460.40
+    latest = _ask(f'SELECT MAX("{header}") AS d FROM bronze.sales', lake, {"bronze.sales"})
+    assert latest[0] is None and str(latest[2][0]["d"])[:10] == "2026-01-05"
+
+
+@pytest.mark.parametrize(
+    ("header", "value"),
+    [
+        ("BirthDate", "DATE '1980-01-05'"),
+        ("Date of Birth", "DATE '1980-01-05'"),
+        ("birthday_date", "DATE '1980-01-05'"),
+        ("custBirthDt", "DATE '1980-01-05'"),
+        ("custDob", "DATE '1980-01-05'"),
+        ("B Date", "DATE '1980-01-05'"),
+        ("lahir_date", "DATE '1980-01-05'"),
+        ("birthyear", "1980"),
+        ("geb", "CASE WHEN i = 0 THEN 'N/A' ELSE '1980-01-05' END"),
+        ("geb", "'04.02.1981'"),
+        ("geb", "'04 Feb 1981'"),
+    ],
+)
+def test_a_birth_date_in_any_form_is_personal(tmp_path: Path, header: str, value: str) -> None:
+    lake = tmp_path / "hr.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(
+        f'CREATE TABLE bronze.hr AS SELECT i AS no, {value} AS "{header}" FROM range(9) t(i)'
+    )
+    con.close()
+    for sql in (
+        f'SELECT MIN("{header}") AS v FROM bronze.hr',
+        f'SELECT no AS s, YEAR(TRY_CAST("{header}" AS DATE)) AS v FROM bronze.hr',
+        "SELECT h AS v FROM bronze.hr h",
+    ):
+        assert _ask(sql, lake, {"bronze.hr"})[::2] != (None, []), sql
+        assert _ask(sql, lake, {"bronze.hr"})[2] == [], sql
+
+
+@pytest.mark.parametrize("header", ["adobe_seats", "airborne_kg", "job_days"])
+def test_a_name_that_only_holds_the_letters_is_not_birth(tmp_path: Path, header: str) -> None:
+    lake = tmp_path / "it.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute(f"CREATE SCHEMA bronze; CREATE TABLE bronze.it AS SELECT 7 AS {header}")
+    con.close()
+    got = _ask(f"SELECT SUM({header}) AS n FROM bronze.it", lake, {"bronze.it"})
+    assert got[::2] == (None, [{"n": 7}])
 
 
 def test_unreadable_marks_make_every_column_personal(

@@ -619,6 +619,8 @@ def test_the_same_statement_is_told_by_what_it_returns() -> None:
     assert _flat(base) != _flat(f"{same} ORDER BY region DESC")
     assert _flat("SELECT a AS a FROM t") != _flat("SELECT b AS b FROM t")
     assert _flat("SELECT (((") == "select ((("
+    assert _flat("SELECT 1 FROM t WHERE r = 'A'") != _flat("SELECT 1 FROM t WHERE r = 'a'")
+    assert _flat("SELECT Item FROM Orders") == _flat('select "item" from orders')
     by_item = "SELECT item, COUNT(*) AS n FROM t GROUP BY item ORDER BY"
     assert _flat(f"{by_item} item") == _flat(f"{by_item} 1") == _flat(f"{by_item} item ASC")
     for tail in ("ORDER BY ABS(x) DESC", "HAVING x > y"):

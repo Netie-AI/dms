@@ -407,7 +407,9 @@ def _flat(sql: str) -> str:
         # a name still read elsewhere (HAVING x > y) says which output it means: keep them all
         if not given & {c.name.casefold() for c in root.find_all(exp.Column) if not c.table}:
             root.set("expressions", [item.unalias() for item in root.expressions])
-    return root.sql(dialect=SERVING_DIALECT, comments=False).casefold()
+    for name in root.find_all(exp.Identifier):  # not a literal: 'A' and 'a' are two values
+        name.replace(exp.to_identifier(name.name.casefold(), quoted=True))
+    return root.sql(dialect=SERVING_DIALECT, comments=False)
 
 
 def _decided(stored: Sequence[Mapping[str, Any]], question: str) -> bool:
