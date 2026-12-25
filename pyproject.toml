@@ -36,8 +36,8 @@ dependencies = [
   # page. pypdf stamps a disclosure copy. pillow reads a drawn signature.
   "pyhanko>=0.25,<0.40",
   "reportlab>=4,<5",
-  "pypdf>=5,<7",
-  "pillow>=10,<12",
+  "pypdf>=7.2,<8",
+  "pillow>=13,<14",
   # pandas.DataFrame.to_parquet in scripts/load_adventureworks.py --extract
   "pyarrow>=14",
 ]

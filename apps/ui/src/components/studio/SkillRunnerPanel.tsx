@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useFeature } from "@/lib/features";
 import "./SkillRunnerPanel.css";
 
 const STATUS_PATH = "/api/v1/studio/skill-runner/status";
@@ -331,11 +332,13 @@ export function SkillRunnerPanel({ spaceId }: { spaceId: string | null }) {
   const [result, setResult] = useState<SkillRunView | null>(null);
   const [history, setHistory] = useState<SkillRunView[]>([]);
 
+  const on = useFeature("skill_runner");
   useEffect(() => {
+    if (!on) return;
     const ctrl = new AbortController();
     void fetchSkillRunnerEnabled(ctrl.signal)
-      .then(async (on) => {
-        if (!on) {
+      .then(async (ready) => {
+        if (!ready) {
           setEnabled(false);
           return;
         }
@@ -345,7 +348,7 @@ export function SkillRunnerPanel({ spaceId }: { spaceId: string | null }) {
       })
       .catch(() => setEnabled(false));
     return () => ctrl.abort();
-  }, []);
+  }, [on]);
 
   const refreshHistory = useCallback(async () => {
     if (!spaceId) {
@@ -379,7 +382,7 @@ export function SkillRunnerPanel({ spaceId }: { spaceId: string | null }) {
     await refreshHistory();
   }, [prompt, refreshHistory, selected, spaceId]);
 
-  if (!enabled) return null;
+  if (!on || !enabled) return null;
   return (
     <SkillRunnerView
       enabled={enabled}

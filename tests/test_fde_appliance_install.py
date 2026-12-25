@@ -62,6 +62,10 @@ def test_runbook_settings_reach_the_api_container() -> None:
 
 def test_unset_flags_stay_off() -> None:
     for name, value in API["environment"].items():
+        # DMS_ONTO_PG is where approvals are kept, not a feature: unset on a box
+        # with DATABASE_URL, every approval is refused 409 (test_deploy_onto_pg_01).
+        if name == "DMS_ONTO_PG":
+            continue
         if name.startswith(("DMS_CONNECT_", "DMS_AO_", "DMS_VQ_", "DMS_SQL_", "DMS_ONTO_")):
             assert value.endswith(":-0}"), name
 

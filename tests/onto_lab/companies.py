@@ -1375,8 +1375,26 @@ def load_duckdb(con: Any, company: Company, schema: str = "bronze") -> None:
         cols = ", ".join(f'"{n}" {_DDL[k]}' for n, k in t.columns)
         con.execute(f'CREATE OR REPLACE TABLE {schema}."{t.name}" ({cols})')
         if t.rows:
-            marks = ", ".join("?" for _ in t.columns)
-            con.executemany(f'INSERT INTO {schema}."{t.name}" VALUES ({marks})', t.rows)
+            _insert(con, f'{schema}."{t.name}"', t)
+
+
+def _insert(con: Any, relation: str, t: Table) -> None:
+    """Bulk insert through Arrow; row by row when a column mixes types.
+
+    One insert per row takes minutes on a small shared host.
+    """
+    try:
+        import pyarrow as pa
+
+        cols = {n: pa.array([row[i] for row in t.rows]) for i, (n, _k) in enumerate(t.columns)}
+        con.register("_lab_rows", pa.table(cols))
+        try:
+            con.execute(f"INSERT INTO {relation} SELECT * FROM _lab_rows")
+        finally:
+            con.unregister("_lab_rows")
+    except Exception:  # noqa: BLE001 - the slow path lands the same rows
+        marks = ", ".join("?" for _ in t.columns)
+        con.executemany(f"INSERT INTO {relation} VALUES ({marks})", t.rows)
 
 
 def catalog(company: Company, schema: str = "bronze") -> dict[str, Any]:

@@ -141,6 +141,7 @@ test.describe("IPHONE-TABLES phone", () => {
     await expect.poll(() => sc.evaluate((el) => el.scrollLeft)).toBeGreaterThan(100);
     const sb = await box(sc);
     for (const cell of [table.locator("thead th").nth(1), table.locator("tbody tr").nth(3).locator("td").nth(1)]) {
+      await cell.evaluate((el) => el.scrollIntoView({ block: "center", inline: "nearest" })); // the row may be below the fold
       const c = await box(cell);
       expect(c.x).toBeGreaterThanOrEqual(sb.x - 0.5);
       expect(c.x + c.width).toBeLessThanOrEqual(PHONE.width);
@@ -244,7 +245,11 @@ test.describe("IPHONE-TABLES phone", () => {
     for (const i of [0, data.rows.length - 1]) {
       const want = data.columns.map((c) => {
         const v = data.rows[i][c];
-        return typeof v === "number" ? v.toLocaleString("en-MY", { maximumFractionDigits: 4 }) : String(v ?? "");
+        if (typeof v !== "number") return String(v ?? "");
+        // The value itself, with the decimals of its column: 4.5 beside 12.25 reads 4.50.
+        const used = Math.max(...data.rows.map((r) => (String(r[c] ?? "").split(".")[1] ?? "").length));
+        const n = used === 0 ? 0 : Math.max(2, used);
+        return v.toLocaleString("en-MY", { minimumFractionDigits: n, maximumFractionDigits: n });
       });
       const cells = await body.nth(i).locator("td").allTextContents();
       expect(cells[0]).toBe(String(i + 1));
@@ -430,7 +435,7 @@ test.describe("IPHONE-TABLES desktop", () => {
     await expect(detail.getByText(/^Showing 1-15 of 15 rows/)).toBeVisible();
   });
 
-  test("desktop pager pages through the rows and keeps its 11px text", async ({ page }) => {
+  test("desktop pager pages through the rows in 12px text", async ({ page }) => {
     await mockPreview(page);
     await openTransactions(page);
     const detail = page.getByTestId("library-detail");
@@ -443,9 +448,9 @@ test.describe("IPHONE-TABLES desktop", () => {
     await prev.click();
     await expect(detail.getByText("Showing 1-10 of 35 rows")).toBeVisible();
     await expect(detail.locator("tbody tr").first().locator("td").nth(1)).toHaveText("TXN-1");
-    // Desktop is unchanged: 11px pager text on the body's own line height.
+    // STUDIO-UI-02: no text under 12px, so the pager is 12px on a desktop too.
     const p = detail.getByText(/^Showing 1-10/);
-    expect(await p.evaluate((e) => getComputedStyle(e).fontSize)).toBe("11px");
-    expect(await p.evaluate((e) => getComputedStyle(e).lineHeight)).toBe("16.5px");
+    expect(await p.evaluate((e) => getComputedStyle(e).fontSize)).toBe("12px");
+    expect(await p.evaluate((e) => getComputedStyle(e).lineHeight)).toBe("16px");
   });
 });

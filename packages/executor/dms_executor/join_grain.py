@@ -323,10 +323,6 @@ class Grain:
                 self.query(sub, depth + 1)
 
         single = not sources or self._one_row(q)
-        group = q.args.get("group")
-        if aggs or group is not None or q.args.get("distinct"):
-            return self._grouped(q, sources, cols, aggregated, repeated, known, single)
-
         def unique(keys: frozenset[str]) -> bool:
             found = [passthrough.get(k) for k in keys]
             mapped = [f for f in found if f is not None]
@@ -339,6 +335,9 @@ class Grain:
                 frozenset(c for _i, c in mapped)
             )
 
+        group = q.args.get("group")
+        if aggs or group is not None or q.args.get("distinct"):
+            return self._grouped(q, sources, cols, aggregated, repeated, known, single, unique)
         return Rel(cols, reads, repeated, known, single, False, unique, "a subquery")
 
     def _grouped(
@@ -350,8 +349,13 @@ class Grain:
         repeated: frozenset[int],
         known: bool,
         single: bool,
+        before: Unique,
     ) -> Rel:
-        """One row per group (or per distinct row): totals get a grain of their own."""
+        """One row per group (or per distinct row): totals get a grain of their own.
+
+        ``before``: what named one row before grouping still does. An order number names one
+        order, so "order number and its branch" is still one row for each order number.
+        """
         group = q.args.get("group")
         names = list(cols)
         keys: set[str] = set()
@@ -390,9 +394,10 @@ class Grain:
         out = {
             n: ((frozenset({own}),) if n in aggregated else v) for n, v in cols.items()
         }
-        # Grouping removes a repeat only when the groups are about that read alone.
-        kept = frozenset(r for r in repeated if read_by_keys - {r})
         reads = frozenset({own}) | frozenset(r for v in out.values() for t in v for r in t)
+        # Grouping removes a repeat when the groups are about that read alone, or when no
+        # column of the grouped rows shows it: nothing outside can add it up again.
+        kept = frozenset(r for r in repeated & reads if read_by_keys - {r})
         only = frozenset(keys)
         return Rel(
             out,
@@ -401,7 +406,7 @@ class Grain:
             known,
             single,
             False,
-            lambda k: covered and bool(only) and k >= only,
+            lambda k: (covered and bool(only) and k >= only) or before(k),
             "a grouped subquery",
         )
 

@@ -203,7 +203,7 @@ test.describe("IPHONE-PWA charts at 390x844", () => {
     expect(zb.width).toBeGreaterThanOrEqual(TARGET);
     expect(zb.height).toBeGreaterThanOrEqual(TARGET);
     await zero.tap();
-    await expect(chart.getByTestId("chart-readout")).toHaveText(/^SKU-F\s*0$/);
+    await expect(chart.getByTestId("chart-readout")).toHaveText(/^SKU-F\s*0\.00$/);
     // Long labels are cut on the bar and complete in the readout.
     const long = bars.nth(3);
     await long.scrollIntoViewIfNeeded();
@@ -386,21 +386,22 @@ test.describe("IPHONE-PWA charts on desktop", () => {
    * Reference values measured on a build of `main` at 1280x800 on 2026-11-12, before any phone
    * work touched this component. They are written here, not read from a second server, so the
    * tests run anywhere. If the desktop chart is changed on purpose, re-measure and update them.
+   * Re-measured on 2026-12-24 for #842: titles are 12px, and a row is a 32px target, not 20px.
    */
   const MAIN = {
-    twoBar: { svg: 553, panel: 607, width: 448, label: "10px", title: { fs: "11px", lh: "16.5px", h: 16.5 } },
+    twoBar: { svg: 553, panel: 606.5, width: 448, label: "10px", title: { fs: "12px", lh: "16px", h: 16 } },
     hbar: {
-      panelH: 186.5,
-      ulH: 132,
-      rowH: [20, 20, 20, 20, 20],
+      panelH: 246,
+      ulH: 192,
+      rowH: [32, 32, 32, 32, 32],
       labelFs: "14px",
       valueFs: "14px",
       labelLh: "20px",
-      titleFs: "11px",
-      titleLh: "16.5px",
+      titleFs: "12px",
+      titleLh: "16px",
       trackH: 12,
     },
-    oneValue: { panelH: 1090.5, svgH: 1036, text: ["total_reve"] },
+    oneValue: { panelH: 1090, svgH: 1036, text: ["total_reve"] },
   };
 
   /** Ask `q` at desktop size and let the bar transition finish. */

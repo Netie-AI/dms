@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useFeature } from "@/lib/features";
 
 /** ESTATE-CATALOG-01 (dms#632). Renders nothing unless GET /v1/catalog answers 200,
  *  which needs DMS_ESTATE_CATALOG=1 and the steward grant. */
@@ -80,6 +81,7 @@ export function CatalogPanel() {
   const [proposals, setProposals] = useState<ClusterProposal[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const on = useFeature("estate_catalog");
 
   const load = useCallback(async (q: string, offset: number) => {
     const params = new URLSearchParams({ offset: String(offset), limit: String(PAGE) });
@@ -98,6 +100,7 @@ export function CatalogPanel() {
   }, []);
 
   useEffect(() => {
+    if (!on) return;
     let cancelled = false;
     void load("", 0).then((body) => {
       if (cancelled || !body) return;
@@ -108,9 +111,9 @@ export function CatalogPanel() {
     return () => {
       cancelled = true;
     };
-  }, [load, loadClusters]);
+  }, [on, load, loadClusters]);
 
-  if (!page) return null;
+  if (!on || !page) return null;
 
   const search = async (q: string) => {
     const body = await load(q, 0);
@@ -168,7 +171,7 @@ export function CatalogPanel() {
           type="button"
           disabled={busy}
           onClick={() => void propose()}
-          className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50"
+          className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-sm font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50"
         >
           Propose clusters
         </button>
@@ -218,7 +221,7 @@ export function CatalogPanel() {
                     type="button"
                     disabled={busy}
                     onClick={() => void decide(p.proposal_id, "confirm")}
-                    className="bg-[var(--color-accent)] px-2 py-1 font-semibold text-white disabled:opacity-50"
+                    className="bg-[var(--color-accent)] px-2 py-1 font-semibold text-[var(--color-on-accent)] disabled:opacity-50"
                   >
                     Confirm as Space
                   </button>
@@ -266,7 +269,7 @@ export function CatalogPanel() {
         <button
           type="button"
           onClick={() => void more()}
-          className="mt-2 text-xs font-medium text-[var(--color-accent)]"
+          className="mt-2 text-sm font-medium text-[var(--color-accent)]"
         >
           Load more ({sources.length} of {page.total})
         </button>

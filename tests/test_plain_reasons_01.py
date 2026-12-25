@@ -5,7 +5,8 @@ Before this ticket the founder saw internal codes in user text on the NAS
 sentences lived in several places and no test failed when a reachable reason
 code rendered a code into ``envelope.text``.
 
-``DMS_PLAIN_REASONS`` is on only for the exact string ``1``. On, every refusal
+``DMS_PLAIN_REASONS`` is on unless it is ``0`` (default flipped for dms#980, once the
+plain path's own cases below were read as a person would). On, every refusal
 render point reads one table (``dms_executor.plain_reasons``): one plain
 sentence and the next step. The code stays in ``assumptions`` and on the
 reconfirm block. Off, every sentence is byte for byte what it was.
@@ -131,8 +132,9 @@ _OFF_FLOOR_SENTENCES: dict[str, str] = {
     ),
     "ov_busy:7": "The AI service is busy, retry in 7 s. No figure was returned.",
 }
-#: Values that are not the exact string 1, so the flag stays off.
-_OFF_VALUES = (None, "", "0", "true", "yes", "on", " 1", "1 ", "1\n", "01")
+#: The one value that turns the flag off, and values that leave it on.
+_OFF_VALUES = ("0", " 0 ")
+_ON_VALUES = (None, "", "1", "true", "on")
 
 
 def _set_flag(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
@@ -161,17 +163,18 @@ def _assert_plain(text: str, *, codes: set[str] | None = None) -> None:
 # --- the flag --------------------------------------------------------------------------
 
 
-def test_flag_is_the_exact_digit_one(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_zero_turns_the_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
     from dms_executor.plain_reasons import enabled
 
     for value in _OFF_VALUES:
         _set_flag(monkeypatch, value)
         assert enabled() is False, value
-    _set_flag(monkeypatch, "1")
-    assert enabled() is True
-    assert enabled(env={FLAG: "1"}) is True
-    assert enabled(env={FLAG: "true"}) is False
-    assert enabled(env={}) is False
+    for value in _ON_VALUES:
+        _set_flag(monkeypatch, value)
+        assert enabled() is True, value
+    assert enabled(env={FLAG: "0"}) is False
+    assert enabled(env={}) is True
+    assert enabled(False) is False and enabled(True) is True
 
 
 # --- one table, and a check that fails when a reachable code has no sentence -----------
@@ -327,7 +330,8 @@ def test_flag_on_every_render_point_reads_the_one_table(monkeypatch: pytest.Monk
 
     _set_flag(monkeypatch, "1")
     found = reachable_reason_codes()
-    detail = {"value_not_found", "value_split", "ov_busy"}
+    # no_parseable_value joined them with dms#947: it says how many cells and which.
+    detail = {"value_not_found", "value_split", "ov_busy", "no_parseable_value"}
     for code in sorted(found):
         reasons = [code, f"{code}:some_detail", f"validate:{code}", f"checker:{code}"]
         if code in {"validate", "checker"}:
@@ -530,7 +534,7 @@ _REFUSED_SQL = {
 }
 
 
-@pytest.mark.parametrize("value", [None, "true", "1"])
+@pytest.mark.parametrize("value", ["0", None, "1"])
 def test_insights_refused_is_one_plain_sentence(
     value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -547,7 +551,7 @@ def test_insights_refused_is_one_plain_sentence(
     assert offer["reason_code"] == "insights_refused"
     # The ask-back question is the model's. It is never replaced.
     assert offer["suggested_question"] == "closest stock question"
-    if value != "1":
+    if value == "0":
         assert body["text"] == _OFF_REFUSED
         assert offer["reason_text"] == _OFF_REFUSED
         return
@@ -558,7 +562,7 @@ def test_insights_refused_is_one_plain_sentence(
     assert body["text"] == REASON_SENTENCES["insights_refused"]
 
 
-@pytest.mark.parametrize("value", [None, "true", "1"])
+@pytest.mark.parametrize("value", ["0", None, "1"])
 def test_empty_result_says_the_query_matched_nothing(
     value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -574,7 +578,7 @@ def test_empty_result_says_the_query_matched_nothing(
     # The query ran: the executed statement is kept, and it returned nothing.
     assert body["sql_used"] == _EMPTY_SQL
     assert "empty result after executed SQL: withheld (hard rule 12)" in body["assumptions"]
-    if value != "1":
+    if value == "0":
         assert body["text"] == _OFF_EMPTY
         return
     text = body["text"]
@@ -588,7 +592,7 @@ def test_empty_result_says_the_query_matched_nothing(
     assert text == REASON_SENTENCES[EMPTY_RESULT]
 
 
-@pytest.mark.parametrize("value", [None, "true", "1"])
+@pytest.mark.parametrize("value", ["0", None, "1"])
 def test_value_miss_names_the_filter_and_its_stored_values(
     value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -603,7 +607,7 @@ def test_value_miss_names_the_filter_and_its_stored_values(
     _assert_refusal(body)
     assert body["sql_used"] is None
     assert f"GEN-01: value_not_found:{_VNF_BODY}" in body["assumptions"]
-    if value != "1":
+    if value == "0":
         assert body["text"] == f"{_VNF_BODY} (gap: value_not_found)"
         return
     text = body["text"]
@@ -615,7 +619,7 @@ def test_value_miss_names_the_filter_and_its_stored_values(
     _assert_plain(text, codes={"value_not_found"})
 
 
-@pytest.mark.parametrize("value", [None, "true", "1"])
+@pytest.mark.parametrize("value", ["0", None, "1"])
 @pytest.mark.parametrize("case", sorted(_REFUSED_SQL))
 def test_refused_model_sql_is_one_plain_sentence(
     case: str, value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -636,7 +640,7 @@ def test_refused_model_sql_is_one_plain_sentence(
     _assert_refusal(body)
     assert body["sql_used"] is None
     assert f"GEN-01: {code}" in body["assumptions"]
-    if value != "1":
+    if value == "0":
         assert body["text"] == off_text
         return
     head = code.removeprefix("validate:").split(":", 1)[0]
@@ -647,7 +651,7 @@ def test_refused_model_sql_is_one_plain_sentence(
     assert body["text"] == REASON_SENTENCES[head]
 
 
-@pytest.mark.parametrize("value", [None, "true", "1"])
+@pytest.mark.parametrize("value", ["0", None, "1"])
 def test_validate_grant_miss_is_one_plain_sentence_with_who_grants_it(
     value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -660,7 +664,7 @@ def test_validate_grant_miss_is_one_plain_sentence_with_who_grants_it(
     assert "GEN-01: validate:ungranted" in body["assumptions"]
     assert prompts == []
     assert table not in json.dumps({k: v for k, v in body.items() if k != "assumptions"})
-    if value != "1":
+    if value == "0":
         assert body["text"] == _OFF_UNGRANTED
         return
     assert "steward" in body["text"]
@@ -670,7 +674,7 @@ def test_validate_grant_miss_is_one_plain_sentence_with_who_grants_it(
     assert body["text"] == REASON_SENTENCES["ungranted"]
 
 
-@pytest.mark.parametrize("value", [None, "1"])
+@pytest.mark.parametrize("value", ["0", None])
 def test_ai_floor_refusal_reads_the_same_table(
     value: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -686,7 +690,7 @@ def test_ai_floor_refusal_reads_the_same_table(
     _assert_refusal(env)
     assert env["sql_used"] is None
     assert "suppliers" not in json.dumps(env)
-    if value != "1":
+    if value == "0":
         assert env["text"] == _OFF_UNGRANTED
         return
     _assert_plain(env["text"], codes={"ungranted"})
@@ -695,7 +699,7 @@ def test_ai_floor_refusal_reads_the_same_table(
     assert env["text"] == REASON_SENTENCES["ungranted"]
 
 
-@pytest.mark.parametrize("value", [None, "1"])
+@pytest.mark.parametrize("value", ["0", None])
 def test_plain_path_empty_result_is_one_plain_sentence(
     value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -737,7 +741,7 @@ def test_plain_path_empty_result_is_one_plain_sentence(
     _assert_refusal(body)
     assert "empty_result" in body["assumptions"]
     assert body["plain_executes"] == 2
-    if value != "1":
+    if value == "0":
         text = str(body["text"]).casefold()
         assert "name the tables" not in text
         assert "filters or grain" not in text
@@ -751,7 +755,7 @@ def test_plain_path_empty_result_is_one_plain_sentence(
     assert body["text"] == REASON_SENTENCES[EMPTY_RESULT]
 
 
-@pytest.mark.parametrize("value", [None, "1"])
+@pytest.mark.parametrize("value", ["0", None])
 @pytest.mark.parametrize("space_id", [_OPS, None])
 def test_bronze_sheet_refusal_is_one_plain_sentence(
     space_id: str | None, value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -782,7 +786,7 @@ def test_bronze_sheet_refusal_is_one_plain_sentence(
     assert tables[0] not in body["text"]
     code = "ungranted_table" if space_id else "no_space"
     assert any(str(item).startswith(code) for item in body["assumptions"])
-    if value != "1":
+    if value == "0":
         assert body["text"].startswith(f"ABSTAIN {code}")
         return
     _assert_plain(body["text"], codes={code})
@@ -800,7 +804,7 @@ _OFF_FIGURE_STOPS: dict[str, str] = {
 }
 
 
-@pytest.mark.parametrize("value", [None, "1"])
+@pytest.mark.parametrize("value", ["0", None])
 @pytest.mark.parametrize("code", sorted(_OFF_FIGURE_STOPS))
 def test_plain_path_figure_check_stop_is_one_plain_sentence(
     code: str, value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -836,7 +840,7 @@ def test_plain_path_figure_check_stop_is_one_plain_sentence(
     assert body["rows"] == []
     assert code in _reason(body)
     assert "five days" not in body["text"]
-    if value != "1":
+    if value == "0":
         assert body["text"] == _OFF_FIGURE_STOPS[code]
         return
     _assert_plain(body["text"], codes={code})

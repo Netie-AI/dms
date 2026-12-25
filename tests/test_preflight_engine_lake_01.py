@@ -304,7 +304,11 @@ def _start_dms(
     stub.chmod(0o755)
     etc.mkdir()
     (etc / "db.env").write_text("DMS_DB_PASSWORD=not-a-secret\n", encoding="utf-8")
-    steward = {"DMS_ACTOR_USER_ID": str(uuid.uuid4())}
+    (etc / "sso_users.txt").write_text("# sign-in users\n", encoding="utf-8")
+    steward = {
+        "DMS_ACTOR_USER_ID": str(uuid.uuid4()),
+        "DMS_SSO_BOOTSTRAP_FILE": str(etc / "sso_users.txt"),
+    }
     for name, values in (("dms.env", {**steward, **dms_env}), ("cortex.env", cortex_env)):
         body = "".join(f"{k}={_posix(v)}\n" for k, v in values.items())
         (etc / name).write_text(body, encoding="utf-8", newline="\n")
@@ -323,6 +327,23 @@ def _start_dms(
         timeout=120,
         check=False,
     )
+
+
+@_LINUX_ONLY
+def test_start_dms_refuses_to_start_with_sign_in_off(tmp_path: Path, lake: Path) -> None:
+    got = _start_dms(tmp_path, {**_good(lake), "DMS_SSO": "0"}, {"DMS_WAREHOUSE_DB": str(lake)})
+    assert got.returncode != 0, got
+    assert "refusing to start open" in got.stderr, got.stderr
+    assert "MIGRATED" not in got.stdout and "SERVED" not in got.stdout, got.stdout
+
+
+@_LINUX_ONLY
+def test_start_dms_has_no_proxy_switch_around_sign_in(tmp_path: Path, lake: Path) -> None:
+    dms = {**_good(lake), "DMS_SSO": "0", "DMS_SIGNIN_AT_PROXY": "1"}
+    got = _start_dms(tmp_path, dms, {"DMS_WAREHOUSE_DB": str(lake)})
+    assert got.returncode != 0, got
+    assert "refusing to start open" in got.stderr, got.stderr
+    assert "SERVED" not in got.stdout, got.stdout
 
 
 @_LINUX_ONLY

@@ -29,6 +29,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextvars import copy_context
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -170,7 +171,10 @@ def start_run(
         work()
     else:
         try:
-            threading.Thread(target=work, name="dms-ml-studio", daemon=True).start()
+            # As the person who started it: the grants are read inside the run.
+            threading.Thread(
+                target=copy_context().run, args=(work,), name="dms-ml-studio", daemon=True
+            ).start()
         except BaseException:
             _SLOTS.release()
             raise
@@ -262,6 +266,8 @@ def execute_run(
         return _refused("row_level_grain")
     if time.monotonic() > deadline:
         return _refused("time_budget")
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.pay_totals import is_withheld, pay_withheld
     from dms_executor.sql_loop import run_readonly
 
     fetched, sql_err = run_readonly(_cap_sql(counted), path, grants=set(known))
@@ -273,6 +279,25 @@ def execute_run(
     rows, grain_why = _drop_group_counts(rows)
     if grain_why:
         return _refused(grain_why)
+    columns_of: dict[str, list[str]] = {}
+    for col in schema:
+        names = columns_of.setdefault(col["table_name"], [])
+        names.append(col["column_name"])
+        columns_of[f"{col['table_schema']}.{col['table_name']}"] = names
+
+    def probe(statement: str) -> list[list[Any]]:
+        got, _ = run_readonly(statement, path, grants=set(known))
+        return [list(row.values()) for row in got or []]
+
+    names = list(rows[0]) if rows else []
+    held = pay_withheld(sql, columns_of, names, probe, dialect=SERVING_DIALECT)
+    if any(
+        is_withheld(held[m.casefold()], row[m])
+        for row in rows
+        for m in names
+        if m.casefold() in held
+    ):
+        return _refused("pii_column")
     columns, frame = _frame(rows)
     leaked = _result_pii(columns, frame)
     if leaked:
@@ -315,7 +340,7 @@ def describe_schema(
     A column the PII classifier names is not shown to the planner and is
     refused if the SQL names it. A table outside ``granted`` is not shown.
     """
-    from dms_core.pii import column_is_pii
+    from dms_core.pii import classify_column, column_is_pii
 
     from dms_executor.sql_loop import run_readonly
 
@@ -339,7 +364,9 @@ def describe_schema(
         known.add(qualified)
         if bare_ok:
             known.add(table.lower())
-        if column_is_pii(column, table=table):
+        # A pay column may be planned over: the statement is then held to pay
+        # totals over several people, the same rule the ask applies.
+        if column_is_pii(column, table=table) and classify_column(column, [], table=table) != "pay":
             pii.add(column.lower())
             continue
         if len(compact) >= 500:

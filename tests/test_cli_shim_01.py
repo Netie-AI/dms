@@ -429,6 +429,7 @@ def test_warm_session_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     dump = tmp_path / "argv.txt"
     fake = _fake_cli(tmp_path, SESSION_CLI)
     monkeypatch.setenv("CLI_FAKE_DUMP", str(dump))
+    monkeypatch.setenv("CLI_SHIM_RESUME", "1")
     config = _cfg(fake)
     httpd = _start(config)
     try:
@@ -688,7 +689,10 @@ elif '"name": "return_answer"' in prompt or '"name":"return_answer"' in prompt:
     }}]}
 else:
     out = {"tool_calls": [{"id": "s1", "name": "run_sql", "arguments": {
-        "sql": "SELECT COUNT(*) AS n FROM orders WHERE OrderYear = 1997"
+        "sql": "SELECT COUNT(*) AS n FROM orders WHERE OrderYear = 1997",
+        "measures": "orders placed in 1997",
+        "answers_question": True,
+        "sentence": "There were {f1} orders placed in 1997."
     }}]}
 print(json.dumps({"session_id": "s-bench", "result": json.dumps(out)}))
 """,

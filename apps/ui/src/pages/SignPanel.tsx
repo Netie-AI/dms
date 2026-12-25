@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useApp } from "@/context/AppContext";
 import { useFeature } from "@/lib/features";
 import { SIGN_INTENT, strokesToSvg, type Stroke } from "@/lib/signCapture";
 
@@ -8,7 +9,7 @@ type Kind = "typed" | "drawn" | "upload";
  * Shown only when GET /v1/features says sign is on and /v1/sign/status is ok.
  * Flag off skips that status call and renders nothing.
  */
-export function SignPanel({ enabled }: { enabled: boolean }) {
+export function SignPanel({ enabled, spaceId = null }: { enabled: boolean; spaceId?: string | null }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokes = useRef<Stroke[]>([]);
   const current = useRef<Stroke>([]);
@@ -78,8 +79,11 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const payload = (await res.json().catch(() => ({}))) as { detail?: string };
-      if (!res.ok) throw new Error(payload.detail || "sign_failed");
+      const payload = (await res.json().catch(() => ({}))) as {
+        detail?: string | { message?: string };
+      };
+      const why = typeof payload.detail === "object" ? payload.detail?.message : payload.detail;
+      if (!res.ok) throw new Error(why || "sign_failed");
       return payload as Record<string, string>;
     };
     try {
@@ -88,6 +92,7 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
         body: "",
         fields: {},
         order: "parallel",
+        space_id: spaceId ?? "",
       });
       const signer = await post(`/api/v1/sign/envelopes/${created.envelope_id}/signers`, {
         email,
@@ -230,6 +235,7 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
 export function SignGate() {
   const [on, setOn] = useState(false);
   const signOn = useFeature("sign");
+  const { activeSpaceId } = useApp();
   useEffect(() => {
     if (!signOn) {
       setOn(false);
@@ -247,5 +253,5 @@ export function SignGate() {
       cancelled = true;
     };
   }, [signOn]);
-  return <SignPanel enabled={on} />;
+  return <SignPanel enabled={on} spaceId={activeSpaceId} />;
 }

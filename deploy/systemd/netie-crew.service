@@ -1,0 +1,22 @@
+# deploy/systemd/netie-crew.service
+# Template. Render with deploy/systemd/render.sh; @NETIE_PREFIX@ and @NETIE_USER@ are the only placeholders.
+[Unit]
+Description=Netie Crew
+After=network.target netie-cortex.service
+Wants=netie-cortex.service
+
+[Service]
+User=@NETIE_USER@
+Group=@NETIE_USER@
+ExecStart=@NETIE_PREFIX@/bin/start-crew.sh
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/netie /var/log/netie
+
+[Install]
+WantedBy=multi-user.target

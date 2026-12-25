@@ -236,6 +236,7 @@ def _clarify_envelope(
     session_id: str | None,
 ) -> dict[str, Any]:
     from dms_executor.abstain import build_abstain
+    from dms_executor.clarify import save_question_readings
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
     lines = ["Which reading should I answer?"]
@@ -256,11 +257,20 @@ def _clarify_envelope(
         ask_mode="live",
         route="needs_clarification",
     )
+    clarify_id = mint_id("clr")
     attach_clarify_block(
         env,
         question=asked,
         readings=readings,
-        clarify_id=mint_id("clr"),
+        clarify_id=clarify_id,
+    )
+    save_question_readings(
+        clarify_id,
+        question=asked,
+        readings=readings,
+        space_id=space_id,
+        session_id=session_id,
+        tables=None,
     )
     assert_envelope_valid(env)
     return env

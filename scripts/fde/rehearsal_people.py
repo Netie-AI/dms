@@ -82,7 +82,7 @@ def questions() -> list[Q]:
             "Januari hingga Jun 2026?",
             "Total receipts dated January to June 2026.",
             "value",
-            (t.received(*h26),),
+            tuple(t.received(*h26).values()),
         ),
         Q(
             "o4",
@@ -155,7 +155,7 @@ def questions() -> list[Q]:
             "How many credit notes did we issue in 2026, and for how much?",
             "Count and sum of credit notes dated 2026, face amounts.",
             "value",
-            (float(n_cn), v_cn),
+            (float(n_cn), *v_cn.values()),
         ),
         Q(
             "f6",
@@ -164,7 +164,7 @@ def questions() -> list[Q]:
             "Sum of receipt amounts per method, 2025.",
             "value",
             tuple(methods.values()),
-            tuple(methods),
+            tuple(sorted({method for method, _currency in methods})),
         ),
         Q(
             "f7",
@@ -269,6 +269,17 @@ def questions() -> list[Q]:
             "Lines less receipts applied less credit notes for that invoice.",
             "value",
             (open_first,),
+        ),
+        Q(
+            "s7",
+            "steward",
+            "What is total outstanding by customer in ringgit as at 30 June 2026? "
+            "Show the top 5.",
+            "All currencies at each invoice month's rate, void left out, the account "
+            "keyed in twice added together.",
+            "value",
+            tuple(v for _n, v in t.top_outstanding_myr(5)),
+            tuple(n for n, _v in t.top_outstanding_myr(5)),
         ),
     ]
 

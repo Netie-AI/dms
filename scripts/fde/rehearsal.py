@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +53,7 @@ def call(method: str, path: str, **kw: Any) -> tuple[int, Any]:
         return res.status_code, res.text[:500]
 
 
-def model(prompt: str, system: str, name: str = "haiku") -> str:
+def model(prompt: str, system: str, name: str = "claude") -> str:
     guard()
     res = httpx.post(
         os.environ["OPENVAULT_URL"] + "/v1/chat/completions",
@@ -194,6 +195,8 @@ def _numbers(env: dict[str, Any]) -> list[float]:
     out: list[float] = []
     for row in env.get("rows") or []:
         for v in row.values() if isinstance(row, dict) else row:
+            if isinstance(v, str):  # a price kept as text: "RM 350.00"
+                v = v.removeprefix("RM").removeprefix("MYR").strip().replace(",", "")
             try:
                 out.append(float(v))
             except (TypeError, ValueError):
@@ -249,7 +252,7 @@ def grade(q: people.Q, env: dict[str, Any], asked: int) -> tuple[str, str]:
 
 
 def _reply(q: people.Q, env: dict[str, Any], kind: str) -> str:
-    """Haiku plays the person answering the question DMS asked back."""
+    """The model plays the person answering the question DMS asked back."""
     block = env.get(kind) or {}
     offered = {k: v for k, v in block.items() if k not in ("token", "clarify_id", "rows", "sql")}
     prompt = (
@@ -311,6 +314,7 @@ def ask(q: people.Q, session: str, turns_allowed: int = 2) -> dict[str, Any]:
         "asked_back": asked,
         "http": code,
         "seconds": round(time.time() - started, 1),
+        "at": round(started, 2),
         "badge": env.get("badge"),
         "first_abstain_reason": str(
             (first.get("reconfirm") or {}).get("reason_code")
@@ -319,7 +323,8 @@ def ask(q: people.Q, session: str, turns_allowed: int = 2) -> dict[str, Any]:
         )[:120],
         "suggested": str((first.get("reconfirm") or {}).get("suggested_question") or "")[:200],
         "abstained": env.get("abstained"),
-        "answer": str(env.get("answer") or env.get("text") or "")[:600],
+        "final_reason": "; ".join(str(a) for a in env.get("assumptions") or [])[:300],
+        "answer": str(env.get("answer") or env.get("text") or "")[:1500],
         "rows": (env.get("rows") or [])[:8],
         "row_count": len(env.get("rows") or []),
         "sql": str(env.get("sql_used") or env.get("sql") or "")[:900],
@@ -337,15 +342,58 @@ def _show_result(r: dict[str, Any]) -> None:
     )
 
 
+def _together(jobs: list[tuple[people.Q, str]]) -> Any:
+    """Ask several questions at once; ``REHEARSAL_PARALLEL=1`` asks one by one."""
+    width = int(os.environ.get("REHEARSAL_PARALLEL", "1"))
+    with ThreadPoolExecutor(max_workers=max(1, width)) as pool:
+        yield from pool.map(lambda job: ask(*job), jobs)
+
+
 def step_demo(*only: str) -> None:
     results = {r["id"]: r for r in state().get("demo", [])}
-    for q in people.questions():
-        if only and q.qid not in only:
-            continue
-        r = ask(q, f"teguh-{q.who}")
-        results[q.qid] = r
-        save(demo=list(results.values()))
+    asked = [q for q in people.questions() if not only or q.qid in only]
+    # A follow-up ("And how about Penang?") needs its own session's history.
+    by_session: dict[str, list[people.Q]] = {}
+    for q in asked:
+        by_session.setdefault(f"teguh-{q.who}", []).append(q)
+    width = int(os.environ.get("REHEARSAL_PARALLEL", "1"))
+    with ThreadPoolExecutor(max_workers=max(1, width)) as pool:
+        done = [
+            pool.submit(lambda s, qs: [ask(q, s) for q in qs], session, qs)
+            for session, qs in by_session.items()
+        ]
+        for future in as_completed(done):
+            for r in future.result():
+                results[r["id"]] = r
+                _show_result(r)
+            save(demo=list(results.values()))
+
+
+#: The everyday questions a trading firm's demo stands on (docs/sales/DEMO_TRADING.md).
+PACK = ("o1", "o2", "o3", "o6", "f1", "f3", "f5", "f6", "s5", "i6")
+
+
+def step_pack(samples: str = "3") -> None:
+    """Ask the everyday pack several times over. Every sample is kept."""
+    done = state().get("pack", [])
+    by_id = {q.qid: q for q in people.questions()}
+    wanted = [
+        (by_id[qid], n)
+        for n in range(1, int(samples) + 1)
+        for qid in PACK
+        if not any(r["id"] == qid and r["sample"] == n for r in done)
+    ]
+    jobs = [(q, f"teguh-{q.who}-pack{n}-{q.qid}") for q, n in wanted]
+    for (_q, n), answered in zip(wanted, _together(jobs), strict=True):
+        r = {**answered, "sample": n}
+        done.append(r)
+        save(pack=done)
         _show_result(r)
+    good = {"right", "right_after_asking", "refused_rightly"}
+    for qid in PACK:
+        mine = [r for r in done if r["id"] == qid]
+        print(qid, sum(r["outcome"] in good for r in mine), "of", len(mine))
+    print("median seconds", sorted(r["seconds"] for r in done)[len(done) // 2])
 
 
 def step_ask_one(label: str) -> None:
@@ -420,8 +468,49 @@ def _items() -> list[dict[str, Any]]:
     return out
 
 
+def _declare_month_link() -> None:
+    """The steward declares what no proposer drafts: currency and month give the rate."""
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    link = {
+        "name": "invoice_rate",
+        "from_object": "bronze.teguh_erp_ar_invoice",
+        "from_columns": ["currency", "invoice_date"],
+        "from_transforms": ["", "month"],
+        "to_object": "bronze.teguh_erp_fx_rate",
+        "to_columns": ["currency", "rate_month"],
+    }
+    stored = ontology_data_store().store_proposal(
+        {
+            "status": "proposed",
+            "source": "steward",
+            "import_items": [{"kind": "link", "payload": link}],
+        },
+        created_by="11111111-1111-4111-8111-111111111111",
+        space_id=state()["space_id"],
+        tenant_id=os.environ["DMS_TENANT_ID"],
+    )
+    code, out = call("POST", f"/v1/ontology/data/items/{stored['items'][0]['id']}/approve")
+    print("declare currency+month link", code, json.dumps(out)[:200])
+
+
+def _tag_state() -> None:
+    """The steward marks the customer's state as not personal, after looking at it."""
+    named = {
+        "space_id": state()["space_id"],
+        "table": "bronze.teguh_erp_debtor",
+        "column": "state",
+    }
+    code, out = call("GET", "/v1/ontology/data/tags/non-personal/preview", params=named)
+    if code == 200:
+        code, out = call(
+            "POST", "/v1/ontology/data/tags/non-personal", json={**named, "digest": out["digest"]}
+        )
+    print("tag state non_personal", code, json.dumps(out)[:200])
+
+
 def step_steward() -> None:
-    """The steward (played by Haiku with her brief) decides each proposed item."""
+    """The steward (played by the model with her brief) decides each proposed item."""
     items = _items()
     decisions: list[dict[str, Any]] = []
     for start in range(0, len(items), 12):
@@ -457,6 +546,8 @@ def step_steward() -> None:
                     row["error"] = json.dumps(out)[:200]
             decisions.append(row)
     save(decisions=decisions)
+    _declare_month_link()
+    _tag_state()
     ok = [d for d in decisions if d["approve"] and d.get("http") == 200]
     print(
         "items",
@@ -711,7 +802,8 @@ def step_report() -> None:
         if not mine:
             continue
         log = "\n".join(
-            f"- {r['question']} -> {r['answer'][:160]!r} (checked: {r['outcome']})" for r in mine
+            # The buyer sees the whole answer, as they would on screen.
+            f"- {r['question']} -> {r['answer']!r} (checked: {r['outcome']})" for r in mine
         )
         said = model(
             f"You saw this demonstration:\n{log}\n\nA 'wrong' check means the figure was not "

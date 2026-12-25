@@ -30,6 +30,7 @@ import json
 import os
 import threading
 from collections.abc import Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -58,8 +59,8 @@ _HARD_REFUSE = frozenset(
 )
 _ASKBACK_TEXT = "I am not sure enough to give a number. Pick one of these, or ask in another way."
 _ASKBACK_READINGS = (
-    {"id": "r1", "text": "Check this question again", "kind": "define"},
-    {"id": "r2", "text": "I will rephrase", "kind": "define"},
+    {"id": "r1", "text": "Check this question again"},
+    {"id": "r2", "text": "I will rephrase", "kind": "neither"},
 )
 
 
@@ -356,6 +357,14 @@ def stamp_confidence(env: dict[str, Any]) -> dict[str, Any]:
     return env
 
 
+#: The question of the ask in flight. An envelope does not carry it.
+_ASKED: ContextVar[str] = ContextVar("dms_confidence_question", default="")
+
+
+def note_question(question: str) -> None:
+    _ASKED.set(" ".join(str(question or "").split()))
+
+
 def _ask_back(env: dict[str, Any]) -> dict[str, Any]:
     """Existing ask-back card. No number. Full rows are dropped, not previewed."""
     from dms_core.ids import mint_id
@@ -375,6 +384,7 @@ def _ask_back(env: dict[str, Any]) -> dict[str, Any]:
             if text.startswith("question:"):
                 question = text.split(":", 1)[1].strip()
                 break
+    question = question or _ASKED.get()
     build_abstain(
         reason="unsure",
         question=question,
@@ -402,11 +412,30 @@ def _ask_back(env: dict[str, Any]) -> dict[str, Any]:
         exclude_reasons=None,
     )
     if not isinstance(env.get("clarify"), dict):
+        from dms_executor.clarify import save_question_readings
+
+        clarify_id = mint_id("clr")
+        # "Check again" re-asks the question. With none known it asks for one instead.
+        again, rephrase = (dict(item) for item in _ASKBACK_READINGS)
+        if question:
+            again["ask_question"] = question
+        else:
+            again["kind"] = "neither"
+        readings = [again, rephrase]
         attach_clarify_block(
             env,
             question=question or _ASKBACK_TEXT,
-            readings=list(_ASKBACK_READINGS),
-            clarify_id=mint_id("clr"),
+            readings=readings,
+            clarify_id=clarify_id,
+        )
+        space_id, session_id = env.get("space_id"), env.get("session_id")
+        save_question_readings(
+            clarify_id,
+            question=question or _ASKBACK_TEXT,
+            readings=readings,
+            space_id=space_id if isinstance(space_id, str) else None,
+            session_id=session_id if isinstance(session_id, str) else None,
+            tables=None,
         )
     env["reconfirm"] = {
         "reason_code": "unsure",

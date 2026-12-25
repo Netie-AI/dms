@@ -200,7 +200,7 @@ def test_a_reconfirm_token_answers_only_its_owner(
     resp = _confirm(client, token, "alice")
     assert resp.status_code == 200, resp.text
     env = resp.json()
-    assert env["text"] == "not found in the database"
+    assert env["text"].startswith("Nothing was looked up")
     assert env["rows"] == []
     again = _confirm(client, token, "alice")
     assert again.status_code == 404, "the owner's answer consumed it"
@@ -212,4 +212,4 @@ def test_sso_off_keeps_the_bearer_token(monkeypatch: pytest.MonkeyPatch, tmp_pat
     client = _client(db, monkeypatch, sso=False)
     resp = _confirm(client, token, None)
     assert resp.status_code == 200, resp.text
-    assert resp.json()["text"] == "not found in the database"
+    assert resp.json()["text"].startswith("Nothing was looked up")
