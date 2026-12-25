@@ -43,7 +43,7 @@ docker run -d --name rehearse-dms-pg --network "$NET" --user 1200:1200 --env-fil
   -v "$R/pg:/var/lib/postgresql" "$(docker inspect -f '{{.Config.Image}}' netie-pg18)" \
   postgres -c listen_addresses=127.0.0.1 -c port=15499 >/dev/null
 for _ in $(seq 1 60); do
-  docker exec rehearse-dms-pg pg_isready -q -h 127.0.0.1 && break
+  docker exec rehearse-dms-pg pg_isready -q -h 127.0.0.1 -U "$SU" -d postgres && break
   sleep 2
 done
 name() { sed -n "s#^$2=[^@]*@[^/]*/\([^?\"']*\).*#\1#p" "$1" | head -1; }
