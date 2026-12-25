@@ -292,7 +292,11 @@ class Grain:
             ):
                 aggregated.add(name)
             cols[name] = self._value(proj, sources, cols)
-            body = _strip(proj.this if isinstance(proj, exp.Alias) else proj)
+            # Only the stored value keeps a key's uniqueness: a CAST can map '1' and '01'
+            # to one number, so it is a computed column like any other.
+            body = proj.this if isinstance(proj, exp.Alias) else proj
+            while isinstance(body, exp.Paren):
+                body = body.this
             if isinstance(body, exp.Column):
                 qual = str(body.table or "").lower()
                 holders = [
@@ -323,7 +327,15 @@ class Grain:
                 self.query(sub, depth + 1)
 
         single = not sources or self._one_row(q)
+        group = q.args.get("group")
+        # UNNEST in the list, or a second grouping set, hands one row out more than once.
+        copies = any(p.find(exp.Unnest, exp.Explode) for p in q.expressions) or bool(
+            group is not None and group.find(exp.Rollup, exp.Cube, exp.GroupingSets)
+        )
+
         def unique(keys: frozenset[str]) -> bool:
+            if copies:
+                return False
             found = [passthrough.get(k) for k in keys]
             mapped = [f for f in found if f is not None]
             owners = {i for i, _c in mapped}
@@ -335,9 +347,9 @@ class Grain:
                 frozenset(c for _i, c in mapped)
             )
 
-        group = q.args.get("group")
         if aggs or group is not None or q.args.get("distinct"):
-            return self._grouped(q, sources, cols, aggregated, repeated, known, single, unique)
+            rel = self._grouped(q, sources, cols, aggregated, repeated, known, single, unique)
+            return rel._replace(unique=unique) if copies else rel
         return Rel(cols, reads, repeated, known, single, False, unique, "a subquery")
 
     def _grouped(
