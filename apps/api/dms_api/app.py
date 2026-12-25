@@ -39,6 +39,7 @@ from dms_api.build_info import build_info
 from dms_api.middleware_actor import RejectIdentityHeadersMiddleware
 from dms_api.migrate import run_migrations
 from dms_api.routes import (
+    action_connectors,
     admin,
     amend,
     audit,
@@ -436,6 +437,8 @@ def create_app() -> FastAPI:
         app.include_router(web_insight.router)
     if ml_studio.enabled():
         app.include_router(ml_studio.router)
+    if action_connectors.enabled():
+        app.include_router(action_connectors.router)
     if forecast.enabled():
         app.include_router(forecast.router)
     app.include_router(studio_workflows.status_router)

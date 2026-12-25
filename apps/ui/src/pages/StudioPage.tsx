@@ -13,6 +13,7 @@ import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
 import { CreateSurface } from "@/components/studio/CreateSurface";
 import { CreateAppPanel } from "@/components/studio/CreateAppPanel";
+import { ActionConnectorsPanel } from "@/components/studio/ActionConnectorsPanel";
 import { SkillRunnerPanel } from "@/components/studio/SkillRunnerPanel";
 import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
@@ -421,6 +422,7 @@ export function StudioPage() {
       <ForecastActionPanel spaceId={activeSpaceId} seeds={seedsFromMessages(messages)} />
       <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
       <CreateAppPanel spaceId={activeSpaceId} />
+      <ActionConnectorsPanel />
       <SkillsGate />
       <SkillRunnerPanel spaceId={activeSpaceId} />
       <GovConsole />
