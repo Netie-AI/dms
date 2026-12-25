@@ -1632,6 +1632,14 @@ def narrative_from_rows(
             return f"{', '.join(parts)}."
         return "1 row returned."
 
+    # A short list of names is the answer itself: "which branches are behind" is three names.
+    if len(cols) == 1 and len(rows) <= _NAMED_ROWS:
+        cells = [(r.get(cols[0]), c.get(cols[0], r.get(cols[0]))) for r, c in zip(rows, cover_rows)]
+        if all(isinstance(raw, str) and raw.strip() for raw, _shown in cells):
+            name = _label(cols[0])
+            named = ", ".join(_fmt_cell(raw, shown) for raw, shown in cells)
+            return f"{name[:1].upper()}{name[1:]}: {named}."
+
     # Shapes 3 and 4: two rows or more. The rows are served beside this text and
     # shown as a table, so the text is a sentence about them, not a second copy.
     first = _format_row_brief(
@@ -1663,6 +1671,10 @@ def narrative_from_rows(
         if ranges:
             return f"{text} They range over {', '.join(ranges[:2])}."
     return text
+
+
+#: Rows of one name each that are read out, not only counted.
+_NAMED_ROWS = 10
 
 
 def _label(column: str) -> str:
