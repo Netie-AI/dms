@@ -298,7 +298,7 @@ def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
 # ``dms_core.pii`` reads names in lower snake case, and a sheet header lands as written:
 # ``Full Name``, ``D.O.B.``, ``InvoiceDate``. The first pattern is birth, spelled as it is found.
 _BIRTH = re.compile(
-    r"birth|lahir|(?:^|_)(?:dob|born|bday|b_day)(?:_|$)|(?:dob|born|b)(?:date|dt)$"
+    r"birth(?!s)|lahir|(?:^|_)(?:dob|born|bday|b_day)(?:_|$)|(?:dob|born|b)(?:date|dt)$"
     r"|(?:^|_)(?:b|bd|dob|born)_(?:date|dt)$"
 )
 _DATE = re.compile(r"date$|(?:^|_)dt$")
@@ -355,9 +355,17 @@ class _Strict(Judge):
     any table, unless the column's name says date.
     """
 
+    def kind(self, table: str, column: str, *, read: bool) -> str | None:
+        # The judge leaves pay to a rule of the ask path (``pay_totals``) that does not run
+        # here, so pay is personal like the rest.
+        found = super().kind(table, column, read=read)
+        return UNKNOWN if found == "pay" else found
+
     def _kind_from_data(self, table: str, column: str) -> str | None:
         name = _name(column)
         named = pii.classify_column(name, (), table=table)
+        if named == "account" and not re.search(r"bank|iban", name):
+            named = None  # ``G/L Account No.`` is a ledger account
         found = named or super()._kind_from_data(table, column)
         if found not in (None, "dob") or named:
             return found

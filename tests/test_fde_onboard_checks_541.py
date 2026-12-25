@@ -682,6 +682,45 @@ def test_a_person_under_a_sheet_header_is_personal(tmp_path: Path) -> None:
     assert _ask(kept, lake, {"bronze.list"})[::2] == (None, [{"v": "Blue Mug", "n": 3}])
 
 
+@pytest.mark.parametrize("header", ["Basic Salary", "basic_salary", "Net Pay", "Gaji Pokok"])
+def test_pay_is_personal(tmp_path: Path, header: str) -> None:
+    lake = tmp_path / "pay.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(
+        f"CREATE TABLE bronze.employees AS SELECT i AS employee_id, 'HR' AS dept,"
+        f' 4000.0 + i AS "{header}" FROM range(4) t(i)'
+    )
+    con.close()
+    for sql in (
+        f'SELECT employee_id AS e, "{header}" AS amount FROM bronze.employees',
+        f'SELECT dept AS d, MAX("{header}") AS top FROM bronze.employees GROUP BY dept',
+        f'SELECT dept AS d, SUM("{header}") AS total FROM bronze.employees GROUP BY dept',
+    ):
+        assert _ask(sql, lake, {"bronze.employees"})[::2] == ("personal_output", []), sql
+
+
+@pytest.mark.parametrize(
+    ("header", "value", "why"),
+    [
+        ("G/L Account No.", "'4000-010'", None),
+        ("AccountNo", "4000", None),
+        ("Live Births", "12", None),
+        ("Bank Account No", "'5123 4567 8901'", "personal_output"),
+    ],
+)
+def test_a_ledger_account_is_not_a_bank_account(
+    tmp_path: Path, header: str, value: str, why: str | None
+) -> None:
+    lake = tmp_path / "gl.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(f'CREATE TABLE bronze.ledger AS SELECT {value} AS "{header}", 5 AS amount')
+    con.close()
+    sql = f'SELECT "{header}" AS k, SUM(amount) AS t FROM bronze.ledger GROUP BY 1'
+    assert _ask(sql, lake, {"bronze.ledger"})[0] == why
+
+
 def test_a_whole_row_is_told_from_an_output_of_that_name(lake: Path) -> None:
     kept = (
         "WITH spend AS (SELECT customer_id AS c, SUM(amount) AS spend FROM bronze.orders"
