@@ -179,7 +179,8 @@ for (const size of [
         const seen: number[] = ((window as unknown as { seen: number[] }).seen = []);
         const look = () => {
           const at = document.querySelector("#space-switcher")?.getBoundingClientRect().left;
-          if (at !== undefined && at !== seen.at(-1)) seen.push(at);
+          // When the typeface comes in, a word gets about one pixel wider. The list, when it pushes, moves this by a whole tile.
+          if (at !== undefined && !(Math.abs(at - (seen.at(-1) ?? -99)) < 2)) seen.push(at);
           requestAnimationFrame(look);
         };
         requestAnimationFrame(look);
