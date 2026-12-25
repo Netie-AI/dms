@@ -1,0 +1,34 @@
+schema: netie.fde.engagement/1
+name: ""
+tenant_id: ""
+steward: ""
+dba: ""
+owner: ""
+budget_roles: []
+flags_on: []
+spaces: []
+# Paths to fde_pipeline tenant YAML files. Empty means use sources below.
+tenant_files: []
+# The password stays in the env var named by password_env, or in an OpenVault ref.
+# Do not write a password key in this file.
+sources:
+  - name: primary
+    kind: ""
+    host: 127.0.0.1
+    port: 5432
+    database: ""
+    user: ""
+    password_env: FDE_SOURCE_PASSWORD
+# K8 inspect and K5 accuracy read DMS at the URL in this env var.
+inspect:
+  dms_url_env: DMS_API_BASE
+  token_env: DMS_API_TOKEN
+# Held-out pack for K5 accuracy. Keep the files out of git. Answers are
+# {question id: {"rows": [...]}}; question files use the fde_scenarios format.
+accuracy:
+  questions: ""
+  answers: ""
+  space_id: ""
+  dms_url_env: DMS_API_BASE
+  token_env: DMS_API_TOKEN
+  max_wrong: 0

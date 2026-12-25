@@ -31,6 +31,7 @@ from dms_core.ask import ExecutedTrace
 from dms_core.control_plane.onto_store import OntologyStore
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter
+from dms_executor.row_listing import found_rows_text
 from dms_executor.space_ontology import set_ontology_store
 from test_onto_derive_01 import (
     DISTRICTS,
@@ -423,10 +424,11 @@ FORGED_HOLDS = {
         "reconfirm: not_in_ontology",
         "multi_statement",
     ),
+    # Main's join analyser names a DELETE set_operation; it is still refused.
     "not_a_read": (
         f"DELETE FROM {SCHOOLS}",
         "reconfirm: not_in_ontology",
-        "unverified_join:not_one_read",
+        "unverified_join:set_operation",
     ),
     "not_sql": ("SELEC nothing FRM", "sql_not_analyzable", "unverified_join:parse"),
     "table_function": (
@@ -879,7 +881,7 @@ def test_demo_space_yes_is_the_parent_envelope(
         env = ry._executor(path).confirm_reconfirm(offered["reconfirm"]["token"], True)
         assert_envelope_valid(env)
         assert ran == [ry._JOIN]
-        assert env["text"] == LEGACY_TEXT and env["badge"] == "L2_VALIDATED"
+        assert found_rows_text(env["rows"]) in env["text"] and env["badge"] == "L2_VALIDATED"
         assert env["answer_id"] == "ans_reconfirm_yes" and env["rows"]
         assert env["provenance"] == "yes:definition:undeclared_join"
     finally:
@@ -947,8 +949,23 @@ HELD_GATE_SHAPES: dict[str, tuple[str, str, int, str]] = {
 }
 
 
+#: The gates these shapes need are not on main yet. Strict: the case fails the
+#: run the day its gate lands, and the mark comes off with it.
+_GATE_NOT_ON_MAIN = {
+    "uncorrelated_exists": "JOIN-HOLE-01 (#527) EXISTS rule is not on main",
+}
+
+
 @pytest.mark.parametrize("from_data", ["0", "1"])
-@pytest.mark.parametrize("name", sorted(HELD_GATE_SHAPES))
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=_GATE_NOT_ON_MAIN[n]))
+        if n in _GATE_NOT_ON_MAIN
+        else n
+        for n in sorted(HELD_GATE_SHAPES)
+    ],
+)
 def test_yes_is_refused_by_the_total_guard_and_the_exists_rule(
     name: str,
     from_data: str,

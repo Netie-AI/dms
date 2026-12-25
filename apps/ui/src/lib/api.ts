@@ -1,19 +1,13 @@
 /** DMS API client — browser talks only to DMS (proxied /api). Never Cortex. */
 
+import { ontologyBundle, ontologyReadPath, type OntologyReadBody } from "./ontologyRead";
 import type {
   AdminOverview,
   AnswerEnvelope,
   LibrarySource,
-  OntologyAction,
   OntologyBundle,
-  OntologyFunction,
-  OntologyGraphEdge,
-  OntologyGraphNode,
-  OntologyLink,
-  OntologyMetric,
-  OntologyObject,
-  OntologySummary,
   RunsBody,
+  SpaceOntologyBody,
   SpaceSummary,
   TrustRunDetailItem,
   TrustSummary,
@@ -29,6 +23,7 @@ export type HealthBody = {
   contract?: string;
   ask_mode?: "demo" | "live";
   demo_fallback?: boolean;
+  sell_profile?: boolean;
   database_configured?: boolean;
   backend?: string;
   database?: {
@@ -94,15 +89,38 @@ export function redactSecret(text: string, secret?: string): string {
   return text.split(secret).join("[redacted]");
 }
 
+const SERVICE_DOWN = "The analysis service is not reachable, so this step did not run.";
+
+function looksLikeTransport(text: string): boolean {
+  return (
+    text.includes("ConnectError") ||
+    text.includes("Errno") ||
+    text.trim().startsWith("{") ||
+    text.trim().startsWith("[")
+  );
+}
+
 /** Turn a raw API error body into a sentence a steward can act on. */
 export function describeApiError(body: string, secret?: string): string {
   let reason = body.trim();
+  let code = "";
   try {
-    const parsed = JSON.parse(body) as { detail?: unknown };
+    const parsed = JSON.parse(body) as {
+      detail?: unknown;
+      message?: unknown;
+      code?: unknown;
+    };
+    if (typeof parsed.code === "string") code = parsed.code;
     const extracted = detailReason(parsed.detail);
     if (extracted) reason = extracted;
+    else if (typeof parsed.message === "string" && parsed.message.trim()) {
+      reason = parsed.message.trim();
+    }
   } catch {
     /* keep raw body */
+  }
+  if (code === "cortex_unavailable" || reason === "cortex_unavailable" || looksLikeTransport(reason)) {
+    return SERVICE_DOWN;
   }
   if (reason === "gate_unavailable") {
     return "Cortex gate is unreachable. Start Cortex before writing -- an ungated change is refused.";
@@ -112,6 +130,25 @@ export function describeApiError(body: string, secret?: string): string {
   }
   const cleaned = redactSecret(reason, secret);
   return cleaned || "The write was refused. No error detail was returned.";
+}
+
+export async function fetchFeatures(
+  signal?: AbortSignal,
+): Promise<Record<string, boolean>> {
+  try {
+    const res = await fetch("/api/v1/features", { signal });
+    if (!res.ok) return {};
+    const body = (await res.json()) as unknown;
+    if (!body || typeof body !== "object") return {};
+    const out: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(body)) out[key] = value === true;
+    return out;
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      throw err;
+    }
+    return {};
+  }
 }
 
 export async function fetchHealth(signal?: AbortSignal): Promise<HealthBody | null> {
@@ -149,23 +186,40 @@ export type AskPayload = {
   /** Tables the user grounded the question in. Narrows the session manifest,
    *  so the scope is enforced by the engine, not suggested to the model. */
   grounded_tables?: string[] | null;
+  /** Set only when the user picked a clarify reading. Omitted otherwise. */
+  clarify_id?: string | null;
+  reading_id?: string | null;
 };
+
+/** Ask JSON. clarify_id and reading_id are omitted unless both were picked,
+ *  so a normal ask stays the same bytes. */
+export function askRequestBody(payload: AskPayload): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    question: payload.question,
+    space_id: payload.space_id ?? undefined,
+    session_id: payload.session_id ?? undefined,
+    grounded_tables: payload.grounded_tables?.length ? payload.grounded_tables : undefined,
+  };
+  const clarifyId = payload.clarify_id?.trim() ?? "";
+  const readingId = payload.reading_id?.trim() ?? "";
+  if (clarifyId && readingId) {
+    body.clarify_id = clarifyId;
+    body.reading_id = readingId;
+  }
+  return body;
+}
 
 export async function postAsk(
   payload: AskPayload,
   signal?: AbortSignal,
+  askId?: string,
 ): Promise<AnswerEnvelope> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (askId) headers["X-Dms-Ask-Id"] = askId;
   const res = await fetch("/api/v1/chat/ask", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      question: payload.question,
-      space_id: payload.space_id ?? undefined,
-      session_id: payload.session_id ?? undefined,
-      grounded_tables: payload.grounded_tables?.length
-        ? payload.grounded_tables
-        : undefined,
-    }),
+    headers,
+    body: JSON.stringify(askRequestBody(payload)),
     signal,
   });
   if (!res.ok) {
@@ -192,50 +246,177 @@ export async function postAskConfirm(
   return (await res.json()) as AnswerEnvelope;
 }
 
+/**
+ * One tap on a clarify reading: POST /v1/chat/clarify/pick with the ids and
+ * the session and Space that own the stored choice. The server holds the
+ * question and the reading's SQL. /v1/chat/ask has no clarify fields, so
+ * sending the pick there dropped it and re-asked the original question.
+ */
+export async function postClarifyPick(
+  body: {
+    question: string;
+    space_id?: string | null;
+    session_id?: string | null;
+    clarify_id: string;
+    reading_id: string;
+  },
+  signal?: AbortSignal,
+  askId?: string,
+): Promise<AnswerEnvelope> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (askId) headers["X-Dms-Ask-Id"] = askId;
+  const res = await fetch("/api/v1/chat/clarify/pick", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      clarify_id: body.clarify_id,
+      reading_id: body.reading_id,
+      session_id: body.session_id ?? undefined,
+      space_id: body.space_id ?? undefined,
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`clarify pick ${res.status}: ${detail}`);
+  }
+  return (await res.json()) as AnswerEnvelope;
+}
+
+export type AccessRequestResult = { ok: true } | { ok: false; missing: boolean };
+
+/** POST /v1/spaces/{id}/access-requests. 404/405/501 means the route is not there. */
+export async function postAccessRequest(
+  spaceId: string,
+  body: { table: string },
+  signal?: AbortSignal,
+): Promise<AccessRequestResult> {
+  const id = spaceId.trim();
+  const table = body.table.trim();
+  if (!id || !table) return { ok: false, missing: false };
+  const res = await fetch(`/api/v1/spaces/${encodeURIComponent(id)}/access-requests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ table }),
+    signal,
+  });
+  if (res.status === 404 || res.status === 405 || res.status === 501) {
+    return { ok: false, missing: true };
+  }
+  if (!res.ok) return { ok: false, missing: false };
+  return { ok: true };
+}
+
+/**
+ * POST /v1/chat/grant-askback (UX-GRANT-DATA-01). 404 means the flag is off.
+ * allow is sent true only for a steward's grant click. A pick names a granted
+ * candidate. The server re-asks; nothing on the card is run here.
+ */
+export async function postGrantAskback(body: {
+  token: string;
+  action: "grant" | "define_measure" | "pick_measure";
+  allow?: boolean;
+  candidate?: string;
+  formula?: string;
+}): Promise<{ note: string; envelope: AnswerEnvelope | null }> {
+  const res = await fetch("/api/v1/chat/grant-askback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: body.token,
+      action: body.action,
+      allow: body.action === "grant" && body.allow === true,
+      candidate: body.candidate,
+      formula: body.formula,
+    }),
+  });
+  if (res.status === 404) return { note: "This card has expired or the grant ask-back is off.", envelope: null };
+  if (res.status === 403) return { note: "Only a steward can allow this grant.", envelope: null };
+  if (!res.ok) return { note: "The request was refused.", envelope: null };
+  const payload = (await res.json()) as AnswerEnvelope;
+  if (!payload || typeof payload.badge !== "string") {
+    return { note: "Sent.", envelope: null };
+  }
+  return { note: "Sent.", envelope: payload };
+}
+
+/** What the access card does after the POST. A missing route hides the button. */
+export function nextAccessRequestState(result: AccessRequestResult): {
+  routeMissing: boolean;
+  note: string | null;
+} {
+  if (!result.ok && result.missing) return { routeMissing: true, note: null };
+  if (result.ok) return { routeMissing: false, note: "Request sent." };
+  return { routeMissing: false, note: "The access request was refused." };
+}
+
 /* ── Generic JSON read ─────────────────────────────────────────────────────
  * Pages that read reference data render their own error state, so a failed
  * fetch throws with a message worth printing rather than resolving to null.
  */
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+/**
+ * A failed read. The message keeps the old `${path} → ${status}` shape; the status and the
+ * server's structured refusal ({code, message, scope}, bare or under `detail`) ride along so a
+ * page can say something in words instead of printing the path.
+ */
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+  readonly serverMessage: string | null;
+  readonly scope: string | null;
+  constructor(
+    path: string,
+    status: number,
+    body: { code?: string; message?: string; scope?: string } | null,
+  ) {
+    super(`${path} → ${status}`);
+    this.name = "ApiHttpError";
+    this.status = status;
+    this.code = body?.code ?? null;
+    this.serverMessage = body?.message ?? null;
+    this.scope = body?.scope ?? null;
+  }
+}
+
+async function readRefusal(
+  res: Response,
+): Promise<{ code?: string; message?: string; scope?: string } | null> {
+  try {
+    const raw = (await res.json()) as unknown;
+    if (!raw || typeof raw !== "object") return null;
+    const top = raw as Record<string, unknown>;
+    const inner =
+      top.detail && typeof top.detail === "object" ? (top.detail as Record<string, unknown>) : top;
+    const pick = (k: string) => (typeof inner[k] === "string" ? (inner[k] as string) : undefined);
+    return { code: pick("code"), message: pick("message"), scope: pick("scope") };
+  } catch {
+    return null;
+  }
+}
+
+export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/api${path}`, { signal });
-  if (!res.ok) throw new Error(`${path} → ${res.status}`);
+  if (!res.ok) throw new ApiHttpError(path, res.status, await readRefusal(res));
   return (await res.json()) as T;
 }
 
 /* ── Ontology ───────────────────────────────────────────────────────────── */
 
-type SectionBody<K extends string, T> = { ok: boolean; hint?: string; error?: string } & {
-  [P in K]?: T[];
-};
-
-function section<K extends string, T>(body: SectionBody<K, T>, key: K): T[] {
-  return (body[key] as T[] | undefined) ?? [];
+/** One GET. Counts and the lists are on that body, so a slow section cannot hold the tiles. */
+export async function fetchOntology(
+  spaceId?: string | null,
+  signal?: AbortSignal,
+): Promise<OntologyBundle> {
+  const body = await getJson<OntologyReadBody>(ontologyReadPath("", spaceId), signal);
+  return ontologyBundle(body);
 }
 
-/** One page, one round of fetches — the ontology is small and always shown whole. */
-export async function fetchOntology(signal?: AbortSignal): Promise<OntologyBundle> {
-  const [summary, objects, links, actions, functions, metrics, graph] = await Promise.all([
-    getJson<OntologySummary>("/v1/ontology", signal),
-    getJson<SectionBody<"object_types", OntologyObject>>("/v1/ontology/objects", signal),
-    getJson<SectionBody<"link_types", OntologyLink>>("/v1/ontology/links", signal),
-    getJson<SectionBody<"action_types", OntologyAction>>("/v1/ontology/actions", signal),
-    getJson<SectionBody<"functions", OntologyFunction>>("/v1/ontology/functions", signal),
-    getJson<SectionBody<"metrics", OntologyMetric>>("/v1/ontology/metrics", signal),
-    getJson<{
-      ok: boolean;
-      nodes?: OntologyGraphNode[];
-      edges?: OntologyGraphEdge[];
-    }>("/v1/ontology/graph", signal),
-  ]);
-  return {
-    summary,
-    objects: section(objects, "object_types"),
-    links: section(links, "link_types"),
-    actions: section(actions, "action_types"),
-    functions: section(functions, "functions"),
-    metrics: section(metrics, "metrics"),
-    graph: { nodes: graph.nodes ?? [], edges: graph.edges ?? [] },
-  };
+/** Read-only. The derive route is a mutation and is never called from the UI. */
+export function fetchSpaceOntology(
+  spaceId: string,
+  signal?: AbortSignal,
+): Promise<SpaceOntologyBody> {
+  return getJson<SpaceOntologyBody>(`/v1/spaces/${encodeURIComponent(spaceId)}/ontology`, signal);
 }
 
 /* ── Trust ──────────────────────────────────────────────────────────────── */
@@ -251,6 +432,85 @@ export function fetchTrustRun(
 ): Promise<{ ok: boolean; id: string; label?: string; items: TrustRunDetailItem[]; hint?: string }> {
   const qs = outcome ? `?outcome=${encodeURIComponent(outcome)}` : "";
   return getJson(`/v1/trust/runs/${encodeURIComponent(name)}${qs}`, signal);
+}
+
+export type SpaceBenchTally = {
+  n: number;
+  graded: number;
+  coverage: number | null;
+  correct: number;
+  WRONG: number;
+  clarify: number;
+  reconfirm: number;
+  abstain: number;
+  refusal_wrong: number;
+  invalid_gold: number;
+};
+
+export type SpaceBenchResult = {
+  id: string;
+  question: string;
+  served_sql: string;
+  outcome: string;
+  reason: string;
+  gold_n: number;
+  served_n: number;
+  review: string | null;
+  review_note: string;
+};
+
+export type SpaceBenchRun = {
+  id: string;
+  status: string;
+  progress_done: number;
+  progress_total: number;
+  tally: SpaceBenchTally;
+  results: SpaceBenchResult[];
+};
+
+export type SpaceBenchItem = {
+  id: string;
+  question: string;
+  gold_sql: string;
+  status: string;
+  invalid_reason: string;
+  source: string;
+};
+
+export type SpaceBenchBody = {
+  enabled: boolean;
+  space_id: string;
+  items: SpaceBenchItem[];
+  latest_run: SpaceBenchRun | null;
+};
+
+export function spaceBenchPath(spaceId: string): string {
+  return `/v1/spaces/${encodeURIComponent(spaceId)}/benchmarks`;
+}
+
+export function fetchSpaceBench(spaceId: string, signal?: AbortSignal): Promise<SpaceBenchBody> {
+  return getJson<SpaceBenchBody>(spaceBenchPath(spaceId), signal);
+}
+
+export async function postSpaceBench(
+  path: string,
+  body?: unknown,
+): Promise<void> {
+  const res = await fetch(`/api${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? "{}" : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = String(res.status);
+    try {
+      const payload = (await res.json()) as { detail?: unknown };
+      if (typeof payload.detail === "string" && payload.detail) detail = payload.detail;
+    } catch {
+      detail = String(res.status);
+    }
+    throw new Error(detail);
+  }
 }
 
 /* ── Runs · Admin · Library · Spaces ────────────────────────────────────── */
@@ -587,6 +847,13 @@ export type SqlSourceLinks = {
   violations: SqlSourceViolation[];
 };
 
+export type SqlGrantProposal = {
+  privilege: "read";
+  tables: string[];
+  confirmed: boolean;
+  source_id: string;
+};
+
 export type SqlSourceReceipt = {
   source: string;
   tables: SqlSourcePull[];
@@ -594,6 +861,8 @@ export type SqlSourceReceipt = {
   declared_primary_keys: number;
   declared_foreign_keys: number;
   links: SqlSourceLinks;
+  /** Present only when DMS_READY_GRANT is on. Absent, the receipt view is unchanged. */
+  grant_proposal?: SqlGrantProposal;
 };
 
 export type SqlSourceRequest = {

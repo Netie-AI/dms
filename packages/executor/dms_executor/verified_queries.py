@@ -8,9 +8,13 @@ writer. Similarity is an embedding from the Cortex client when it exposes
 one (OpenVault still picks the model) and Okapi BM25 otherwise. No word list.
 
 Save-on-Yes stores one row per question: the question, the SQL, a schema
-hash, and a provenance token (``yes:reconfirm`` or ``yes:vote``). Revoked
-rows are not retrieved. A listed pack hash, SQL hash, or result hash is not
-written. Leading underscore hides the table from Library listings.
+hash, and a provenance token (``yes:reconfirm`` or ``yes:vote``). A steward
+adjust (``DMS_STUDIO_ADJUST``, default off) stores provenance
+``steward_adjusted`` plus the actor only when ``DMS_VQ_RAG`` is on, the same
+write gate as save-on-Yes. Lookup never replays that provenance.
+Revoked rows are not retrieved. A
+listed pack hash, SQL hash, or result hash is not written. Leading
+underscore hides the table from Library listings.
 
 Every read goes through ``_rows_for_space``, which applies
 ``filter_retrieved_rows``. Writes whose pack hash, SQL content hash, or
@@ -45,11 +49,13 @@ from dms_executor.demo_warehouse import (
 from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
 from dms_executor.grant_struct import serve_gap
 from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+from dms_executor.row_listing import found_rows_text
 from dms_executor.skills_quarantine import (
     canonical_pack_hash,
     filter_retrieved_rows,
     reject_scored_write,
 )
+from dms_executor.stated_values import missing_filter_value_reason
 from dms_executor.total_guard import repeated_input_reason
 
 #: Leading underscore keeps this out of list_bronze_tables / Library tree.
@@ -62,6 +68,30 @@ _COMPANY = "company-default"
 _FLAG = "DMS_VQ_RAG"
 _FLAG_ON = frozenset({"1", "true", "yes", "on"})
 _SAVE_PROVENANCE = frozenset({"yes:reconfirm", "yes:vote"})
+_ADJUST_FLAG = "DMS_STUDIO_ADJUST"
+_FEEDBACK_FLAG = "DMS_FEEDBACK_LOOP"
+PROVENANCE_STEWARD_ADJUSTED = "steward_adjusted"
+PROVENANCE_CREATE_ACCEPT = "create_accept"
+PROVENANCE_FEEDBACK_YES = "feedback_yes"
+PROVENANCE_FEEDBACK_APPROVED = "feedback_approved"
+_FEEDBACK_PROVENANCE = frozenset(
+    {PROVENANCE_FEEDBACK_YES, PROVENANCE_FEEDBACK_APPROVED}
+)
+# Filed from a grant ask-back. A proposal, never an answer to replay.
+PROVENANCE_GRANT_PROPOSAL = "grant_askback_proposed"
+# LEARN-PICKS-01: a reading the user picked. Context only, never replayed.
+PROVENANCE_PICK = "pick_confirmed"
+_NOT_REPLAYED = frozenset(
+    {
+        PROVENANCE_STEWARD_ADJUSTED,
+        PROVENANCE_CREATE_ACCEPT,
+        PROVENANCE_GRANT_PROPOSAL,
+        PROVENANCE_PICK,
+    }
+    | _FEEDBACK_PROVENANCE
+)
+# ponytail: fixed preview size. Upgrade: the ask page size, still read-only.
+_ADJUST_PREVIEW_CAP = 200
 _SKIP_ROUTES = frozenset({"verified_query", "l1_governed_metric"})
 # ponytail: fixed k. Upgrade: a caller token budget.
 _EXAMPLE_LIMIT = 3
@@ -83,8 +113,27 @@ def normalize_verified_question(question: str) -> str:
 
 
 def vq_rag_enabled() -> bool:
-    """``DMS_VQ_RAG`` is off unless set to a true token."""
+    """``DMS_VQ_RAG`` is off unless set to a true token.
+
+    ``DMS_EVAL_MODE=1`` keeps the flag reading honest for tests, and the
+    store functions still refuse IO. Retrieval itself is blocked in
+    ``_rows_for_space`` / ``_connect``.
+    """
     return os.environ.get(_FLAG, "").strip().lower() in _FLAG_ON
+
+
+def studio_adjust_enabled() -> bool:
+    """``DMS_STUDIO_ADJUST`` is off unless it is the digit 1."""
+    return os.environ.get(_ADJUST_FLAG, "0").strip() == "1"
+
+
+def feedback_examples_enabled() -> bool:
+    """``DMS_FEEDBACK_LOOP`` is off unless it is the digit 1."""
+    return os.environ.get(_FEEDBACK_FLAG, "0").strip() == "1"
+
+
+class AdjustDisabled(RuntimeError):
+    """The adjust flag is off. Nothing ran and nothing was stored."""
 
 
 def _grantable(space_id: str | None, warehouse: Path | None) -> set[str]:
@@ -122,7 +171,8 @@ def _ensure(con: duckdb.DuckDBPyConnection) -> None:
               pack_hash VARCHAR,
               schema_hash VARCHAR,
               provenance VARCHAR,
-              revoked_at TIMESTAMPTZ
+              revoked_at TIMESTAMPTZ,
+              actor VARCHAR
             )
             """
         )
@@ -145,15 +195,26 @@ def _ensure(con: duckdb.DuckDBPyConnection) -> None:
             ("schema_hash", "VARCHAR"),
             ("provenance", "VARCHAR"),
             ("revoked_at", "TIMESTAMPTZ"),
+            ("actor", "VARCHAR"),
         ):
             if column not in names:
                 con.execute(f"ALTER TABLE {_TABLE} ADD COLUMN {column} {decl}")
 
 
-def _connect(path: Path | None, *, write: bool = False) -> duckdb.DuckDBPyConnection:
+def _connect(
+    path: Path | None, *, write: bool = False, seed: bool = True
+) -> duckdb.DuckDBPyConnection:
     from dms_executor.demo_warehouse import connect_file, connect_serving
+    from dms_executor.eval_mode import EvalIsolation, blocks_memory
 
-    db = ensure_demo_warehouse(path)
+    if blocks_memory():
+        raise EvalIsolation("eval_mode_blocks_verified_queries")
+    if not seed:
+        db = Path(path) if path is not None else warehouse_path()
+        if not db.is_file():
+            raise FileNotFoundError(db)
+    else:
+        db = ensure_demo_warehouse(path)
     if write:
         return connect_file(db, write=True)
     return connect_serving(db)
@@ -207,6 +268,7 @@ def _stored_row(row: tuple[Any, ...]) -> dict[str, Any]:
         "schema_hash": row[8] if len(row) > 8 else None,
         "provenance": row[9] if len(row) > 9 else None,
         "revoked_at": revoked,
+        "actor": row[11] if len(row) > 11 else None,
     }
 
 
@@ -221,17 +283,22 @@ def _public_row(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _rows_for_space(db: Path, sid: str) -> list[dict[str, Any]]:
+def _rows_for_space(db: Path, sid: str, *, seed: bool = True) -> list[dict[str, Any]]:
     """Load one Space on the serving connection, then drop scored-pack rows.
 
     Register creates the table. Lookup does not: a missing table is no rows.
     A table from before a column existed is read with a null for that column.
+    ``DMS_EVAL_MODE=1`` is no rows and does not open the store.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return []
 
     def _expr(names: set[str], column: str) -> str:
         return column if column in names else "NULL"
 
-    con = _connect(db)
+    con = _connect(db, seed=seed)
     try:
         try:
             found = con.execute(
@@ -251,7 +318,7 @@ def _rows_for_space(db: Path, sid: str) -> list[dict[str, Any]]:
                 SELECT asset_id, space_id, question, question_norm, sql_text,
                        synonyms_json, created_at, {_expr(names, "pack_hash")},
                        {_expr(names, "schema_hash")}, {_expr(names, "provenance")},
-                       {_expr(names, "revoked_at")}
+                       {_expr(names, "revoked_at")}, {_expr(names, "actor")}
                 FROM {_TABLE}
                 WHERE space_id = ?
                 ORDER BY created_at DESC
@@ -276,6 +343,10 @@ def register_verified_query(
     dialect: str | None = None,
 ) -> dict[str, Any]:
     """Persist a Space-scoped Q→SQL asset after hostile + grant checks."""
+    from dms_executor.eval_mode import EvalIsolation, blocks_memory
+
+    if blocks_memory():
+        raise EvalIsolation("eval_mode_blocks_verified_queries")
     sid = scope_key(space_id)
     q = (question or "").strip()
     sql_text = (sql or "").strip()
@@ -340,6 +411,21 @@ def list_verified_queries(*, space_id: str, path: Path | None = None) -> list[di
     sid = scope_key(space_id)
     db = path or warehouse_path()
     return [_public_row(row) for row in _rows_for_space(db, sid)]
+
+
+def list_gold_candidates(*, space_id: str, path: Path | None = None) -> list[dict[str, Any]]:
+    """Rows the Space bench may copy as gold.
+
+    Feedback rows are examples only. A grant proposal is a formula nobody ran.
+    """
+    sid = scope_key(space_id)
+    db = path or warehouse_path()
+    return [
+        _public_row(row)
+        for row in _rows_for_space(db, sid)
+        if row.get("provenance") not in _FEEDBACK_PROVENANCE
+        and row.get("provenance") != PROVENANCE_GRANT_PROPOSAL
+    ]
 
 
 def openvault_embedder(client: Any) -> Callable[[list[str]], Any] | None:
@@ -436,14 +522,23 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return dot / math.sqrt(na * nb)
 
 
-def _rank_examples(
+def rank_texts(
     question: str,
-    rows: list[dict[str, Any]],
+    docs: list[str],
     embedder: Callable[[list[str]], Any] | None,
-) -> list[dict[str, Any]]:
-    if not rows:
+    *,
+    limit: int,
+    floor: float = 0.0,
+) -> list[tuple[float, int]]:
+    """``(score, index)`` above ``floor``, best first, at most ``limit``.
+
+    The embedder scores the question against each doc when it returns one
+    vector per text. Otherwise Okapi BM25. No word list. ``floor`` 0 keeps
+    the verified-example ranker (a positive score only).
+    """
+    if not docs or limit <= 0:
         return []
-    texts = [question, *[str(row.get("question") or "") for row in rows]]
+    texts = [question, *docs]
     vectors = None
     if embedder is not None:
         try:
@@ -452,23 +547,54 @@ def _rank_examples(
             logger.warning("verified_example_embed_unavailable")
             vectors = None
     if vectors is not None:
-        scored = [(_cosine(vectors[0], vectors[i + 1]), row) for i, row in enumerate(rows)]
+        scores = [_cosine(vectors[0], vectors[i + 1]) for i in range(len(docs))]
     else:
-        scored = list(
-            zip(
-                _bm25_scores(question, [str(row.get("question") or "") for row in rows]),
-                rows,
-                strict=True,
-            )
-        )
-    kept = [(score, row) for score, row in scored if score > 0.0]
+        scores = _bm25_scores(question, docs)
+    kept = [(score, index) for index, score in enumerate(scores) if score > floor]
     kept.sort(key=lambda item: item[0], reverse=True)
-    return [row for _score, row in kept[:_EXAMPLE_LIMIT]]
+    return kept[:limit]
+
+
+def _rank_examples(
+    question: str,
+    rows: list[dict[str, Any]],
+    embedder: Callable[[list[str]], Any] | None,
+) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    from dms_executor.pick_memory import masked_stored_text, skeleton_enabled
+
+    docs = [str(row.get("question") or "") for row in rows]
+    if skeleton_enabled():
+        docs = [masked_stored_text(doc, str(row.get("sql") or "")) for doc, row in zip(docs, rows)]
+    ranked = rank_texts(
+        question,
+        docs,
+        embedder,
+        limit=_EXAMPLE_LIMIT,
+        floor=0.0,
+    )
+    return [rows[index] for _score, index in ranked]
+
+
+def _learn(rows: list[dict[str, Any]], db: Path, dialect: str | None) -> list[dict[str, Any]]:
+    """FEEDBACK-LEARN-01 eval exclusion and EXPLAIN quarantine. Flag off: rows."""
+    from dms_executor.feedback_learn import learn_filter
+
+    return learn_filter(rows, warehouse=db, dialect=dialect)
 
 
 def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> bool:
     if row.get("revoked_at"):
         return False
+    # A grant proposal is not a few-shot. Steward edits stay examples.
+    if row.get("provenance") == PROVENANCE_GRANT_PROPOSAL:
+        return False
+    if row.get("provenance") == PROVENANCE_PICK:
+        from dms_executor.pick_memory import pick_memory_enabled
+
+        if not pick_memory_enabled():
+            return False
     sql_text = str(row.get("sql") or "")
     if _sql_outside_space(sql_text, allowed):
         return False
@@ -482,13 +608,19 @@ def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> 
 def _example_public(row: dict[str, Any]) -> dict[str, Any]:
     schema = row.get("schema_hash")
     provenance = row.get("provenance")
-    return {
+    out = {
         "asset_id": str(row.get("asset_id") or ""),
         "question": str(row.get("question") or ""),
         "sql": str(row.get("sql") or ""),
         "schema_hash": str(schema) if isinstance(schema, str) else "",
         "provenance": str(provenance) if isinstance(provenance, str) else "",
     }
+    from dms_executor.cite_example import cite_enabled
+
+    # CITE-EXAMPLE-01: the approver rides along only when the flag is on.
+    if cite_enabled() and isinstance(row.get("actor"), str):
+        out["actor"] = row["actor"]
+    return out
 
 
 def examples_text(rows: list[dict[str, Any]]) -> str:
@@ -510,13 +642,31 @@ def retrieve_verified_examples(
     grantable: set[str] | None = None,
     dialect: str | None = None,
     embedder: Callable[[list[str]], Any] | None = None,
+    force: bool = False,
+    seed: bool = True,
+    exclude_question: str | None = None,
 ) -> list[dict[str, Any]]:
     """Similar Space examples for the SQL writer. Never an answer to execute.
 
-    Off when ``DMS_VQ_RAG`` is off. Revoked rows and scored-pack rows are absent.
+    Off when ``DMS_VQ_RAG`` is off, unless ``force`` (the ask ladder's context
+    rung) or ``DMS_FEEDBACK_LOOP`` is on. The feedback flag, with retrieval
+    otherwise off, returns only ``feedback_yes`` and ``feedback_approved``.
+    Revoked rows and scored-pack rows are absent.
+    ``DMS_EVAL_MODE=1`` returns nothing.
+    ``exclude_question``: a stored row whose normalized question equals this
+    one is dropped before ranking, so an ask never retrieves its own pair.
+    None (the default) drops nothing.
     """
-    if not vq_rag_enabled():
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
         return []
+    rag = vq_rag_enabled()
+    feedback_only = False
+    if not force and not rag:
+        if not feedback_examples_enabled():
+            return []
+        feedback_only = True
     q = (question or "").strip()
     if not q:
         return []
@@ -524,7 +674,25 @@ def retrieve_verified_examples(
         sid = scope_key(space_id)
         db = warehouse or warehouse_path()
         allowed = grantable if grantable is not None else _grantable(space_id, db)
-        rows = [row for row in _rows_for_space(db, sid) if _example_ok(row, allowed, dialect)]
+        rows = _learn(
+            [
+                row
+                for row in _rows_for_space(db, sid, seed=seed)
+                if _example_ok(row, allowed, dialect)
+            ],
+            db,
+            dialect,
+        )
+        if feedback_only:
+            rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
+        rows = _pick_rows_kept(rows)
+        if exclude_question is not None:
+            own = normalize_verified_question(exclude_question)
+            rows = [
+                row
+                for row in rows
+                if normalize_verified_question(str(row.get("question") or "")) != own
+            ]
     except Exception as exc:
         from dms_executor.lake_registry import SERVING_ERRORS
 
@@ -532,7 +700,43 @@ def retrieve_verified_examples(
             raise
         logger.warning("verified_example_retrieve_unavailable")
         return []
-    return [_example_public(row) for row in _rank_examples(q, rows, embedder)]
+    out = [_example_public(row) for row in _rank_examples(q, rows, embedder)]
+    extra = _import_prompt_rows(
+        q, space_id=sid, warehouse=db, grantable=allowed, dialect=dialect
+    )
+    if not extra:
+        return out
+    seen = {str(row.get("sql") or "") for row in out}
+    for row in extra:
+        sql_text = str(row.get("sql") or "")
+        if sql_text and sql_text not in seen:
+            out.append(row)
+            seen.add(sql_text)
+    return out
+
+
+def _import_prompt_rows(
+    ask_text: str,
+    *,
+    space_id: str,
+    warehouse: Path,
+    grantable: set[str],
+    dialect: str | None,
+) -> list[dict[str, Any]]:
+    """Approved import examples. Empty when the import flag is off, before any read."""
+    try:
+        from dms_executor.semantic_import.store import approved_for_prompt
+
+        return approved_for_prompt(
+            ask_text,
+            space_id=space_id,
+            warehouse=warehouse,
+            grantable=grantable,
+            dialect=dialect,
+        )
+    except Exception:
+        logger.warning("semantic_import_examples_unavailable")
+        return []
 
 
 def _schema_hash(
@@ -577,6 +781,10 @@ def maybe_save_checked_sql(
 
     A failure here does not change the answer the caller already has.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     if not vq_rag_enabled() or abstained:
         return None
     if not _provenance_ok(provenance):
@@ -607,7 +815,13 @@ def _save_example(
     grantable: set[str] | None,
     dialect: str | None,
     provenance: str,
+    actor: str | None = None,
+    proposal: bool = False,
 ) -> dict[str, Any] | None:
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     sid = scope_key(space_id)
     q = (question or "").strip()
     sql_text = (sql or "").strip()
@@ -615,11 +829,14 @@ def _save_example(
         return None
     db = warehouse or warehouse_path()
     allowed = grantable if grantable is not None else _grantable(space_id, db)
-    gap = serve_gap(sql_text, grantable=allowed, dialect=dialect)
-    if gap:
-        return None
-    if _sql_outside_space(sql_text, allowed):
-        return None
+    # A proposal is not served, so an ungranted table in the preview is not a
+    # grant. Lookup and few-shot both skip this provenance.
+    if not proposal:
+        gap = serve_gap(sql_text, grantable=allowed, dialect=dialect)
+        if gap:
+            return None
+        if _sql_outside_space(sql_text, allowed):
+            return None
     try:
         reject_hostile_chat_sql(sql_text)
     except SecurityEvent:
@@ -634,23 +851,36 @@ def _save_example(
         con = _connect(db, write=True)
         try:
             _ensure(con)
-            con.execute(
-                f"DELETE FROM {_TABLE} WHERE space_id = ? AND question_norm = ?",
-                [sid, qn],
-            )
+            if not proposal:
+                con.execute(
+                    f"DELETE FROM {_TABLE} WHERE space_id = ? AND question_norm = ?",
+                    [sid, qn],
+                )
             con.execute(
                 f"""
                 INSERT INTO {_TABLE}
                   (asset_id, space_id, question, question_norm, sql_text,
                    synonyms_json, created_at, pack_hash, schema_hash,
-                   provenance, revoked_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                   provenance, revoked_at, actor)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
                 """,
-                [asset_id, sid, q, qn, sql_text, "[]", created, None, schema_hash, provenance],
+                [
+                    asset_id,
+                    sid,
+                    q,
+                    qn,
+                    sql_text,
+                    "[]",
+                    created,
+                    None,
+                    schema_hash,
+                    provenance,
+                    actor,
+                ],
             )
         finally:
             con.close()
-    return {
+    out = {
         "asset_id": asset_id,
         "space_id": sid,
         "question": q,
@@ -659,6 +889,9 @@ def _save_example(
         "provenance": provenance,
         "created_at": created.isoformat(),
     }
+    if actor:
+        out["actor"] = actor
+    return out
 
 
 def revoke_verified_example(
@@ -691,6 +924,92 @@ def revoke_verified_example(
     return bool(updated)
 
 
+def _replayable(row: dict[str, Any]) -> bool:
+    """Exact-match replay. Example rows and grant proposals are never answers."""
+    if row.get("revoked_at"):
+        return False
+    return row.get("provenance") not in _NOT_REPLAYED
+
+
+def save_proposed_example(
+    *,
+    question: str,
+    sql: str,
+    space_id: str | None,
+    warehouse: Path | None,
+    dialect: str | None,
+    actor: str | None = None,
+) -> dict[str, Any] | None:
+    """Store one grant-askback proposal. Lookup will not replay it."""
+    return _save_example(
+        question=question,
+        sql=sql,
+        space_id=space_id,
+        warehouse=warehouse,
+        grantable=set(),
+        dialect=dialect,
+        provenance=PROVENANCE_GRANT_PROPOSAL,
+        actor=actor,
+        proposal=True,
+    )
+
+
+def _pick_rows_kept(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pick rows pass the #716 eval exclusion even with DMS_FEEDBACK_LEARN off."""
+    picks = [row for row in rows if row.get("provenance") == PROVENANCE_PICK]
+    if not picks:
+        return rows
+    from dms_executor.pick_memory import eval_kept
+
+    kept = {id(row) for row in eval_kept(picks)}
+    return [row for row in rows if row.get("provenance") != PROVENANCE_PICK or id(row) in kept]
+
+
+def save_pick_example(
+    *,
+    question: str,
+    sql: str,
+    space_id: str,
+    warehouse: Path | None,
+    dialect: str | None,
+) -> dict[str, Any] | None:
+    """Store a picked reading that ran. The pick's SQL already passed the gate.
+
+    Stored like a proposal, so a steward's row for the same question is kept.
+    """
+    if any(
+        row.get("sql") == (sql or "").strip()
+        for row in pick_rows(question, space_id=space_id, warehouse=warehouse)
+    ):
+        return None
+    return _save_example(
+        question=question,
+        sql=sql,
+        space_id=space_id,
+        warehouse=warehouse,
+        grantable=set(),
+        dialect=dialect,
+        provenance=PROVENANCE_PICK,
+        actor="pick-memory",
+        proposal=True,
+    )
+
+
+def pick_rows(question: str, *, space_id: str, warehouse: Path | None) -> list[dict[str, Any]]:
+    """The Space's live pick rows for this question, after both exclusions."""
+    db = warehouse or warehouse_path()
+    rows = [
+        row
+        for row in _rows_for_space(db, scope_key(space_id))
+        if row.get("provenance") == PROVENANCE_PICK
+        and not row.get("revoked_at")
+        and _hit(question, row)
+    ]
+    from dms_executor.pick_memory import eval_kept
+
+    return eval_kept(rows)
+
+
 def _hit(question: str, row: dict[str, Any]) -> bool:
     qn = normalize_verified_question(question)
     if not qn:
@@ -713,6 +1032,8 @@ def lookup_verified_query(
     """Return ``{asset_id, sql}`` for a Space hit. Does not run SQL as the answer.
 
     ``DMS_VQ_RAG`` on: always None. The row is a few-shot example, not a replay.
+    ``steward_adjusted``, ``create_accept``, ``feedback_yes``, and
+    ``feedback_approved`` are never a hit, even when those flags are off.
     """
     if vq_rag_enabled() or tables:
         return None
@@ -721,8 +1042,8 @@ def lookup_verified_query(
     match = next(
         (
             row
-            for row in _rows_for_space(db, sid)
-            if not row.get("revoked_at") and _hit(question, row)
+            for row in _learn(_rows_for_space(db, sid), db, dialect)
+            if _replayable(row) and _hit(question, row)
         ),
         None,
     )
@@ -779,11 +1100,7 @@ def envelope_from_verified_submit(
     receipt = (audit_id or "").strip() or (str(run_id).strip() if run_id else "")
     if not receipt:
         receipt = f"cortex_submit_{asset_id}"
-    text = f"Found {len(out_rows)} row(s)."
-    if out_rows:
-        text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={v}" for k, v in row.items()) for row in out_rows[:12]
-        )
+    text = found_rows_text(out_rows)
     env = build_answer_envelope(
         answer_id=f"ans_{asset_id}",
         text=text,
@@ -802,12 +1119,87 @@ def envelope_from_verified_submit(
         route="verified_query",
         question=question,
         audit_id=receipt,
+        run_id=str(run_id) if run_id else "",
     )
     assert_envelope_valid(env)
     from dms_executor.route_stamp import ROUTE_VERIFIED, stamp_route
 
     stamp_route(env, ROUTE_VERIFIED)
     return env
+
+
+def replay_join_reason(
+    sql_text: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+) -> str | None:
+    """Rule 16 on a replayed statement: the generate door's ontology and join rule.
+
+    The Space ontology resolves as ``live_ask`` resolves it for the generate
+    door (the stored Space ontology, or ``Ontology.from_store`` under
+    ``use_ask_space`` with ``DMS_ONTO_FROM_DATA``, one view laid over the
+    derived base with ``DMS_ONTO_ONE_VIEW``), is measured on the lake now by
+    ``load_verified_ontology``, and ``space_ontology.unverified_join_reason``
+    decides. No ontology is zero verified links: one table passes, a join
+    refuses ``unverified_join:no_ontology``. A demo Space with no data ontology
+    runs ``demo_join_reason`` over the demo links, as the generate door does
+    (DEMO-JOIN-RULE-01): a fan-out join refuses, a declared link serves. A
+    store or lake that cannot be read proves no join:
+    ``unverified_join:check_unavailable``.
+    """
+    from dms_core.control_plane.onto_data import use_ask_space
+
+    from dms_executor.demo_grants import is_demo_space
+    from dms_executor.generative_ask import (
+        cached_verify_violations,
+        demo_join_reason,
+        join_check_unavailable,
+        load_verified_ontology,
+    )
+    from dms_executor.ontology import (
+        Ontology,
+        onto_from_data_enabled,
+        onto_one_view_enabled,
+    )
+    from dms_executor.space_ontology import (
+        REASON_UNVERIFIED_JOIN,
+        load_space_ontology,
+        relation_columns,
+        unverified_join_reason,
+    )
+
+    lake = Path(warehouse) if warehouse is not None else warehouse_path()
+    unavailable = f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
+    try:
+        allowed = sorted(grantable if grantable is not None else _grantable(space_id, lake))
+        with use_ask_space(space_id):
+            one_view = onto_from_data_enabled() and onto_one_view_enabled()
+            data_onto = Ontology.from_store() if onto_from_data_enabled() and not one_view else None
+            space_onto = None
+            if data_onto is None and not is_demo_space(space_id):
+                space_onto = load_space_ontology(space_id)
+            if one_view:
+                data_onto = Ontology.from_store(base=space_onto)
+        onto = data_onto if data_onto is not None else space_onto
+        if onto is None:
+            if is_demo_space(space_id):
+                return demo_join_reason(sql_text, warehouse=lake, grantable=allowed)
+            empty = Ontology()
+            cols = relation_columns(empty, lake, allowed)
+            refused = unverified_join_reason(sql_text, empty, [], columns_of=cols)
+            return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+        measured = load_verified_ontology(lake, onto)
+        if measured is None:
+            return unavailable
+        violations = cached_verify_violations(measured)
+        if violations is None:
+            return unavailable
+        cols = relation_columns(measured, lake, allowed)
+        return unverified_join_reason(sql_text, measured, violations, columns_of=cols)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves no join
+        return join_check_unavailable(exc)
 
 
 def maybe_verified_ask(
@@ -821,14 +1213,23 @@ def maybe_verified_ask(
     submit: Callable[[str], Any] | None = None,
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
     dialect: str | None = None,
+    value_lake: Path | None = None,
 ) -> dict[str, Any] | None:
     """L0 envelope when this Space has a matching asset executed via Cortex.
+
+    ``value_lake`` is the file Cortex submit runs on, for the filter-value probe
+    (IMPOSSIBLE-FILTER-ZERO-01). None falls back to ``warehouse``.
 
     ``submit`` must be Cortex HTTP submit of the registered SQL. ``ledger_append``
     must be Cortex HTTP ledger. Missing either does not fall back to local DuckDB
     (F83). Grounded-file asks skip this path. Foreign Spaces miss on ``space_id``.
     ``DMS_VQ_RAG`` on: None. Stored SQL is not the answer.
+    ``DMS_EVAL_MODE=1``: None. The store is not read.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     if vq_rag_enabled():
         return None
     hit = lookup_verified_query(
@@ -841,13 +1242,32 @@ def maybe_verified_ask(
     )
     if hit is None:
         return None
-    # TOTAL-GUARD-01: a registered statement is not a proof. One that lets an
-    # aggregate read an input twice is no hit; the question takes the normal
-    # ladder, where the same rule decides again.
+    # TOTAL-GUARD-01 (dms#531): a registered statement is not a proof. One that
+    # lets an aggregate read an input twice is no hit; the question takes the
+    # normal ladder, where the same rule decides again.
     if repeated_input_reason(hit["sql"], dialect or SERVING_DIALECT):
+        return None
+    # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a stored filter whose value is gone
+    # from the lake is no hit either.
+    if missing_filter_value_reason(
+        hit["sql"],
+        value_lake if value_lake is not None else warehouse,
+        grantable=grantable,
+        dialect=dialect,
+    ):
         return None
     if submit is None or ledger_append is None:
         return None
+    # Rule 16 (salvage 2026-12-02 row 2b): a stored statement is not a verified
+    # link either. The join rule the generate door runs decides again at every
+    # replay, so a link revoked or never declared cannot serve L0.
+    join_why = replay_join_reason(
+        hit["sql"], space_id=space_id, warehouse=warehouse, grantable=grantable
+    )
+    if join_why:
+        from dms_executor.generative_ask import path_miss_envelope
+
+        return path_miss_envelope(question, join_why, space_id=space_id, session_id=session_id)
     result = submit(hit["sql"])
     ok = getattr(result, "ok", None)
     if ok is False:
@@ -871,4 +1291,233 @@ def maybe_verified_ask(
         space_id=space_id,
         session_id=session_id,
         audit_id=entry_id.strip(),
+    )
+
+
+def _adjust_dialect(dialect: str | None) -> str:
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    return dialect if dialect is not None else SERVING_DIALECT
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _source_kinds(
+    sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
+) -> dict[str, str]:
+    """Row column -> PII kind from the source columns it reads (PII-LINEAGE-02)."""
+    from dms_core.pii import classify_column
+
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.output_lineage import UNKNOWN, output_kinds
+    from dms_executor.plain_path import schema_map
+
+    keys = list(rows[0]) if rows else []
+    try:
+        mapped = schema_map(db, allowed, dialect=dialect, space_id=None, ontology_items=None)
+        tables = {
+            str(info["name"]): [str(col["name"]) for col in info.get("columns") or []]
+            for info in mapped["tables"].values()
+        }
+        seen: dict[tuple[str, str], str | None] = {}
+
+        def kind_of(table: str, column: str) -> str | None:
+            if (table, column) not in seen:
+                quoted = ".".join(_quoted(part) for part in table.split("."))
+                name = _quoted(column)
+                sql_sample = f"SELECT {name} FROM {quoted} WHERE {name} IS NOT NULL LIMIT 50"
+                try:
+                    con = connect_serving(db)
+                    try:
+                        values = [row[0] for row in con.execute(sql_sample).fetchall()]
+                    finally:
+                        con.close()
+                    seen[(table, column)] = classify_column(column, values, table=table)
+                except Exception:
+                    seen[(table, column)] = UNKNOWN
+            return seen[(table, column)]
+
+        kinds = output_kinds(sql, tables, kind_of, dialect=dialect or SERVING_DIALECT)
+    except Exception:
+        logger.warning("adjust_sql_source_kinds_unavailable")
+        kinds = None
+    if kinds is None or len(kinds) != len(keys):
+        return {key: "unknown" for key in keys}
+    return {key: kind for key, kind in zip(keys, kinds, strict=True) if kind}
+
+
+def _mask_adjust_rows(
+    sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
+) -> list[dict[str, Any]]:
+    """Envelope mask plus the source-column mask. The SQL text is not returned."""
+    from dms_core.pii import fail_closed_mask_payload
+
+    from dms_executor.sql_currency import served_column_sources
+
+    prepared = _json_rows(rows)
+    try:
+        sources = served_column_sources(sql)
+    except Exception:
+        logger.warning("adjust_sql_column_sources_unavailable")
+        sources = None
+    masked = fail_closed_mask_payload(
+        text="",
+        rows=prepared,
+        values=[],
+        sources=[],
+        sql_used=None,
+        column_sources=sources,
+        source_kinds=_source_kinds(sql, prepared, db=db, allowed=allowed, dialect=dialect),
+    )
+    out = masked.get("rows")
+    if not isinstance(out, list):
+        return []
+    return [row for row in out if isinstance(row, dict)]
+
+
+def run_gated_sql(
+    *,
+    sql: str,
+    space_id: str | None,
+    path: Path | None = None,
+    dialect: str | None = None,
+    model_checks: bool = False,
+) -> dict[str, Any]:
+    """Model SQL gates, then one read-only run. No feature flag of its own.
+
+    ``validate_compiled_sql`` is the grant, hostile, statement-count, and
+    EXPLAIN check. ``replay_join_reason`` is rule 16 (verified links, no
+    fan-out). ``run_readonly`` is the read-only execute. A refusal is
+    ``ValueError`` whose text is that checker code. Rows are masked.
+
+    ``model_checks`` is for SQL a caller or a model wrote (RULE-16-CALLER-SQL-01):
+    the statement also passes rule 16 and the other plain-door checks.
+    """
+    sql_text = (sql or "").strip()
+    if not sql_text:
+        raise ValueError("sql_required")
+    from dms_executor.generative_ask import validate_compiled_sql
+    from dms_executor.lake_registry import SERVING_ERRORS
+    from dms_executor.sql_loop import run_readonly
+
+    db = path or warehouse_path()
+    allowed = _grantable(space_id, db)
+    read = _adjust_dialect(dialect)
+    why = validate_compiled_sql(sql_text, grantable=allowed, warehouse=db, dialect=read)
+    if why:
+        raise ValueError(why)
+    if model_checks:
+        from dms_executor.plain_path import clear_kept_sql
+
+        sql_text, why = clear_kept_sql(
+            sql_text, warehouse=Path(db), grantable=allowed, dialect=read, space_id=space_id
+        )
+        if why:
+            raise ValueError(why)
+    try:
+        rows, err = run_readonly(sql_text, Path(db))
+    except SERVING_ERRORS:
+        raise ValueError("serving_unavailable") from None
+    if err or rows is None:
+        raise ValueError(err or "execute_failed")
+    masked = _mask_adjust_rows(sql_text, rows, db=Path(db), allowed=allowed, dialect=read)
+    shown = masked[:_ADJUST_PREVIEW_CAP]
+    return {
+        "ok": True,
+        "rows": shown,
+        "row_count": len(masked),
+        "truncated": len(masked) > _ADJUST_PREVIEW_CAP,
+    }
+
+
+def preview_adjusted_sql(
+    *,
+    sql: str,
+    space_id: str | None,
+    path: Path | None = None,
+    dialect: str | None = None,
+) -> dict[str, Any]:
+    """Run steward SQL through the model SQL gates and return masked rows.
+
+    The flag off raises ``AdjustDisabled`` before any read.
+    """
+    if not studio_adjust_enabled():
+        raise AdjustDisabled()
+    return run_gated_sql(sql=sql, space_id=space_id, path=path, dialect=dialect)
+
+
+def save_steward_adjusted(
+    *,
+    question: str,
+    sql: str,
+    space_id: str | None,
+    actor: str,
+    path: Path | None = None,
+    dialect: str | None = None,
+) -> dict[str, Any] | None:
+    """Re-check the SQL, then store one ``steward_adjusted`` example.
+
+    Same write gate as save-on-Yes: ``DMS_VQ_RAG`` off returns None and writes
+    nothing. The actor and a schema hash are required when it does write.
+    ``DMS_STUDIO_ADJUST`` off stores nothing.
+    """
+    if not studio_adjust_enabled():
+        raise AdjustDisabled()
+    actor_id = (actor or "").strip()
+    if not actor_id or len(actor_id) > 128:
+        raise ValueError("actor_required")
+    q = (question or "").strip()
+    if not q:
+        raise ValueError("question_required")
+    db = path or warehouse_path()
+    allowed = _grantable(space_id, db)
+    read = _adjust_dialect(dialect)
+    preview_adjusted_sql(sql=sql, space_id=space_id, path=db, dialect=read)
+    if not vq_rag_enabled():
+        return None
+    if not _schema_hash(db, allowed, read):
+        raise ValueError("schema_hash_unavailable")
+    saved = _save_example(
+        question=q,
+        sql=sql,
+        space_id=space_id,
+        warehouse=db,
+        grantable=allowed,
+        dialect=read,
+        provenance=PROVENANCE_STEWARD_ADJUSTED,
+        actor=actor_id,
+    )
+    if not saved or not saved.get("schema_hash") or saved.get("actor") != actor_id:
+        raise ValueError("not_stored")
+    if saved.get("provenance") != PROVENANCE_STEWARD_ADJUSTED:
+        raise ValueError("not_stored")
+    return saved
+
+
+def save_create_example(
+    *,
+    question: str,
+    sql: str,
+    space_id: str | None,
+    actor: str,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+) -> dict[str, Any] | None:
+    """Store one accepted SQL. Lookup never replays ``create_accept``.
+
+    The row is a writer example. ``DMS_VQ_RAG`` is not required. A grant miss
+    or a blocked pack hash stores nothing.
+    """
+    return _save_example(
+        question=question,
+        sql=sql,
+        space_id=space_id,
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect,
+        provenance=PROVENANCE_CREATE_ACCEPT,
+        actor=actor,
     )

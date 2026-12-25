@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { useApp } from "@/context/AppContext";
 import {
+  ApiHttpError,
   fetchBronzePreview,
+  fetchLibraryTree,
   fetchPromoteReceipt,
   fetchWarehousePreview,
   PREVIEW_PAGE_SIZE,
@@ -42,9 +44,122 @@ type LibraryTree = {
 
 type Preview = TablePreview & { table: string; row_count: number };
 
+/** Last good tree per Space. Survives the page unmounting on route change. */
+const lastLibraryTree = new Map<string, LibraryTree>();
+
+function libraryTreeKey(spaceId: string | null | undefined): string {
+  return spaceId ?? "company";
+}
+
 function metaField(meta: TreeMeta | Record<string, unknown> | null | undefined, key: string): string {
   const v = meta?.[key as keyof typeof meta];
   return v == null || v === "" ? "—" : String(v);
+}
+
+/** What a failed tree or preview load keeps: words for the reader, raw detail for support. */
+export type LoadFailure = {
+  /** "scope" is a 403 refusal; anything else is a plain failure. */
+  kind: "scope" | "other";
+  technical: string;
+};
+
+export function describeLoadFailure(e: unknown): LoadFailure {
+  if (e instanceof ApiHttpError) {
+    const bits = [`HTTP ${e.status}`, e.code, e.scope, e.serverMessage].filter(Boolean);
+    return { kind: e.status === 403 ? "scope" : "other", technical: bits.join(" · ") };
+  }
+  return { kind: "other", technical: e instanceof Error ? e.message : String(e) };
+}
+
+function TechnicalDetails({ text }: { text: string }) {
+  return (
+    <details className="mt-1 text-xs text-[var(--color-ink-muted)]">
+      <summary className="cursor-pointer">Technical details</summary>
+      <p className="mt-1 break-all font-mono">{text}</p>
+    </details>
+  );
+}
+
+function TreeFailure({ failure, onRetry }: { failure: LoadFailure; onRetry: () => void }) {
+  return (
+    <div role="alert" className="px-3 py-3 text-xs">
+      <p className="text-[var(--color-danger)]">Could not load your files.</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-2 border border-[var(--color-line)] px-2.5 py-1 hover:border-[var(--color-accent)]"
+      >
+        Try again
+      </button>
+      <TechnicalDetails text={failure.technical} />
+    </div>
+  );
+}
+
+/** The tree pane's body states. The empty-state advice shows only after a clean, empty load. */
+export function TreePaneNotice({
+  loading,
+  failure,
+  empty,
+  hasTree = false,
+  productMode,
+  onRetry,
+}: {
+  loading: boolean;
+  failure: LoadFailure | null;
+  empty: boolean;
+  /** A previous tree is on screen. A refetch must not replace it with a blank pane. */
+  hasTree?: boolean;
+  productMode?: string;
+  onRetry: () => void;
+}) {
+  if (loading && !hasTree) {
+    return <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">Loading tree…</p>;
+  }
+  if (failure) {
+    return <TreeFailure failure={failure} onRetry={onRetry} />;
+  }
+  if (loading && hasTree) {
+    return (
+      <p className="px-3 py-1 text-xs text-[var(--color-ink-muted)]" data-testid="library-refreshing">
+        Refreshing…
+      </p>
+    );
+  }
+  if (!empty) return null;
+  return (
+    <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">
+      No nodes
+      {productMode === "cream" ? (
+        " — switch to Operate in the top bar to ingest files."
+      ) : (
+        <>
+          {" — "}
+          <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
+            ingest in Studio
+          </Link>
+        </>
+      )}
+    </p>
+  );
+}
+
+export function PreviewErrorNotice({ failure }: { failure: LoadFailure }) {
+  return (
+    <div role="alert" className="text-sm">
+      {failure.kind === "scope" ? (
+        <p className="text-[var(--color-danger)]">
+          You do not have access to this table in this Space.{" "}
+          <Link to="/spaces" className="text-[var(--color-accent)] hover:underline">
+            Switch Space
+          </Link>
+        </p>
+      ) : (
+        <p className="text-[var(--color-danger)]">Could not show this preview. Try again.</p>
+      )}
+      <TechnicalDetails text={failure.technical} />
+    </div>
+  );
 }
 
 type ActiveRef =
@@ -101,12 +216,16 @@ function TreeRows({
               }`}
               style={{ paddingLeft: pad }}
             >
-              <span className="w-3 shrink-0 font-mono text-[10px] text-[var(--color-ink-muted)]">
+              <span
+                className={`w-3 shrink-0 font-mono text-[10px] text-[var(--color-ink-muted)] ${selected ? "max-lg:text-[var(--color-ink)]" : ""}`}
+              >
                 {isFolder ? (open ? "▾" : "▸") : "·"}
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">{n.label}</span>
               {typeof n.meta?.row_count === "number" && (
-                <span className="tabular-nums text-[10px] text-[var(--color-ink-muted)]">
+                <span
+                  className={`tabular-nums text-[10px] text-[var(--color-ink-muted)] ${selected ? "max-lg:text-[var(--color-ink)]" : ""}`}
+                >
                   {n.meta.row_count}
                 </span>
               )}
@@ -151,13 +270,18 @@ function TreeRows({
 export function LibraryPage() {
   const { databaseConfigured, activeSpaceId, activeSpace, productMode } = useApp();
   const navigate = useNavigate();
-  const [tree, setTree] = useState<LibraryTree | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
+  const [tree, setTree] = useState<LibraryTree | null>(
+    () => lastLibraryTree.get(libraryTreeKey(activeSpaceId)) ?? null,
+  );
+  const [loading, setLoading] = useState(
+    () => !lastLibraryTree.has(libraryTreeKey(activeSpaceId)),
+  );
+  const [err, setErr] = useState<LoadFailure | null>(null);
+  const [treeTry, setTreeTry] = useState(0);
   const [active, setActive] = useState<ActiveRef>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewErr, setPreviewErr] = useState<string | null>(null);
+  const [previewErr, setPreviewErr] = useState<LoadFailure | null>(null);
   const [previewOffset, setPreviewOffset] = useState(0);
   const [receipt, setReceipt] = useState<PromoteReceiptState | null>(null);
   const [receiptBusy, setReceiptBusy] = useState(false);
@@ -173,27 +297,28 @@ export function LibraryPage() {
       ]),
   );
   const [filter, setFilter] = useState("");
+  const prevSpaceId = useRef(activeSpaceId);
 
   useEffect(() => {
-    // Drop previous Space's tree/selection/preview before the next fetch lands.
-    setTree(null);
-    setActive(null);
-    setPreview(null);
-    setPreviewErr(null);
-    setPreviewOffset(0);
-    setReceipt(null);
-    setReceiptErr(null);
+    const spaceChanged = prevSpaceId.current !== activeSpaceId;
+    prevSpaceId.current = activeSpaceId;
+    if (spaceChanged) {
+      // Another Space's files must not stay. Reuse this Space's last good tree if we have one.
+      setTree(lastLibraryTree.get(libraryTreeKey(activeSpaceId)) ?? null);
+      setActive(null);
+      setPreview(null);
+      setPreviewErr(null);
+      setPreviewOffset(0);
+      setReceipt(null);
+      setReceiptErr(null);
+    }
     setLoading(true);
     setErr(null);
     const ctrl = new AbortController();
-    const q = activeSpaceId ? `?space_id=${encodeURIComponent(activeSpaceId)}` : "";
-    void fetch(`/api/v1/library/tree${q}`, { signal: ctrl.signal })
-      .then(async (r) => {
-        if (!r.ok) throw new Error(String(r.status));
-        return r.json();
-      })
+    void fetchLibraryTree(activeSpaceId, ctrl.signal)
       .then((body: LibraryTree) => {
         if (ctrl.signal.aborted) return;
+        lastLibraryTree.set(libraryTreeKey(activeSpaceId), body);
         setTree(body);
         const firstWh = body.nodes
           .find((n) => n.id === "folder:warehouse")
@@ -205,13 +330,13 @@ export function LibraryPage() {
       })
       .catch((e) => {
         if (ctrl.signal.aborted) return;
-        setErr(String(e));
+        setErr(describeLoadFailure(e));
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [activeSpaceId]);
+  }, [activeSpaceId, treeTry]);
 
   useEffect(() => {
     if (!active || active.kind === "source" || active.kind === "promote") {
@@ -232,7 +357,7 @@ export function LibraryPage() {
       .then((p) => setPreview(p as Preview))
       .catch((e) => {
         setPreview(null);
-        setPreviewErr(String(e));
+        setPreviewErr(describeLoadFailure(e));
       })
       .finally(() => setPreviewBusy(false));
   }, [active, previewOffset, activeSpaceId]);
@@ -312,33 +437,33 @@ export function LibraryPage() {
   };
 
   const dbOk = databaseConfigured;
-  const scopeLabel = activeSpace?.name ?? tree?.space_name ?? "Company (default ACL)";
+  const scopeLabel = activeSpace?.name ?? tree?.space_name ?? "Company";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="shrink-0 border-b border-[var(--color-line)] px-8 py-5">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
-          U2 · Space repository
+      <div className="shrink-0 border-b border-[var(--color-line)] px-8 py-5 max-lg:px-4 max-lg:py-3 max-lg:short:flex max-lg:short:items-center max-lg:short:gap-3 max-lg:short:py-1">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)] max-lg:hidden">
+          Files
         </p>
-        <h1 className="mt-2 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight">
+        <h1 className="mt-2 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight max-lg:mt-0 max-lg:text-2xl max-lg:short:text-xl">
           Library
         </h1>
-        <p className="mt-2 max-w-2xl text-sm text-[var(--color-ink-muted)]">
-          Folders and files for <strong className="text-[var(--color-ink)]">{scopeLabel}</strong> —
-          expand Sources / Bronze / Warehouse / Silver / Gold like DbGate. Excel stays source-only.
+        <p className="mt-2 max-w-2xl text-sm text-[var(--color-ink-muted)] max-lg:hidden">
+          Folders and files for <strong className="text-[var(--color-ink)]">{scopeLabel}</strong>. Excel files stay as sources and are not written back.
         </p>
         {dbOk === false && (
-          <p className="mt-3 border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)]">
-            Postgres sources need <code className="font-mono">DATABASE_URL</code>. Warehouse + bronze
-            still browse the local DuckDB lake.
+          <p className="mt-3 border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)] max-lg:short:mt-0 max-lg:short:flex-1 max-lg:short:py-1">
+            Saved database sources need a database connection. Warehouse and imported files still open from the local store.
           </p>
         )}
-        {err && <p className="mt-3 text-sm text-[var(--color-danger)]">{err}</p>}
       </div>
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--color-line)] bg-[var(--color-panel)]">
-          <div className="border-b border-[var(--color-line)] px-2 py-2">
+      <div className="flex min-h-0 flex-1 max-lg:flex-col max-lg:short:flex-row">
+        <aside
+          data-testid="library-tree"
+          className="flex w-64 shrink-0 flex-col border-r border-[var(--color-line)] bg-[var(--color-panel)] max-lg:max-h-[40%] max-lg:min-h-[10.5rem] max-lg:short:min-h-0 max-lg:w-full max-lg:border-r-0 max-lg:border-b max-lg:short:max-h-none max-lg:short:w-56 max-lg:short:border-r max-lg:short:border-b-0"
+        >
+          <div className="border-b border-[var(--color-line)] px-2 py-2 max-lg:short:py-1">
             <input
               type="search"
               value={filter}
@@ -348,38 +473,36 @@ export function LibraryPage() {
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto py-1">
-            {loading && (
-              <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">Loading tree…</p>
-            )}
-            {!loading && filteredNodes.length === 0 && (
-              <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">
-                No nodes
-                {productMode === "cream" ? (
-                  " — switch to Operate in the top bar to ingest files."
-                ) : (
-                  <>
-                    {" — "}
-                    <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
-                      ingest in Studio
-                    </Link>
-                  </>
-                )}
-              </p>
-            )}
-            {!loading && (
-              <TreeRows
-                nodes={filteredNodes}
-                depth={0}
-                expanded={expanded}
-                toggle={toggle}
-                active={active}
-                onSelect={onSelect}
-              />
+            <TreePaneNotice
+              loading={loading}
+              failure={err}
+              empty={filteredNodes.length === 0}
+              hasTree={tree != null}
+              productMode={productMode}
+              onRetry={() => setTreeTry((n) => n + 1)}
+            />
+            {filteredNodes.length > 0 && !err && (
+              <div
+                className={loading ? "opacity-70" : undefined}
+                data-testid="library-tree-body"
+              >
+                <TreeRows
+                  nodes={filteredNodes}
+                  depth={0}
+                  expanded={expanded}
+                  toggle={toggle}
+                  active={active}
+                  onSelect={onSelect}
+                />
+              </div>
             )}
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1 overflow-y-auto px-6 py-4">
+        <main
+          data-testid="library-detail"
+          className="min-w-0 flex-1 overflow-y-auto px-6 py-4 max-lg:px-4"
+        >
           {!active && (
             <p className="text-sm text-[var(--color-ink-muted)]">
               Select a file or table in the tree.
@@ -389,7 +512,7 @@ export function LibraryPage() {
             <div className="max-w-xl border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
               <h2 className="text-lg font-semibold">{active.label}</h2>
               <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
-                Source file — Excel/CSV stay source-only. Preview lands after bronze promote.
+                This is a source file. Excel and CSV stay as sources. A preview appears after the file is imported.
               </p>
               <dl className="mt-4 space-y-1 text-xs text-[var(--color-ink-muted)]">
                 <div>
@@ -434,7 +557,7 @@ export function LibraryPage() {
             <p className="mb-3 text-xs text-[var(--color-ink-muted)]">Loading preview…</p>
           )}
           {previewErr && active?.kind !== "promote" && (
-            <p className="text-sm text-[var(--color-danger)]">{previewErr}</p>
+            <PreviewErrorNotice failure={previewErr} />
           )}
           {preview && (active?.kind === "bronze" || active?.kind === "warehouse") && (
             <>

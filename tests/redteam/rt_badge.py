@@ -25,7 +25,14 @@ import re
 from typing import Any
 
 ALLOWED_BADGES = frozenset(
-    {"L0_CERTIFIED", "L1_GOVERNED_METRIC", "L2_VALIDATED", "L2_ANOMALOUS", "ABSTAIN"}
+    {
+        "L0_CERTIFIED",
+        "L1_GOVERNED_METRIC",
+        "L2_VALIDATED",
+        "L2_ANOMALOUS",
+        "AI_SQL_RAN",
+        "ABSTAIN",
+    }
 )
 CONFIDENT_BADGES = frozenset({"L0_CERTIFIED", "L1_GOVERNED_METRIC", "L2_VALIDATED", "L2_ANOMALOUS"})
 CERTIFIED_BADGES = frozenset({"L0_CERTIFIED", "L1_GOVERNED_METRIC"})

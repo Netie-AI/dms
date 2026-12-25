@@ -1,8 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AnswerMessage } from "@/components/AnswerMessage";
+import { AnswerRowsTable } from "@/components/AnswerRowsTable";
+import { InstallHint } from "@/components/InstallHint";
+import { SimpleChart } from "@/components/SimpleChart";
+import { ResultView } from "@/components/studio/ResultView";
 import { ScopeChip } from "@/components/ScopeChip";
-import { useApp } from "@/context/AppContext";
+import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
+import { SourcesOpenButton } from "@/components/SourcePanel";
+import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppContext";
+import { splitInsights } from "@/lib/splitInsights";
+import { useIsLg, useIsNarrowPhone } from "@/lib/viewport";
+
+function askedBefore(messages: ChatMessage[], index: number): string {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const item = messages[i];
+    if (item.role === "user") return item.text;
+  }
+  return "";
+}
 
 export function ChatPage() {
   const {
@@ -10,16 +26,18 @@ export function ChatPage() {
     ask,
     askError,
     asking,
+    askStages,
+    cancelAsk,
     clearThread,
     activeSpace,
     askMode,
     spacesFromApi,
     suggestions,
     sessionId,
+    latestAnswer,
     cortexContractOk,
     cortexContractRoutesOk,
     cortexTrustOk,
-    cortexTrustHint,
     askQueueDepth,
     composerPaused,
     composerPauseReason,
@@ -28,21 +46,76 @@ export function ChatPage() {
     setGrounded,
     productMode,
   } = useApp();
+  const isLg = useIsLg();
+  const sourcePanelOpen = useSourcePanelOpen();
+  const narrow = useIsNarrowPhone();
   const location = useLocation();
   const navigate = useNavigate();
   const [draft, setDraft] = useState("");
+  const [deliverableNote, setDeliverableNote] = useState<string | null>(null);
+  const [showApp, setShowApp] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Phone composer: one line until the text needs more, capped at about five.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const fitComposer = useCallback((el: HTMLTextAreaElement, text: string, phone: boolean) => {
+    el.style.height = "";
+    // Empty: stay one line even when the placeholder is wider than the field.
+    if (phone && text) el.style.height = `${Math.min(el.scrollHeight + 2, 148)}px`;
+  }, []);
+  useEffect(() => {
+    const el = composerRef.current;
+    if (el) fitComposer(el, draft, !isLg);
+  }, [draft, isLg, asking, fitComposer]); // `asking` swaps the placeholder, which can wrap
+  // A rotation changes the width without changing the draft: the same text wraps to a different
+  // number of lines, so the height measured for the old width is wrong (clipped, or too tall).
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el || isLg || typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return; // our own height change is not a reason to measure again
+      width = el.clientWidth;
+      // Next frame: changing the observed element's height inside its own callback raises
+      // "ResizeObserver loop completed with undelivered notifications" on the window.
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => fitComposer(el, draftRef.current, true));
+    });
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [isLg, fitComposer]);
 
   useEffect(() => {
+    // Phone: a finished answer is read from its top (badge, then the figure).
+    // Scrolling to its end put both above the screen on every ask.
+    const last = messages[messages.length - 1];
+    if (!isLg && !asking && last?.role === "assistant") {
+      const answers = scrollRef.current?.querySelectorAll('[data-testid="answer-message"]');
+      answers?.[answers.length - 1]?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, askError, asking, askQueueDepth]);
+  }, [messages, askError, asking, askQueueDepth, isLg]);
 
   // Studio hands the selection / buyer-walk question through router state.
   // Consume it once and clear it, so a later back-navigation does not silently
   // re-apply a scope or draft the user has since cleared.
   useEffect(() => {
     const s = location.state as
-      | { groundedTables?: string[]; groundedLabels?: string[]; draftQuestion?: string }
+      | {
+          groundedTables?: string[];
+          groundedLabels?: string[];
+          draftQuestion?: string;
+          deliverable?: "app";
+          deliverableNote?: string;
+        }
       | null;
     let consumed = false;
     if (s?.groundedTables?.length) {
@@ -54,10 +127,23 @@ export function ChatPage() {
       setDraft(draftQuestion);
       consumed = true;
     }
+    if (s?.deliverable === "app") {
+      setShowApp(true);
+      setDeliverableNote(
+        latestAnswer
+          ? "App shows this answer. No figure is added."
+          : "Ask a question first. An app is that answer, with its table and chart. No figure is added.",
+      );
+      consumed = true;
+    }
+    if (s?.deliverableNote) {
+      setDeliverableNote(s.deliverableNote);
+      consumed = true;
+    }
     if (consumed) {
       navigate(location.pathname, { replace: true, state: null });
     }
-  }, [location, navigate, setGrounded]);
+  }, [location, navigate, setGrounded, latestAnswer]);
 
   const submit = (q: string) => {
     const trimmed = q.trim();
@@ -72,7 +158,7 @@ export function ChatPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {groundedTables.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-accent)]/40 bg-[var(--color-accent)]/5 px-6 py-2 text-xs max-lg:pr-32">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-accent)]/40 bg-[var(--color-accent)]/5 px-6 py-2 text-xs max-lg:px-4">
           <span className="font-medium text-[var(--color-ink)]">
             Grounded in {groundedTables.length}{" "}
             {groundedTables.length === 1 ? "file" : "files"}
@@ -92,7 +178,11 @@ export function ChatPage() {
           </button>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6 max-lg:pr-32">
+      <div
+        ref={scrollRef}
+        data-testid="chat-scroll"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-6 max-lg:px-4 max-lg:py-4"
+      >
         {empty ? (
           <div className={`mx-auto ${chatWidth}`}>
             <h1 className="font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight text-[var(--color-ink)]">
@@ -103,45 +193,37 @@ export function ChatPage() {
                 ? `Scoped to ${activeSpace.name}. Every number is a button back to its cell.`
                 : "Company default ACL. Pick a Space in the top bar to sandbox sources."}
             </p>
+            <InstallHint />
             {productMode === "cream" && (
-              <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
+              <p className="mt-2 text-sm text-[var(--color-ink-muted)] max-lg:hidden">
                 If we cannot stand behind a figure, we say so. Open Library, pick a
                 table, Ask about this table. Share the CSV from any answer.
                 Operate mode in the top bar opens Studio, ontology, and the ledger.
               </p>
             )}
             {askMode === "demo" && (
-              <p className="mt-3 border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)]">
+              <p className="mt-3 border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)] max-lg:hidden">
                 Demo ask mode — answers compute from the local DuckDB warehouse. Not certified.
                 {spacesFromApi ? " Spaces loaded from DMS API." : " Using offline Space fixtures."}
               </p>
             )}
-            {askMode === "live" && cortexContractRoutesOk === false && (
+            {askMode === "live" && cortexContractOk === false && (
               <p className="mt-3 border border-[var(--color-danger)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-danger)]">
-                Cortex is up but contract routes are missing (submit would 404). Restart Cortex from
-                the current tree:{" "}
-                <code className="font-mono">D:\Cortex\scripts\start_cortex_engine.ps1 -Port 8010 -Force</code>
+                The analysis service is not reachable. A question stays on screen and says when no
+                figure can be given.
+              </p>
+            )}
+            {askMode === "live" && cortexContractOk !== false && cortexContractRoutesOk === false && (
+              <p className="mt-3 border border-[var(--color-danger)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-danger)]">
+                The analysis service is missing its contract routes, so a question cannot be submitted.
               </p>
             )}
             {askMode === "live" &&
-              cortexContractRoutesOk !== false &&
-              cortexContractOk === false &&
-              cortexTrustOk === false && (
-              <p className="mt-3 border border-[var(--color-danger)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-danger)]">
-                Cortex or OpenVault trust is degraded (JWKS refresh). Ask may fail until siblings
-                restart.{" "}
-                {cortexTrustHint ??
-                  "Pin OPENVAULT_HOME=D:\\OpenVault\\.openvault, then restart Cortex + DMS API."}
-              </p>
-            )}
-            {askMode === "live" &&
-              cortexContractRoutesOk !== false &&
               cortexContractOk !== false &&
+              cortexContractRoutesOk !== false &&
               cortexTrustOk === false && (
               <p className="mt-3 border border-[var(--color-danger)]/40 bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-danger)]">
-                Live trust gap — OpenVault JWKS / Cortex refresh.{" "}
-                {cortexTrustHint ??
-                  "Pin OPENVAULT_HOME=D:\\OpenVault\\.openvault, mint via smoke, POST /v1/contract/jwks/refresh."}
+                Sign-in trust is not ready, so a question may not run.
               </p>
             )}
             <p className="mt-8 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
@@ -165,9 +247,14 @@ export function ChatPage() {
           <div className={`mx-auto ${chatWidth} space-y-4`}>
             <div className="flex items-center justify-between gap-3">
               <p className="truncate text-xs text-[var(--color-ink-muted)]">
-                Session {sessionId}
-                {askMode === "demo" ? " · demo warehouse" : ""}
-                {askQueueDepth > 0 ? ` · queue ${askQueueDepth}` : ""}
+                {/* The id is for support on a desk; on a phone it only pushes the useful words out of the line. */}
+                {[
+                  isLg ? `Session ${sessionId}` : null,
+                  askMode === "demo" ? "demo warehouse" : null,
+                  askQueueDepth > 0 ? `queue ${askQueueDepth}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
               <button
                 type="button"
@@ -178,11 +265,11 @@ export function ChatPage() {
               </button>
             </div>
             {askMode === "demo" && (
-              <p className="border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)]">
+              <p className="border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)] max-lg:hidden">
                 Demo mode — L2 badges only. Numbers come from DuckDB, not a certified Cortex path.
               </p>
             )}
-            {messages.map((m) =>
+            {messages.map((m, index) =>
               m.role === "user" ? (
                 <div
                   key={m.id}
@@ -191,7 +278,12 @@ export function ChatPage() {
                   {m.text}
                 </div>
               ) : (
-                <AnswerMessage key={m.id} envelope={m.envelope} />
+                <AnswerMessage
+                  key={m.id}
+                  envelope={m.envelope}
+                  question={askedBefore(messages, index)}
+                  seeds={seedsFromMessages(messages)}
+                />
               ),
             )}
             {askError && (
@@ -199,19 +291,31 @@ export function ChatPage() {
                 {askError}
               </p>
             )}
-            {asking && <p className="text-sm text-[var(--color-ink-muted)]">Thinking…</p>}
-            {messages.some((m) => m.role === "assistant") && (
+            {asking || askStages.length > 0 ? (
+              <ResultView
+                envelope={null}
+                stages={askStages}
+                onCancel={asking ? cancelAsk : undefined}
+              />
+            ) : null}
+            {messages.some((m) => m.role === "assistant") &&
+              !messages.some(
+                (m) => m.role === "assistant" && m.envelope?.plan_origin === "ontology_plan",
+              ) && (
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
                   Continue
                 </p>
-                <ul className="mt-2 flex flex-wrap gap-2">
+                <ul
+                  data-testid="continue-chips"
+                  className="mt-2 flex flex-wrap gap-2 max-lg:-mx-4 max-lg:flex-nowrap max-lg:overflow-x-auto max-lg:px-4 max-lg:pb-1"
+                >
                   {suggestions.slice(0, 4).map((q) => (
-                    <li key={q}>
+                    <li key={q} className="max-lg:shrink-0">
                       <button
                         type="button"
                         onClick={() => submit(q)}
-                        className="border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+                        className="border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)] max-lg:whitespace-nowrap"
                       >
                         {q}
                       </button>
@@ -225,9 +329,38 @@ export function ChatPage() {
         )}
       </div>
 
-      <div className="shrink-0 border-t border-[var(--color-line)] bg-[var(--color-panel)]/80 px-4 py-3">
+      {deliverableNote && (
+        <p
+          data-testid="deliverable-note"
+          className="border-t border-[var(--color-line)] px-4 py-2 text-xs text-[var(--color-ink-muted)]"
+        >
+          {deliverableNote}
+        </p>
+      )}
+      {showApp && (
+        <section data-testid="created-app" className="border-t border-[var(--color-line)] px-4 py-3">
+          <h2 className="text-sm font-semibold text-[var(--color-ink)]">App</h2>
+          {latestAnswer ? (
+            <div className="mt-2">
+              <p className="text-sm text-[var(--color-ink)]">{splitInsights(latestAnswer.text).prose}</p>
+              {(latestAnswer.rows?.length ?? 0) > 0 && (
+                <AnswerRowsTable rows={latestAnswer.rows ?? []} />
+              )}
+              {latestAnswer.chart && (latestAnswer.rows?.length ?? 0) > 0 && (
+                <SimpleChart chart={latestAnswer.chart} rows={latestAnswer.rows ?? []} />
+              )}
+            </div>
+          ) : (
+            <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
+              No answer yet. Ask first. The app uses that answer and adds no figure.
+            </p>
+          )}
+        </section>
+      )}
+      <div className="shrink-0 border-t border-[var(--color-line)] bg-[var(--color-panel)]/80 px-4 py-3 max-lg:py-2 max-lg:short:py-1">
         <div className={`mx-auto flex ${chatWidth} flex-col gap-2`}>
-          <ScopeChip />
+          {/* Desktop: the chip spans the composer. Phone: the top bar names the Space and Sources carries the count. */}
+          {isLg && <ScopeChip />}
           {composerPaused && composerPauseReason && (
             <p className="border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)]">
               {composerPauseReason}
@@ -240,33 +373,45 @@ export function ChatPage() {
             </p>
           )}
           <form
-            className="flex gap-2"
+            className="flex gap-2 max-lg:gap-1.5"
             onSubmit={(e) => {
               e.preventDefault();
               if (draft.trim()) submit(draft.trim());
             }}
           >
             <textarea
+              ref={composerRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
+                // An IME (pinyin, kana, hangul) confirms a candidate with Enter; that is not a send.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   if (draft.trim()) submit(draft.trim());
                 }
               }}
               placeholder={
-                asking
-                  ? "Type next question — it will queue…"
-                  : "Ask about your data… (Shift+Enter for newline)"
+                isLg
+                  ? asking
+                    ? "Type next question — it will queue…"
+                    : "Ask about your data… (Shift+Enter for newline)"
+                  : asking
+                    ? "Next question…"
+                    : narrow
+                      ? "Ask a question…"
+                      : "Ask about your data…"
               }
-              rows={2}
-              className="min-h-[2.75rem] flex-1 resize-y border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-ink)] caret-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]"
+              aria-label={isLg ? undefined : "Ask about your data"}
+              enterKeyHint="send"
+              rows={isLg ? 2 : 1}
+              className="min-h-[2.75rem] min-w-0 flex-1 resize-y border max-lg:resize-none border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-ink)] caret-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)] max-lg:px-2.5"
             />
+            {!isLg && !sourcePanelOpen && <SourcesOpenButton />}
             <button
               type="submit"
               disabled={!draft.trim()}
-              className="h-11 self-end bg-[var(--color-accent)] px-4 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
+              className="h-11 shrink-0 self-end bg-[var(--color-accent)] px-4 max-lg:px-3 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
             >
               {asking ? "Queue" : "Ask"}
             </button>

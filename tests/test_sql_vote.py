@@ -388,7 +388,9 @@ def test_second_reading_retry_recovers_the_failure(
 
     monkeypatch.setattr(generative_ask, "validate_compiled_sql", spy)
     reasons: list[str] = []
-    empty_sql = "SELECT location_code FROM locations WHERE location_code = 'NO_SUCH'"
+    # Numeric, so the empty-result path runs: a string filter that matches no row
+    # is refused one gate earlier as value_not_found (F-TBD-110).
+    empty_sql = "SELECT location_code FROM locations WHERE capacity_kg < 0"
 
     def compute(ctx: dict[str, Any]) -> dict[str, Any]:
         kind = ctx.get("sql_vote_kind")

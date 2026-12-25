@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import {
   AsyncBoundary,
   DependencyNotice,
@@ -13,11 +14,35 @@ import { fetchRuns } from "@/lib/api";
 import { useAsync } from "@/lib/useAsync";
 import type { RunRecord, RunsBody } from "@/lib/types";
 
-const FILTERS: { id: string; label: string }[] = [
+// No Query chip: chat questions are not written to run history yet.
+export const FILTERS: { id: string; label: string }[] = [
   { id: "", label: "All" },
   { id: "ingest", label: "Ingest" },
-  { id: "query", label: "Query" },
 ];
+
+export const RUNS_BLURB =
+  "File ingests, with the file and the fix named when something needs attention. Failed answer reports appear here too.";
+
+export const QUERY_NOT_RECORDED = "Questions you ask in chat are not recorded here yet.";
+
+export function runsEmptyMessage(kind: string, configured: boolean | undefined): string {
+  if (kind === "query") return QUERY_NOT_RECORDED;
+  if (configured === false) return "Run history is not being saved in this deployment.";
+  return "No runs recorded yet. Ingest a file in Studio and it will appear here with its receipt.";
+}
+
+export function runsEmptyNotice(kind: string, configured: boolean | undefined): ReactNode {
+  if (kind === "query" || configured === false) return runsEmptyMessage(kind, configured);
+  return (
+    <>
+      No runs recorded yet.{" "}
+      <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
+        Ingest a file in Studio
+      </Link>{" "}
+      and it will appear here with its receipt.
+    </>
+  );
+}
 
 function tone(status: string): "ok" | "warn" | "danger" | "neutral" {
   if (status === "succeeded") return "ok";
@@ -39,6 +64,16 @@ function RunRow({ run }: { run: RunRecord }) {
             {run.space_name && <span className="text-[var(--color-ink-muted)]">{run.space_name}</span>}
           </p>
           <p className="mt-1 break-words text-sm text-[var(--color-ink)]">{run.detail || "—"}</p>
+          {run.question ? (
+            <p data-testid="run-question" className="mt-1 break-words text-sm text-[var(--color-ink)]">
+              {run.question}
+            </p>
+          ) : null}
+          {run.stage || run.reason ? (
+            <p data-testid="run-failure" className="mt-0.5 text-xs text-[var(--color-ink-muted)]">
+              {[run.stage, run.reason].filter(Boolean).join(" · ")}
+            </p>
+          ) : null}
           <p className="mt-0.5 font-mono text-[10px] text-[var(--color-ink-muted)]">
             {run.created_at ?? "no timestamp"} · {run.id}
             {run.ledger_seq != null ? ` · ledger #${run.ledger_seq}` : ""}
@@ -85,9 +120,9 @@ export function RunsPage() {
   return (
     <Page>
       <PageHeader
-        phase="U3 · durable state"
+        phase="What ran"
         title="Runs"
-        blurb="What the system actually did: ingest receipts and query executions, with the file and the fix named on anything that needs attention. Usability rule 7 — never a stack trace, never an apology."
+        blurb={RUNS_BLURB}
         actions={
           <button
             type="button"
@@ -140,12 +175,9 @@ export function RunsPage() {
           loading={loading}
           error={error}
           onRetry={reload}
+          keepLast={data != null}
           empty={runs.length === 0}
-          emptyMessage={
-            data?.configured === false
-              ? "Run history needs Postgres — nothing is recorded in this deployment."
-              : "No runs recorded yet. Ingest a file in Studio and it will appear here with its receipt."
-          }
+          emptyMessage={runsEmptyNotice(kind, data?.configured)}
         >
           <ul className="flex flex-col gap-1.5">
             {runs.map((r) => (

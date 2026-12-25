@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,9 @@ import pytest
 import sqlglot
 from dms_executor import sql_grounds
 from dms_executor.demo_warehouse import SERVING_DIALECT, ensure_demo_warehouse
+from dms_executor.envelope import cell_text
 from dms_executor.route_stamp import route_class
+from gold_leak_keyed import assert_not_fixture_served, fixture_keyed, keyed_pack_ids
 from sqlglot import exp
 
 from tests.fixtures.ask_guide.capture_flag_off_52 import HERE, dump_rows, replay_pack
@@ -57,7 +60,41 @@ def _pin_capture_day(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dt, "date", _CaptureDate)
 
 
+# ANSWER-NUMBER-TEXT-01 changed one thing on purpose: a decimal cell in the
+# answer bullets reads 820, not 820.0. Main's recorded text gets that format;
+# everything else in the text stays strict.
+_BULLET_DECIMAL = re.compile(r"=(-?\d+\.\d+)(?=, |$)", re.M)
+
+
+def _main_with_clean_figures(main: dict[str, Any]) -> dict[str, Any]:
+    text = main.get("text")
+    if not isinstance(text, str):
+        return main
+
+    def clean(line: str) -> str:
+        if not line.startswith("  - "):
+            return line
+        return _BULLET_DECIMAL.sub(lambda m: "=" + cell_text(float(m.group(1))), line)
+
+    return {**main, "text": "\n".join(clean(line) for line in text.split("\n"))}
+
+
 _DIRECT_GRANT = frozenset({"ops_spend_boundary", "ops_supplier_rank_boundary"})
+
+
+def _fixture_keyed_ids(golden: list[dict[str, Any]]) -> frozenset[str]:
+    """GOLD-LEAK-01: captures produced by reading the scoring fixture.
+
+    Eight of the 52: the five score-pack ids, their two ops twins, and
+    ops_supplier_rank_boundary (its named grant refusal came from an exact
+    match on a score-pack phrase). They are not byte-pinned any more.
+    """
+    pack_keyed = keyed_pack_ids()
+    keyed = frozenset(
+        row["id"] for row in golden if row["id"] in pack_keyed or fixture_keyed(row["env"])
+    )
+    assert len(keyed) == 8, sorted(keyed)
+    return keyed
 
 
 def _assert_direct_grant(env: dict[str, Any], case_id: str) -> None:
@@ -89,14 +126,31 @@ def _align_rule_stamp(main: dict[str, Any], got: dict[str, Any]) -> dict[str, An
     return aligned
 
 
+def _drop_leg_reason(out: dict[str, Any]) -> None:
+    """SERVED-ATTR-02 (dms#305): a leg with no model says why. Not in the capture."""
+    legs = out.get("generate_legs")
+    if isinstance(legs, dict) and isinstance(legs.get("legs"), list):
+        out["generate_legs"] = {
+            **legs,
+            "legs": [
+                {k: v for k, v in leg.items() if k != "served_reason"}
+                if isinstance(leg, dict)
+                else leg
+                for leg in legs["legs"]
+            ],
+        }
+
+
 def _stable(env: dict[str, Any]) -> dict[str, Any]:
     out = dict(env)
+    _drop_leg_reason(out)
     out.pop(_SHADOW, None)
     # Reconfirm and the grant-miss code are later fields. Route stamps are
     # ROUTE-STAMP-01. This capture is the answer body from before either.
     out.pop("reconfirm", None)
     out.pop("abstain_reason", None)
-    for key in ("served_route", "ladder_rung"):
+    # run_id is RUNID-SURFACE-01, added after this capture.
+    for key in ("served_route", "ladder_rung", "run_id", "confidence"):
         out.pop(key, None)
     if "as_of" in out:
         out["as_of"] = _AS_OF
@@ -246,12 +300,15 @@ def _without_row_order(env: dict[str, Any]) -> dict[str, Any]:
     direct before this drop.
     """
     out = json.loads(json.dumps(env, default=str))
+    _drop_leg_reason(out)
     out.pop("as_of", None)
     out.pop("rows", None)
     out.pop("values", None)
     out.pop("text", None)
     out.pop("served_route", None)
     out.pop("ladder_rung", None)
+    out.pop("run_id", None)
+    out.pop("confidence", None)
     out.pop("reconfirm", None)
     out.pop("abstain_reason", None)
     shadow = out.get("served_check_shadow")
@@ -356,6 +413,9 @@ def test_flag_off_executing_matches_main_except_row_order_and_checker(
     db = tmp_path / "flag52.duckdb"
     ensure_demo_warehouse(db)
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
+    # F-TBD-118: the pack rechecks the file its SQL runs on; the replay executes
+    # on this file, so it is the named engine.
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(db))
     monkeypatch.setenv("DMS_DEMO_FALLBACK", "0")
     live = replay_pack(execute_sql=True)
     golden = json.loads(EXEC_MAIN.read_text(encoding="utf-8"))
@@ -363,9 +423,13 @@ def test_flag_off_executing_matches_main_except_row_order_and_checker(
     live_hash = hashlib.sha256(Path(sql_grounds.__file__).read_bytes()).hexdigest()
     problems: list[str] = []
     stamped = 0
+    keyed = _fixture_keyed_ids(golden)
     for got_row, main_row in zip(live, golden, strict=True):
         got = got_row["env"]
         main = main_row["env"]
+        if got_row["id"] in keyed:
+            assert_not_fixture_served(got_row["id"], got, main)
+            continue
         if got_row["id"] in _CONSTANT_L0:
             assert main.get("badge") == "L0_CERTIFIED", got_row["id"]
             assert main.get("sql_used") == "SELECT 1 AS n", got_row["id"]
@@ -373,7 +437,7 @@ def test_flag_off_executing_matches_main_except_row_order_and_checker(
             continue
         if got_row["id"] in _DIRECT_GRANT:
             _assert_direct_grant(got, got_row["id"])
-        hit = flag_off_problems(_align_rule_stamp(main, got), got)
+        hit = flag_off_problems(_align_rule_stamp(_main_with_clean_figures(main), got), got)
         if hit:
             problems.append(f"{got_row['id']}: {hit}")
         shadow = got.get("served_check_shadow")
@@ -388,13 +452,19 @@ def test_flag_off_envelopes_match_f9ffc3e1_except_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _pin_capture_day(monkeypatch)
+    # F-TBD-118: name the file the replay's pack SQL is checked on (the DMS seed).
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(ensure_demo_warehouse(None)))
     live = replay_pack()
     assert len(live) == 52
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert [row["id"] for row in live] == [row["id"] for row in golden]
     compared_live: list[dict[str, Any]] = []
     compared_golden: list[dict[str, Any]] = []
+    keyed = _fixture_keyed_ids(golden)
     for row, gold in zip(live, golden, strict=True):
+        if row["id"] in keyed:
+            assert_not_fixture_served(row["id"], row["env"], gold["env"])
+            continue
         if row["id"] in _CONSTANT_L0:
             assert gold["env"].get("badge") == "L0_CERTIFIED", row["id"]
             assert gold["env"].get("sql_used") == "SELECT 1 AS n", row["id"]

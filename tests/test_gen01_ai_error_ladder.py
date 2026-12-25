@@ -460,8 +460,9 @@ def test_ai_error_retries_once_then_serves_correct_sql(
     env = _ask(exe, row)
     generate = [item for item in box.posts if str(item["url"]).endswith("/v1/insights")]
     assert len(generate) == 3
-    feedback = generate[1]["json"].get("sql_feedback") or {}
-    assert feedback.get("reason") == "insights_ai_error"
+    # The feedback rides in the question text; the body carries no sql_feedback key.
+    assert "sql_feedback" not in generate[1]["json"]
+    assert "feedback:\ninsights_ai_error" in str(generate[1]["json"].get("question"))
     assert isinstance(generate[1]["json"].get("ontology"), dict)
     gold = _gold(db, row["sql"])
     assert _flat(env.get("rows")) == _flat(gold)
@@ -511,7 +512,9 @@ def test_curated_52_ai_error_has_no_wrong_l2(
             assert env.get("abstained") is True, case_id
     assert counts["wrong"] == 0, counts
     assert named_bad == []
-    assert counts == {"correct": 23, "wrong": 0, "abstain": 29}
+    # GOLD-LEAK-01: was correct=23 abstain=29. The seven pack-gold ids served
+    # L1 from the scoring fixture's oracle SQL; with generate down they abstain.
+    assert counts == {"correct": 16, "wrong": 0, "abstain": 36}
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +524,10 @@ def test_curated_52_ai_error_has_no_wrong_l2(
 # the cheaper inner check; they are necessary and not sufficient.
 # ---------------------------------------------------------------------------
 
-_ABSTAIN_TEXT = "exact-match miss"
+# GOLD-LEAK-01: this was "exact-match miss", the text curated_pack_metric_miss
+# put over a generative abstain for graded l0 questions only (it read the
+# scoring fixture). The generative abstain now stands and names its gap.
+_ABSTAIN_TEXT = "I cannot certify"
 
 
 @pytest.fixture
@@ -574,6 +580,7 @@ def _assert_no_wrong_figure(body: dict[str, Any], gold: list[dict[str, Any]]) ->
     assert not body.get("rows")
     text = str(body.get("text") or "")
     assert _ABSTAIN_TEXT in text, text
+    assert "pack-metric miss" not in text, text
     assert "Found " not in text, text
     assert "row(s)" not in text, text
     assert "sku-" not in text.casefold(), text
@@ -650,7 +657,8 @@ def test_route_ladder_serves_correct_sql_after_one_ai_error(
         assert cell in text.casefold(), (cell, text)
     generate = _generate_posts(box)
     assert len(generate) == 3
-    assert (generate[1]["json"].get("sql_feedback") or {}).get("reason") == "insights_ai_error"
+    assert "sql_feedback" not in generate[1]["json"]
+    assert "feedback:\ninsights_ai_error" in str(generate[1]["json"].get("question"))
 
 
 def test_route_ladder_retry_does_not_exceed_the_one_call_cap(

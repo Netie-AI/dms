@@ -70,6 +70,18 @@ DMS UI → DMS API → HTTP → Cortex (cortex-contract 1.x)
                       → HTTP → OpenVault
 ```
 
+## Product frame: DMS is a governed harness
+
+Founder, 2026-11-30 ([DR-0012](docs/decisions/0012-dms-is-a-governed-harness.md)). The provider model does the reasoning: it reads the customer's data context, writes the SQL, writes the answer, designs the document. DMS builds only the harness around it:
+
+- **Context:** granted schema, the Space ontology, steward definitions, verified examples (retrieved, never replayed as stored answers), documents, earlier attempts, returned rows.
+- **Prompts and tools:** written to [docs/PROMPT_GUIDE.md](docs/PROMPT_GUIDE.md), which follows Anthropic's official guidance. Tools have clear descriptions and strict schemas.
+- **Limits and governance:** grants, Space scope, read-only extract-only SQL, PII masking, audit, approvals, keys and routing in OpenVault.
+- **The judge:** every figure in an answer traces to executed rows before a user sees it.
+- **Surfaces:** Studio, Create, review, sign, disclose.
+
+Never build the solution: no keyword, phrase or regex rule that decides intent, lane or abstain; no SQL template per question type; no rule lane that serves an answer without the model; no special case for one dataset, demo or benchmark. Every review asks: **is this context, a tool, a limit or a check, or does it write the answer?** Existing hand-built mechanisms are listed in DR-0012 Appendix A and are retired one measured ticket at a time. Customers are landed by an FDE with an agent: [docs/fde/README.md](docs/fde/README.md).
+
 ## Hard rules
 
 1. **DMS never imports CortexOS** (the engine). HTTP via `packages/cortex_client` only.
@@ -87,7 +99,7 @@ DMS UI → DMS API → HTTP → Cortex (cortex-contract 1.x)
 12. **Value normalization** — filter values must match the column's actual encoding (`BETA` vs `SKU-BETA`, `KL` vs `Kuala Lumpur`, case/whitespace). A filter that parses, validates, executes, and matches nothing is the most dangerous single failure: plausible number + green badge.
 13. **0 confidently wrong** — abstain over invent.
 14. **Secrets via OpenVault / env** - never commit keys. DMS never holds or routes provider keys. Routing lives in OpenVault.
-15. **AI-first text-to-SQL.** DB-GPT/Genie style. The model writes the SQL from ontology, schema, and verified-example context, then executes, checks, and retries. Escalation ladder: plan-then-solve, error-fed self-correct, stronger model via an OpenVault tier, then reconfirm with the closest answerable question and a Yes button. Direct abstain is only for ungranted tables and destructive SQL. No hand-coded word or phrasing rules.
+15. **The model writes the SQL and the answer.** It writes the SQL from the granted schema, ontology, steward definitions and verified-example context; DMS executes it read-only, checks it, and feeds any error back to the model. When it cannot answer, the model asks back with the closest answerable readings and a Yes button. A stronger model is an OpenVault role, not DMS code. Direct abstain is only for ungranted tables and destructive SQL. No hand-coded word, phrase or regex rules, no per-question SQL templates, and no rule lane that serves an answer without the model (DR-0012).
 16. **A SQL-source Space answers only through its own verified ontology.** Generated SQL, and the contract ask's `sql_used`, that read two or more tables must pass `space_ontology.unverified_join_reason`: one allowlist (verified links only, a child-to-parent tree, safe parent-column positions). Everything else abstains `unverified_join:<why>`. Never widen it with a blocklist or a regex. A new allowed shape needs an adversary round and an envelope test (rule 10a). Measures are never auto-derived or shown as certified: an undeclared measure abstains `no_declared_measure`.
 
 ## Version lines (independent — do not renumber backward)
@@ -120,12 +132,21 @@ commit body contains:
 INVARIANT-CHANGE: <reason>
 ```
 
+## Merge tiers
+
+Approved 2026-10-06 12:02 MYT (FAST LANE), relayed by Netie Lead. Labels `tier:fast` and `tier:full` already exist on this repo.
+
+1. `tier:fast` applies to docs, tests, and features behind a flag that is off by default and byte-identical when off. UI (including Studio) is `tier:fast` only when it is behind a flag that is off by default, its flag-off output is byte-identical, and it touches nothing in the Cortex contract (`contract/`), `/ask`, tokens or ManifestMinter; any PR, whatever its category, that touches `/ask` or `contract/`, calls Cortex clarify, or changes the Cortex contract pin is `tier:full` (rule 2). Cleanup is `tier:fast` only when it keeps an attic copy of what it removes and passes an import check (nothing imports the removed path, e.g. `git grep` and import-linter clean); without both, it is `tier:full`. When unsure, full. A `tier:fast` PR merges on green required CI plus ONE second-model AGREE from the opposite model family on the exact head SHA. That AGREE comment must name its model family (e.g. "AGREE (Claude family)" / "AGREE (Grok family)"). The CLEAR is the CI result, not a separate serial wait. After merge, both DMS Check R-0003 and Lead Formal are required. R-0003 YES requires a live push CI run on that exact merge SHA with all three jobs passing (`lint-type-test`, `protected-paths`, `contract-pin`); a later tip's CI does not count for it. If post-merge DMS Check R-0003 or DMS Gating fails, the merge is reverted immediately.
+2. `tier:full` applies to everything else, and always, whatever its category (docs, tests, cleanup, UI or a default-off feature), to any PR touching auth, tokens or ManifestMinter (OV mint); keys or secrets; routing, including `strict_pin`; prove pins (the DMS prove pin `cbf7de87` and the Cortex proving baseline pin `279cbd85`); the Cortex contract, meaning the vendored `contract/` tree and the Cortex contract pin; `/ask`, the serving path (`POST /v1/chat/ask`); Cortex clarify (a PR that touches or calls it); scoring, judging, abstain or WRONG rules, or eval or pack paths; or the held-out scoring work under dms#339. A `tier:full` PR merges serially, only after a pre-merge DMS Check R-0003 CLEAR on that exact head SHA, and stays draft until the moment of squash. It keeps the existing bars unchanged, including DMS Gating's existing role and the different-family AGREE on the exact head. A head move voids CLEAR and AGREE in both tiers.
+3. Any `tier:fast` PR that touches or calls anything in the rule 2 always-full list is bounced to `tier:full`. If no label is present, the PR is `tier:full`. When unsure, full.
+4. No CI check is weakened, skipped or made optional by either tier. Every existing invariant stays as-is: one writer per branch, nothing declared PASS, `DMS_L2_ENABLED=1` never committed, nothing from scored packs leaks.
+
 ## Running the checks
 
 Run these from the repo root before any push. CI runs the same without Postgres.
 
 ```
-ruff check apps packages tests
+ruff check apps packages tests tools
 mypy apps/api/dms_api packages/core/dms_core packages/cortex_client/cortex_client packages/executor/dms_executor packages/ledger/dms_ledger
 lint-imports      # PYTHONPATH = apps/api + the four packages
 python -m pytest tests/invariants -q
@@ -149,6 +170,13 @@ python scripts/score_bird.py --self-check
 | Terminal + git heavy work | Single-file focused edits |
 
 If acceptance is verifiable from a terminal → Claude Code. If you need to look at it → Cursor.
+
+## Claude Code sessions
+
+1. **Reproduce CI before any push.** Build `cortex_contract` from the public `Netie-AI/cortex` (`packages/cortex_contract`, sparse checkout) into a venv with the `.[dev]` deps. Do not `pip install` the DMS packages: a non-editable install writes `packages/*/build/`, and `tests/invariants/test_envelope.py` then fails on the copied `envelope.py`. Run from the worktree root with `PYTHONPATH` set to the five package roots and `DMS_SKIP_CONTROL_PLANE_TESTS=1`, then `ruff check apps packages tests tools`, the CI `mypy` set, `lint-imports`, `pytest tests/` (11 to 14 min on 4 CPUs).
+2. **Review lane.** Claude Code is the opposite-family second-model reviewer for Grok-written PRs. It never AGREEs a Claude-written PR. Cursor agents can run Claude models, so read the `Co-Authored-By` trailers and the PR body, not the branch prefix, and state the writer-family evidence in the review. First line: `AGREE|DISAGREE (Claude family, second-model review) @ <head sha8>`. Re-read the head at the end; a head move voids the review. A blocker or major needs a repro that was run.
+3. **Never quote scored-pack or held-out pack content** (questions, gold SQL, ids, table or row totals) in a review, a finding or a commit, even to show a leak. Name the commit and the file instead.
+4. **Merge lane.** `tier:full` merges are serial. While another merger is working the queue, Claude Code supplies the AGREE or the DMS Check leg (`CLEAR` or `HOLD` @ head, with the gate output) and does not squash.
 
 ## Archive
 

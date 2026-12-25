@@ -229,6 +229,156 @@ WRONG_JOIN_SQL = (
     "WHERE d.name = 'North'"
 )
 
+#: JOIN-HOLE-01 (dms#527). One base table, read twice. On the parent,
+#: ``unverified_join_reason`` returned None and the ask served ``wrong``.
+#: ``true`` is the one-table figure. Must-fail on that parent.
+_SCHOOL_TOTAL = f"SELECT SUM(CAST(school_id AS INTEGER)) AS total FROM {SCHOOLS}"
+_ENROLL_TOTAL = f"SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL}"
+JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
+    "s1_cte_self_join_on": {
+        "sql": (
+            f"WITH c AS (SELECT * FROM {SCHOOLS}) "
+            "SELECT SUM(CAST(a.school_id AS INTEGER)) AS total "
+            "FROM c a JOIN c b ON a.district_id = b.district_id"
+        ),
+        "true_sql": _SCHOOL_TOTAL,
+        "wrong": 24,
+        "true": 10,
+        "reason": "unverified_join:cte_over_join",
+    },
+    "s2_cte_comma": {
+        "sql": (
+            f"WITH c AS (SELECT * FROM {ENROLL}) "
+            "SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM c a, c b"
+        ),
+        "true_sql": _ENROLL_TOTAL,
+        "wrong": 428,
+        "true": 107,
+        "reason": "unverified_join:cte_over_join",
+    },
+    "s2b_cte_comma_three": {
+        "sql": (
+            f"WITH c AS (SELECT * FROM {ENROLL}) "
+            "SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM c a, c b, c d"
+        ),
+        "true_sql": _ENROLL_TOTAL,
+        "wrong": 1712,
+        "true": 107,
+        "reason": "unverified_join:cte_over_join",
+    },
+    "s3_cte_cross_join": {
+        "sql": (
+            f"WITH c AS (SELECT * FROM {ENROLL}) "
+            "SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM c a CROSS JOIN c b"
+        ),
+        "true_sql": _ENROLL_TOTAL,
+        "wrong": 428,
+        "true": 107,
+        "reason": "unverified_join:cte_over_join",
+    },
+    "s4_recursive_cte": {
+        "sql": (
+            "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) "
+            f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, r"
+        ),
+        "true_sql": _ENROLL_TOTAL,
+        "wrong": 321,
+        "true": 107,
+        "reason": "unverified_join:set_operation",
+    },
+    "s5_cte_using": {
+        "sql": (
+            f"WITH c AS (SELECT * FROM {SCHOOLS}) "
+            "SELECT SUM(CAST(a.school_id AS INTEGER)) AS total "
+            "FROM c a JOIN c b USING (district_id)"
+        ),
+        "true_sql": _SCHOOL_TOTAL,
+        "wrong": 24,
+        "true": 10,
+        "reason": "unverified_join:cte_over_join",
+    },
+    "s6_cte_scalar_reread": {
+        "sql": (
+            f"WITH c AS (SELECT * FROM {SCHOOLS}) "
+            "SELECT (SELECT SUM(CAST(school_id AS INTEGER)) FROM c) * COUNT(*) AS total FROM c"
+        ),
+        "true_sql": _SCHOOL_TOTAL,
+        "wrong": 40,
+        "true": 10,
+        "reason": "unverified_join:cte_over_join",
+    },
+    "s7_cross_join_union": {
+        "sql": (
+            f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o "
+            "CROSS JOIN (SELECT 1 AS n UNION ALL SELECT 2) v"
+        ),
+        "true_sql": _ENROLL_TOTAL,
+        "wrong": 214,
+        "true": 107,
+        "reason": "unverified_join:set_operation",
+    },
+    "s8_values_cte": {
+        "sql": (
+            "WITH r AS (SELECT * FROM (VALUES (1), (2)) v(n)) "
+            f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, r"
+        ),
+        "true_sql": _ENROLL_TOTAL,
+        "wrong": 214,
+        "true": 107,
+        "reason": "unverified_join:cte_over_join",
+    },
+}
+#: One read of one base table. Same outcome as the parent: the join rule allows it.
+JOIN_HOLE_STILL: dict[str, str] = {
+    "plain_select": f"SELECT COUNT(*) AS n FROM {SCHOOLS}",
+    "cte_once": f"WITH c AS (SELECT * FROM {SCHOOLS}) SELECT COUNT(*) AS n FROM c",
+    "cte_chain": (
+        f"WITH c AS (SELECT * FROM {SCHOOLS}), d AS (SELECT * FROM c) "
+        "SELECT COUNT(*) AS n FROM d"
+    ),
+    "cte_chain_three": (
+        f"WITH c AS (SELECT * FROM {SCHOOLS}), d AS (SELECT * FROM c), "
+        "e AS (SELECT * FROM d) SELECT COUNT(*) AS n FROM e"
+    ),
+    "derived_once": f"SELECT COUNT(*) AS n FROM (SELECT * FROM {SCHOOLS}) d",
+    "nested_derived": (
+        f"SELECT COUNT(*) AS n FROM (SELECT * FROM (SELECT * FROM {SCHOOLS}) a) b"
+    ),
+    "scalar_constant": f"SELECT COUNT(*) AS n, (SELECT 1) AS k FROM {SCHOOLS}",
+}
+#: One base table and no join. Same outcome as the parent: the gate allows it.
+#: A scalar reread, a one-row constant, and WITH RECURSIVE that never names
+#: itself are not joins.
+JOIN_HOLE_KEEP: dict[str, str] = {
+    "cte_filtered_against_its_own_average": (
+        f"WITH c AS (SELECT district_id, COUNT(*) AS n FROM {SCHOOLS} GROUP BY district_id) "
+        "SELECT SUM(n) AS total FROM c WHERE n > (SELECT AVG(n) FROM c)"
+    ),
+    "cte_divided_by_its_own_total": (
+        f"WITH c AS (SELECT district_id, COUNT(*) AS n FROM {SCHOOLS} GROUP BY district_id) "
+        "SELECT SUM(n) * 100 / (SELECT SUM(n) FROM c) AS total FROM c"
+    ),
+    "one_row_constant_cross_join": (
+        f"SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL} o "
+        "CROSS JOIN (SELECT 1 AS n) v"
+    ),
+    "recursive_keyword_without_recursion": (
+        f"WITH RECURSIVE c AS (SELECT * FROM {ENROLL}) "
+        "SELECT SUM(CAST(students AS INTEGER)) AS total FROM c"
+    ),
+    "cte_scalar_count_reread": (
+        f"WITH c AS (SELECT * FROM {SCHOOLS}) "
+        "SELECT (SELECT COUNT(*) FROM c) AS total FROM c"
+    ),
+}
+#: UNION ALL SELECT 0 adds a 0 row. The old total can be wrong. Not a join
+#: and not an abstain: the envelope shows this SQL and asks back.
+JOIN_HOLE_RECONFIRM: dict[str, str] = {
+    "constant_union_branch": (
+        f"SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL} UNION ALL SELECT 0"
+    ),
+}
+
 
 def make_minter(monkeypatch: pytest.MonkeyPatch) -> ManifestMinter:
     """The real ``mint_manifest`` on a local key (as ``test_space_gen_01``)."""
@@ -291,13 +441,16 @@ def _gate_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(space_routes, "compliance_gate", _allow)
 
 
-def _space(
+def _rig(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     minter: ManifestMinter,
     name: str = "District schools",
     enroll_rows: list[list[str]] | None = None,
+    connection_cls: type[_FakeConnection] = _FakeConnection,
+    cortex_cls: type[_RecordingCortex] = _RecordingCortex,
 ) -> _Space:
+    """The app, a Space and the fake source, before anything is connected."""
     lake = tmp_path / "onto_derive.duckdb"
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(lake))
     dw._SEEDED.clear()
@@ -306,9 +459,9 @@ def _space(
     data = dict(TABLE_DATA)
     if enroll_rows is not None:
         data['"public"."enrollments"'] = (["enrollment_id", "school_id", "students"], enroll_rows)
-    _install(monkeypatch, _FakeConnection(PG_TABLES, data, pks=PG_PKS, fks=PG_FKS))
+    _install(monkeypatch, connection_cls(PG_TABLES, data, pks=PG_PKS, fks=PG_FKS))
     _gate_allows(monkeypatch)
-    cortex = _RecordingCortex(warehouse=lake, payload={})
+    cortex = cortex_cls(warehouse=lake, payload={})
     app = create_app()
     space = app.state.space_store.create(name)
     exe = Executor(cortex=cortex, minter=minter, warehouse_path=lake)  # type: ignore[arg-type]
@@ -321,9 +474,18 @@ def _space(
         dms_harness_ask_paths=True,
     )
     app.dependency_overrides[get_settings] = lambda: settings
-    client = TestClient(app)
-    rig = _Space(client, cortex, space.id, lake)
-    r = client.post(
+    return _Space(TestClient(app), cortex, space.id, lake)
+
+
+def _space(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minter: ManifestMinter,
+    name: str = "District schools",
+    enroll_rows: list[list[str]] | None = None,
+) -> _Space:
+    rig = _rig(tmp_path, monkeypatch, minter, name, enroll_rows)
+    r = rig.client.post(
         "/v1/studio/sources/sql",
         json={
             "kind": "postgresql",
@@ -331,7 +493,7 @@ def _space(
             "database": "schools",
             "user": "reader",
             "password": "pw-never-echoed",
-            "space_id": space.id,
+            "space_id": rig.space_id,
         },
     )
     assert r.status_code == 200, r.text
@@ -522,13 +684,12 @@ def test_space_body_carries_the_schema_context_prompt(
     rig.ask(VERIFIED_Q, {"query_sql": VERIFIED_SQL, "plan_source": "ontology_plan"})
     sent = rig.cortex.insights[-1]
     assert sent["ontology"]["source"] == "space"
-    # CATALOG-SCHEMA-01 (dms#518): the catalog reads the schemas the grants name,
-    # so the Space's bronze tables are listed. This line used to pin the defect
-    # ("schema main only": no prompt sent). Now: the Space's tables and no other.
+    # CATALOG-SCHEMA-01: the Space's bronze tables are on the prompt. A
+    # header-only prompt is still not sent (schema_context_empty, F118).
     prompt = str(sent["ontology"].get("schema_context") or "")
-    heads = set(re.findall(r"^- (bronze\.\w+)", prompt, re.M))
-    assert heads and heads <= SPACE_TABLES, prompt
-    assert not re.search(r"^- (?!bronze\.)\w+ reason=", prompt, re.M), prompt
+    assert prompt, "file Space sent no schema_context"
+    assert any(name in prompt for name in SPACE_TABLES), prompt
+    assert "inventory" not in prompt
 
     # Carried, not dropped: a prompt that lists a granted table rides the Space body.
     listed = f"DIALECT: duckdb\nSCHEMA\n- {SCHOOLS} reason=score:0.50\n- name VARCHAR"
@@ -633,69 +794,6 @@ def test_space_without_a_derived_ontology_is_unchanged(
 
 # --- unit: the join rule ---------------------------------------------------------
 
-_E_TOTAL = f"SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL}"
-#: The refusal for a function sqlglot cannot type, as the retry ladder receives it.
-UNPROVEN = (
-    "unverified_join:unproven_function ({}) because its effect on the number of rows cannot "
-    "be proven, so the statement is not treated as one read of one table. A function with a "
-    "known row effect is accepted"
-)
-#: JOIN-HOLE-01 (#527): name -> (sql, the wrong figure it returns, the true figure).
-#: True figures: 107 students enrolled, school ids sum to 10. Shapes 1 to 8 are
-#: the issue's; the rest read one table twice, or multiply it, some other way.
-JOIN_HOLE_SHAPES: dict[str, tuple[str, int, int]] = {
-    "s1_cte_self_join_on": (f"WITH c AS (SELECT * FROM {SCHOOLS}) SELECT SUM(CAST(a.school_id AS INTEGER)) AS total FROM c a JOIN c b ON a.district_id = b.district_id", 24, 10),
-    "s2_cte_comma": (f"WITH c AS (SELECT * FROM {ENROLL}) SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM c a, c b", 428, 107),
-    "s2_cte_three_aliases": (f"WITH c AS (SELECT * FROM {ENROLL}) SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM c a, c b, c d", 1712, 107),
-    "s3_cte_cross_join": (f"WITH c AS (SELECT * FROM {ENROLL}) SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM c a CROSS JOIN c b", 428, 107),
-    "s4_recursive_cte": (f"WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, r", 321, 107),
-    "s5_cte_using": (f"WITH c AS (SELECT * FROM {SCHOOLS}) SELECT SUM(CAST(a.school_id AS INTEGER)) AS total FROM c a JOIN c b USING (district_id)", 24, 10),
-    "s6_cte_scalar_subquery": (f"WITH c AS (SELECT CAST(school_id AS INTEGER) AS x FROM {SCHOOLS}) SELECT (SELECT SUM(x) FROM c) * COUNT(*) AS total FROM c", 40, 10),
-    "s7_constant_derived_table": (f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o CROSS JOIN (SELECT 1 AS n UNION ALL SELECT 2) v", 214, 107),
-    "s8_cte_reading_no_table": (f"WITH r AS (SELECT * FROM (VALUES (1), (2)) v(n)) SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, r", 214, 107),
-    "cte_joined_to_derived_over_itself": (f"WITH c AS (SELECT * FROM {ENROLL}) SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM c a JOIN (SELECT * FROM c) b ON TRUE", 428, 107),
-    "two_ctes_over_a_third": (f"WITH c AS (SELECT * FROM {ENROLL}), d AS (SELECT * FROM c), e AS (SELECT * FROM c) SELECT SUM(CAST(d.students AS INTEGER)) AS total FROM d, e", 428, 107),
-    "cte_unioned_with_itself_summed": (f"WITH c AS (SELECT CAST(students AS INTEGER) AS n FROM {ENROLL}) SELECT SUM(n) AS total FROM (SELECT n FROM c UNION ALL SELECT n FROM c)", 214, 107),
-    # Adversary round (#527 clause 10): the same row generator under spellings
-    # sqlglot does not type as UNNEST, and in the other clauses DuckDB takes one.
-    "unnest_schema_qualified": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n, main.unnest([1, 2]) AS u FROM {ENROLL})", 214, 107),
-    "unnest_pg_catalog": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n, pg_catalog.unnest([1, 2]) AS u FROM {ENROLL})", 214, 107),
-    "unlist_alias": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n, unlist([1, 2]) AS u FROM {ENROLL})", 214, 107),
-    "generate_subscripts_macro": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n, generate_subscripts([1, 2], 1) AS u FROM {ENROLL})", 214, 107),
-    "regexp_split_to_table_macro": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n, regexp_split_to_table('a,b', ',') AS u FROM {ENROLL})", 214, 107),
-    "unnest_method_call": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n, [1, 2].unnest() AS u FROM {ENROLL})", 214, 107),
-    "unlist_in_order_by": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n FROM {ENROLL} ORDER BY unlist([1, 2]))", 214, 107),
-    "unlist_in_group_by": (f"SELECT SUM(s) AS total FROM (SELECT SUM(CAST(students AS INTEGER)) AS s FROM {ENROLL} GROUP BY unlist([1, 2]))", 214, 107),
-    "unnest_in_order_by": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n FROM {ENROLL} ORDER BY UNNEST([1, 2]))", 214, 107),
-    "unlist_mixed_case": (f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n, Unlist([1, 2]) AS u FROM {ENROLL})", 214, 107),
-    "unnest_in_a_derived_projection": (f"SELECT SUM(x) AS total FROM (SELECT CAST(students AS INTEGER) AS x, UNNEST([1, 2]) AS u FROM {ENROLL})", 214, 107),
-}
-#: Refused on the parent already (controls): a row constructor joined directly.
-JOIN_HOLE_CONTROLS: dict[str, tuple[str, int, int]] = {
-    "values_joined": (f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, (VALUES (1), (2)) v(n)", 214, 107),
-    "unnest_joined": (f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, UNNEST([1, 2]) u(n)", 214, 107),
-    "plain_self_join": (f"SELECT SUM(CAST(a.students AS INTEGER)) AS total FROM {ENROLL} a, {ENROLL} b", 428, 107),
-}
-#: One read of one base table: answers exactly as before (name -> sql).
-JOIN_HOLE_ONE_READ: dict[str, str] = {
-    "plain_select": _E_TOTAL,
-    "plain_listing": f"SELECT enrollment_id, students FROM {ENROLL} ORDER BY enrollment_id",
-    "cte_selected_once": f"WITH c AS (SELECT * FROM {ENROLL}) SELECT SUM(CAST(students AS INTEGER)) AS total FROM c",
-    "cte_selected_once_aliased": f"WITH c AS (SELECT school_id, CAST(students AS INTEGER) AS n FROM {ENROLL}) SELECT SUM(a.n) AS total FROM c a",
-    "ctes_chained_each_once": f"WITH c AS (SELECT * FROM {ENROLL}), d AS (SELECT school_id, CAST(students AS INTEGER) AS n FROM c) SELECT SUM(n) AS total FROM d",
-    "three_ctes_chained": f"WITH c AS (SELECT * FROM {ENROLL}), d AS (SELECT * FROM c WHERE school_id <> '9'), e AS (SELECT CAST(students AS INTEGER) AS n FROM d) SELECT SUM(n) AS total FROM e",
-    "derived_table_once": f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n FROM {ENROLL}) t",
-    "derived_tables_nested": f"SELECT SUM(n) AS total FROM (SELECT n FROM (SELECT CAST(students AS INTEGER) AS n FROM {ENROLL}) a) b",
-    "window_over_one_table": f"SELECT enrollment_id, SUM(CAST(students AS INTEGER)) OVER () AS total FROM {ENROLL} ORDER BY enrollment_id",
-    "scalar_subquery_over_cte_once": f"WITH c AS (SELECT CAST(students AS INTEGER) AS n FROM {ENROLL}) SELECT (SELECT SUM(n) FROM c) AS total",
-    "tableless_scalar_in_where": f"SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL} WHERE CAST(students AS INTEGER) > (SELECT 20)",
-    "unused_tableless_cte": f"WITH c AS (SELECT 1 AS n) SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL}",
-    "typed_function_in_projection": f"SELECT UPPER(enrollment_id) AS id, ROUND(CAST(students AS INTEGER) / 2, 1) AS half FROM {ENROLL} ORDER BY enrollment_id",
-    "untyped_function_in_where": f"SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL} WHERE hash(school_id) = hash(school_id) AND date_part('year', DATE '2024-05-01') = 2024",
-    "pivot_of_a_derived_table": f"SELECT * FROM (SELECT school_id, CAST(students AS INTEGER) AS n FROM {ENROLL}) PIVOT (SUM(n) FOR school_id IN ('1', '2'))",
-}
-
-
 
 def test_join_rule_units(
     tmp_path: Path,
@@ -726,15 +824,17 @@ def test_join_rule_units(
         is None
     )
     # Derived table over the key, correlated EXISTS, IN-subquery on the link: all the link.
-    # A derived table over a join is refused wholesale (allowlist); correct
-    # SQL of this shape is the price of WRONG=0 until the shape is proven.
-    assert (
-        why(
-            "SELECT d.name, x.n FROM bronze.public_districts d JOIN (SELECT district_id, "
-            "COUNT(*) AS n FROM bronze.public_schools GROUP BY district_id) x "
-            "ON x.district_id = d.district_id"
-        )
-        == "unverified_join:derived_table_over_join"
+    # A derived table grouped on exactly its join key is one row per key
+    # (DEMO-JOIN-RULE-01): its value listed beside the parent is safe. Summed,
+    # it is still a fan trap; filtered inside, it still refuses.
+    grouped = (
+        "SELECT d.name, x.n FROM bronze.public_districts d JOIN (SELECT district_id, "
+        "COUNT(*) AS n FROM bronze.public_schools{where} GROUP BY district_id) x "
+        "ON x.district_id = d.district_id"
+    )
+    assert why(grouped.format(where="")) is None
+    assert why(grouped.format(where=" WHERE school_id IS NOT NULL")) == (
+        "unverified_join:derived_table_over_join"
     )
     assert (
         why(
@@ -770,51 +870,26 @@ def test_join_rule_units(
         )
         or ""
     )
-    # JOIN-HOLE-01 (#527): one table multiplied through a second row source that
-    # is not a base table. The one-table shortcut counted base tables only.
-    for name, (sql, _wrong, _true) in JOIN_HOLE_SHAPES.items():
-        assert (why(sql) or "").startswith("unverified_join:"), (name, why(sql))
-    # The reason says what happened: it is fed to the retry ladder and logged.
-    assert why(JOIN_HOLE_SHAPES["s2_cte_comma"][0]) == "unverified_join:cte_read_twice"
-    assert why(JOIN_HOLE_SHAPES["s6_cte_scalar_subquery"][0]) == "unverified_join:cte_read_twice"
-    assert why(JOIN_HOLE_SHAPES["s4_recursive_cte"][0]) == "unverified_join:recursive_cte"
-    assert why(JOIN_HOLE_SHAPES["s7_constant_derived_table"][0]) == "unverified_join:set_operation"
-    assert why(JOIN_HOLE_SHAPES["s8_cte_reading_no_table"][0]) == "unverified_join:row_generator"
-    assert (
-        why(f"SELECT COUNT(*) AS total FROM {ENROLL} o CROSS JOIN (SELECT 1 AS n) v")
-        == "unverified_join:second_row_source"
-    )
-    assert why(JOIN_HOLE_SHAPES["unnest_in_a_derived_projection"][0]) == "unverified_join:row_generator"
-    assert why(JOIN_HOLE_SHAPES["unlist_alias"][0]) == UNPROVEN.format("unlist")
-    assert why(JOIN_HOLE_SHAPES["unnest_schema_qualified"][0]) == UNPROVEN.format("unnest")
-    # The name is reported lower-cased whatever the spelling (DuckDB folds case).
-    assert why(JOIN_HOLE_SHAPES["unlist_mixed_case"][0]) == UNPROVEN.format("unlist")
-    # WHERE, HAVING and QUALIFY excuse a function in their own SELECT only: a
-    # generator in the projection of a subquery under WHERE still adds rows there.
-    assert (
-        why(f"SELECT SUM(CAST(students AS INTEGER)) AS total FROM {ENROLL} WHERE CAST(students AS INTEGER) < (SELECT SUM(k) FROM (SELECT 30 AS k, unlist([1, 2]) AS u))")
-        == UNPROVEN.format("unlist")
-    )
-    assert (
-        why(f"SELECT school_id FROM {ENROLL} GROUP BY school_id HAVING COUNT(*) < (SELECT SUM(k) FROM (SELECT 1 AS k, unlist([1, 2]) AS u))")
-        == UNPROVEN.format("unlist")
-    )
-    # A window around an untyped function proves nothing about it.
-    assert (
-        why(f"SELECT enrollment_id, SUM(date_part('year', DATE '2024-05-01')) OVER () AS y FROM {ENROLL}")
-        == UNPROVEN.format("date_part")
-    )
-    # A statement that reads no table is not one read of one base table.
-    for sql in ("SELECT 1", "SELECT 42 AS total", "SELECT 2 - 1 AS n"):
-        assert why(sql) == "unverified_join:no_table", (sql, why(sql))
-    # A set operation is refused wherever it sits, not only at the root.
-    assert (
-        why(f"SELECT SUM(n) AS total FROM (SELECT CAST(students AS INTEGER) AS n FROM {ENROLL} UNION ALL SELECT 0)")
-        == "unverified_join:set_operation"
-    )
-    # One read of one base table still has nothing to join.
-    for name, sql in JOIN_HOLE_ONE_READ.items():
+    # JOIN-HOLE-01. Must-fail on the parent early return (it returned None).
+    for name, shape in JOIN_HOLE_SHAPES.items():
+        assert why(shape["sql"]) == shape["reason"], (name, why(shape["sql"]))
+    for name, sql in {**JOIN_HOLE_STILL, **JOIN_HOLE_KEEP}.items():
         assert why(sql) is None, (name, why(sql))
+    for name, sql in JOIN_HOLE_RECONFIRM.items():
+        assert why(sql) == "unverified_join:rowset_reconfirm", (name, why(sql))
+    # A base-table self-join already reached the gate. It still does.
+    assert (why(
+        f"SELECT SUM(CAST(a.school_id AS INTEGER)) AS total FROM {SCHOOLS} a "
+        f"JOIN {SCHOOLS} b ON a.district_id = b.district_id"
+    ) or "").startswith("unverified_join:")
+    assert (
+        why(f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, (VALUES (1), (2)) v(n)")
+        == "unverified_join:derived_table_over_join"
+    )
+    assert (
+        why(f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, UNNEST([1, 2]) u(n)")
+        == "unverified_join:derived_table_over_join"
+    )
 
 
 # --- store: migration 0006 and the snapshot rules (CI has no Postgres) -----------

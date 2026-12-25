@@ -23,15 +23,22 @@ expected failures: scalar arithmetic the statement wrote.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
-import test_connect_ask_03 as ca
 import test_onto_derive_01 as od
 from cortex_client.models import AskResponse
+from dms_api.app import create_app
+from dms_api.settings import Settings, get_settings
 from dms_core.control_plane.onto_store import OntologyStore
+from dms_executor import Executor
+from dms_executor import demo_warehouse as dw
+from dms_executor.demo_grants import is_demo_space
+from dms_executor.demo_warehouse import ensure_demo_warehouse
+from dms_executor.envelope import assert_envelope_valid, cell_text
 from dms_executor.manifest import ManifestMinter
 from dms_executor.space_ontology import (
     load_space_ontology,
@@ -39,8 +46,144 @@ from dms_executor.space_ontology import (
     unverified_join_reason,
 )
 from dms_executor.total_guard import repeated_input_reason
-from test_connect_ask_03 import _flags  # noqa: F401 - fixture: every case states its flags
+from fastapi.testclient import TestClient
 from test_onto_derive_01 import minter, store  # noqa: F401 - fixtures
+
+# --- a file Space and the demo Spaces, posted through the real app ----------------
+# Ported from the integration branch's test_connect_ask_03 (CONNECT-ASK-03 is not
+# on main), cut to what this file uses: two uploaded CSV tables in a Space with
+# no ontology, and a rig that posts ``POST /v1/chat/ask`` and its confirm.
+
+ORDERS = "bronze.orders"
+CUSTOMERS = "bronze.customers"
+# order_id, customer_id, amount.
+ORDER_ROWS = [(1, 10, 100), (2, 10, 50), (3, 11, 70), (4, 12, 30)]
+CUSTOMER_ROWS = [(10, "North"), (11, "South"), (12, "North")]
+# One order date per order row: two in January, one in February, one in March.
+ORDER_DATES = ["2026-01-05", "2026-01-20", "2026-02-11", "2026-03-02"]
+ORDERS_CSV = "order_id,customer_id,amount,order_date\n" + "".join(
+    f"{a},{b},{c},{d}\n" for (a, b, c), d in zip(ORDER_ROWS, ORDER_DATES, strict=True)
+)
+CUSTOMERS_CSV = "customer_id,region\n" + "".join(f"{a},{b}\n" for a, b in CUSTOMER_ROWS)
+ONE_TABLE_Q = "What is the total order amount?"
+ONE_TABLE_SQL = f"SELECT SUM(CAST(amount AS INTEGER)) AS total FROM {ORDERS}"
+# Truth from the CSV constants, not from the lake and not from the SQL.
+ONE_TABLE_TRUTH = sum(amount for _o, _c, amount in ORDER_ROWS)
+DEMO_FINANCE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+
+
+@dataclass
+class _StubCortex(od._RecordingCortex):
+    """The generate leg returns the fixed payload, whatever context it was sent."""
+
+    suggestion: str = ""
+    completions: list[str] = field(default_factory=list)
+
+    def compute_insights(self, question: str, **kw: Any) -> dict[str, Any]:
+        self.insights.append({"question": question, **kw})
+        return dict(self.payload)
+
+    def complete(self, prompt: str) -> str:
+        """The reconfirm writer's model: the closest answerable question."""
+        self.completions.append(prompt)
+        return self.suggestion
+
+
+class _Rig:
+    def __init__(self, client: TestClient, cortex: _StubCortex, space_id: str | None, lake: Path):
+        self.client = client
+        self.cortex = cortex
+        self.space_id = space_id
+        self.lake = lake
+
+    def ask(
+        self, question: str, payload: dict[str, Any], session: str = "ses_total_guard_01"
+    ) -> dict[str, Any]:
+        self.cortex.payload = payload
+        body: dict[str, Any] = {"question": question, "session_id": session}
+        if self.space_id is not None:
+            body["space_id"] = self.space_id
+        r = self.client.post("/v1/chat/ask", json=body)
+        assert r.status_code == 200, r.text
+        env = r.json()
+        assert_envelope_valid(env)
+        return env
+
+    def confirm(self, token: str, yes: bool = True) -> dict[str, Any]:
+        r = self.client.post("/v1/chat/ask/confirm", json={"token": token, "yes": yes})
+        assert r.status_code == 200, r.text
+        env = r.json()
+        assert_envelope_valid(env)
+        return env
+
+
+@pytest.fixture(autouse=True)
+def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every case states its own flags. None leaks in from the shell."""
+    for name in (
+        "DMS_CLOOP_B",
+        "DMS_LANE_ONTOLOGY_RANKED",
+        "DMS_ONTO_FROM_DATA",
+        "DMS_DEF_VALIDATE",
+        "DMS_RECONFIRM_RUN_HELD",
+        "DMS_AI_FIRST",
+        "DMS_VQ_RAG",
+        "DMS_SCHEMA_CONTEXT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    from dms_executor.reconfirm import _reset_reconfirm
+
+    _reset_reconfirm()
+
+
+def _app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter  # noqa: F811
+) -> tuple[TestClient, _StubCortex, Any, Path]:
+    lake = tmp_path / "total_guard_01.duckdb"
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(lake))
+    dw._SEEDED.clear()
+    ensure_demo_warehouse(lake)
+    get_settings.cache_clear()
+    od._gate_allows(monkeypatch)
+    cortex = _StubCortex(warehouse=lake, payload={})
+    app = create_app()
+    exe = Executor(cortex=cortex, minter=minter, warehouse_path=lake)  # type: ignore[arg-type]
+    app.state.ask_service = exe
+    app.state.cortex = cortex
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        dms_ask_mode="live",
+        dms_demo_fallback=False,
+        dms_harness_ask_paths=True,
+    )
+    app.dependency_overrides[get_settings] = lambda: settings
+    return TestClient(app), cortex, app, lake
+
+
+def _file_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter  # noqa: F811
+) -> _Rig:
+    """A non-demo Space holding two uploaded CSV tables and no ontology."""
+    client, cortex, app, lake = _app(tmp_path, monkeypatch, minter)
+    space = app.state.space_store.create("Two uploads")
+    r = client.post(
+        "/v1/studio/ingest-batch",
+        data={"space_id": space.id},
+        files=[
+            ("files", ("orders.csv", ORDERS_CSV.encode(), "text/csv")),
+            ("files", ("customers.csv", CUSTOMERS_CSV.encode(), "text/csv")),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert [f["table"] for f in r.json()["files"]] == [ORDERS, CUSTOMERS], r.text
+    assert not is_demo_space(space.id)
+    assert load_space_ontology(space.id) is None, "the fixture Space must have no ontology"
+    return _Rig(client, cortex, space.id, lake)
+
+
+def _gen(sql: str) -> dict[str, Any]:
+    return {"query_sql": sql, "plan_source": "ontology_plan"}
+
 
 T = od.ENROLL
 N = "CAST(students AS INTEGER)"
@@ -62,6 +205,7 @@ COLLECTION = "collection_under_function"
 SET_OP = "set_operation_under_aggregate"
 GENERATOR = "row_generator_under_aggregate"
 SELF_JOIN = "self_join_under_aggregate"
+PROOF = "unproven_single_read"
 
 #: The issue's Problem table, row by row: name -> (sql, the figure it returns,
 #: the rule that refuses it). The true figure is 107 in every row.
@@ -560,7 +704,9 @@ ADVERSARY_SHAPES: dict[str, tuple[str, str, int | float, int | float, str]] = {
         f"WITH tot AS (SELECT SUM({N}) AS t FROM {T}) SELECT SUM(t) AS total FROM {T} CROSS JOIN tot",
         428,
         107,
-        SELF_JOIN,
+        # F-TBD-139: ``tot`` is one row, so it reads as a scalar; SUM(t) adds that
+        # one total once per row of T. Still refused, under the scalar's name.
+        WINDOW,
     ),
     "two_derived_tables_over_one_table": (
         Q,
@@ -608,14 +754,6 @@ CORRECT: dict[str, tuple[str, str]] = {
         Q,
         f"SELECT AVG(t) AS total FROM (SELECT school_id, SUM({N}) AS t FROM {T} GROUP BY school_id)",
     ),
-    "rollup_listing_with_its_total_row": (
-        LIST_Q,
-        f"SELECT school_id, SUM({N}) AS total FROM {T} GROUP BY ROLLUP(school_id) ORDER BY school_id",
-    ),
-    "rollup_listing_through_a_select": (
-        LIST_Q,
-        f"SELECT COALESCE(school_id, 'all') AS school, t AS total FROM (SELECT school_id, SUM({N}) AS t FROM {T} GROUP BY ROLLUP(school_id)) ORDER BY 1",
-    ),
     "filter": (Q, f"SELECT SUM({N}) AS total FROM {T} WHERE school_id <> '9'"),
     "count_distinct": (Q, f"SELECT COUNT(DISTINCT school_id) AS total FROM {T}"),
     "select_distinct": (LIST_Q, f"SELECT DISTINCT school_id FROM {T} ORDER BY school_id"),
@@ -631,6 +769,29 @@ CORRECT: dict[str, tuple[str, str]] = {
         LIST_Q,
         f"SELECT school_id, t * 100 / SUM(t) OVER () AS pct FROM (SELECT school_id, SUM({N}) AS t FROM {T} GROUP BY school_id) ORDER BY school_id",
     ),
+    "qualify": (
+        LIST_Q,
+        f"SELECT enrollment_id, students FROM {T} QUALIFY ROW_NUMBER() OVER (ORDER BY {N} DESC) = 1",
+    ),
+    "unpivot_listing": (
+        LIST_Q,
+        f"SELECT * FROM (SELECT enrollment_id, {N} AS a, {N} AS b FROM {T}) UNPIVOT (n FOR k IN (a, b)) ORDER BY enrollment_id, k",
+    ),
+}
+
+
+#: Correct statements the proof (``unproven_single_read``) refuses since the class
+#: change after verifier round 8: served on the parent with these rows, abstain
+#: now. Named, never silent; not widened back without the parent's ruling.
+PROOF_NEW_ABSTAINS: dict[str, tuple[str, str]] = {
+    "rollup_listing_with_its_total_row": (
+        LIST_Q,
+        f"SELECT school_id, SUM({N}) AS total FROM {T} GROUP BY ROLLUP(school_id) ORDER BY school_id",
+    ),
+    "rollup_listing_through_a_select": (
+        LIST_Q,
+        f"SELECT COALESCE(school_id, 'all') AS school, t AS total FROM (SELECT school_id, SUM({N}) AS t FROM {T} GROUP BY ROLLUP(school_id)) ORDER BY 1",
+    ),
     "sum_after_row_number_filter": (
         Q,
         f"SELECT SUM(n) AS total FROM (SELECT {N} AS n, ROW_NUMBER() OVER (PARTITION BY school_id ORDER BY enrollment_id) AS rn FROM {T}) WHERE rn = 1",
@@ -643,17 +804,9 @@ CORRECT: dict[str, tuple[str, str]] = {
         Q,
         f"SELECT SUM({N}) AS total FROM (SELECT * EXCLUDE (school_id), ROW_NUMBER() OVER (ORDER BY enrollment_id) AS rn FROM {T}) WHERE rn <= 4",
     ),
-    "qualify": (
-        LIST_Q,
-        f"SELECT enrollment_id, students FROM {T} QUALIFY ROW_NUMBER() OVER (ORDER BY {N} DESC) = 1",
-    ),
     "collections_listed": (
         LIST_Q,
         f"SELECT school_id, list(enrollment_id) AS ids, string_agg(enrollment_id, ',') AS joined FROM {T} GROUP BY school_id ORDER BY school_id",
-    ),
-    "unpivot_listing": (
-        LIST_Q,
-        f"SELECT * FROM (SELECT enrollment_id, {N} AS a, {N} AS b FROM {T}) UNPIVOT (n FOR k IN (a, b)) ORDER BY enrollment_id, k",
     ),
 }
 
@@ -720,7 +873,10 @@ OPEN: dict[str, tuple[str, int]] = {
         f"SELECT DISTINCT SUM({N}) OVER () * COUNT(*) OVER () AS total FROM {T}",
         428,
     ),
-    # Adversary round: a pick among a ROLLUP's mixed rows (a choice, not a repeated value).
+}
+#: Open rows the proof closed (dms#531 class change): served with the wrong figure
+#: 12 on the parent (strict xfail above), abstain now. name -> (sql, wrong figure).
+PROOF_CLOSED: dict[str, tuple[str, int]] = {
     "rollup_listing_cut_to_its_smallest_row": (
         f"SELECT SUM({N}) AS total FROM {T} GROUP BY ROLLUP(school_id) ORDER BY total LIMIT 1",
         12,
@@ -846,20 +1002,22 @@ def test_issue_row_abstains(
     _assert_refused_by_the_rule(env, rig, sql, why, (wrong, TRUE))
 
 
-def test_only_three_issue_rows_are_shown_under_the_join_rule(
+def test_one_issue_row_is_shown_under_the_join_rule_on_main(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     minter: ManifestMinter,  # noqa: F811
     store: OntologyStore,  # noqa: F811
 ) -> None:
-    """Every other row has no refusal but the class rule (so removing it serves them)."""
+    """Only the r14 statement form has a refusal before the class rule on main.
+
+    On the integration branch #529's function and one-read rules refused r10,
+    r11 and the r14 statement form first. #529 is not on main; main's join
+    rule still refuses the statement form by itself. Every other row has
+    no refusal but the class rule (so removing it serves them).
+    """
     rig = od._space(tmp_path, monkeypatch, minter)
     shown_by_join_rule = {n for n, (sql, _w, _y) in ISSUE_ROWS.items() if _join_why(rig, sql)}
-    assert shown_by_join_rule == {
-        "r10_list_concat",
-        "r11_list_pipe",
-        "r14_unpivot_statement_on_columns_star",
-    }
+    assert shown_by_join_rule == {"r14_unpivot_statement_on_columns_star"}
 
 
 @pytest.mark.parametrize("name", sorted(MORE_SHAPES))
@@ -875,6 +1033,16 @@ def test_more_ways_to_repeat_a_value_abstain(
     rows = od._oracle(rig.lake, sql)
     first = rows[0].get("total", next(iter(rows[0].values()))) if rows else None
     assert first == wrong and wrong != true, rows
+    if sql.lstrip().upper().startswith("PIVOT"):
+        # On main the hostile-SQL check refuses a statement that does not start
+        # with SELECT (``non_select head=PIVOT``) before any gate, with no gap
+        # line. Still an abstain with no figure; the guard refuses it alone too.
+        assert env["badge"] == "ABSTAIN" and env["abstained"] is True, env.get("rows")
+        assert env["rows"] == [] and env["values"] == []
+        assert str(wrong) not in str(env.get("text") or ""), env.get("text")
+        assert rig.cortex.executed == []
+        assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{why}")
+        return
     _assert_refused_by_the_rule(env, rig, sql, why, (wrong,))
 
 
@@ -919,17 +1087,17 @@ _ORDER_N = "CAST(amount AS INTEGER)"
 #: The true total is 250 (``test_connect_ask_03.ONE_TABLE_TRUTH``).
 HELD_SHAPES: dict[str, tuple[str, int, str]] = {
     "rollup": (
-        f"SELECT SUM(t) AS total FROM (SELECT customer_id, SUM({_ORDER_N}) AS t FROM {ca.ORDERS} GROUP BY ROLLUP(customer_id))",
+        f"SELECT SUM(t) AS total FROM (SELECT customer_id, SUM({_ORDER_N}) AS t FROM {ORDERS} GROUP BY ROLLUP(customer_id))",
         500,
         GROUPING,
     ),
     "unpivot": (
-        f"SELECT SUM(n) AS total FROM (SELECT {_ORDER_N} AS a, {_ORDER_N} AS b FROM {ca.ORDERS}) UNPIVOT (n FOR k IN (a, b))",
+        f"SELECT SUM(n) AS total FROM (SELECT {_ORDER_N} AS a, {_ORDER_N} AS b FROM {ORDERS}) UNPIVOT (n FOR k IN (a, b))",
         500,
         TURN,
     ),
     "window_total": (
-        f"SELECT SUM(w) AS total FROM (SELECT SUM({_ORDER_N}) OVER () AS w FROM {ca.ORDERS})",
+        f"SELECT SUM(w) AS total FROM (SELECT SUM({_ORDER_N}) OVER () AS w FROM {ORDERS})",
         1000,
         WINDOW,
     ),
@@ -951,10 +1119,10 @@ def test_held_sql_confirmed_with_yes_abstains(
     sql, wrong, why = HELD_SHAPES[name]
     monkeypatch.setenv("DMS_DEF_VALIDATE", "1")
     monkeypatch.setenv("DMS_RECONFIRM_RUN_HELD", "1")
-    rig = ca._file_space(tmp_path, monkeypatch, minter)
-    rig.cortex.suggestion = ca.ONE_TABLE_Q
-    assert od._oracle(rig.lake, sql) == [{"total": wrong}] and wrong != ca.ONE_TABLE_TRUTH
-    offer = rig.ask(ca.ONE_TABLE_Q, ca._gen(sql))
+    rig = _file_space(tmp_path, monkeypatch, minter)
+    rig.cortex.suggestion = ONE_TABLE_Q
+    assert od._oracle(rig.lake, sql) == [{"total": wrong}] and wrong != ONE_TABLE_TRUTH
+    offer = rig.ask(ONE_TABLE_Q, _gen(sql))
     assert offer["badge"] == "ABSTAIN" and offer["rows"] == [] and offer["values"] == []
     from dms_executor.reconfirm import held_ready, peek_pending
 
@@ -979,13 +1147,13 @@ def test_held_correct_sql_confirmed_with_yes_still_answers(
     """The held door still serves a correct one-table total, as on the parent."""
     monkeypatch.setenv("DMS_DEF_VALIDATE", "1")
     monkeypatch.setenv("DMS_RECONFIRM_RUN_HELD", "1")
-    rig = ca._file_space(tmp_path, monkeypatch, minter)
-    rig.cortex.suggestion = ca.ONE_TABLE_Q
-    offer = rig.ask(ca.ONE_TABLE_Q, ca._gen(ca.ONE_TABLE_SQL))
+    rig = _file_space(tmp_path, monkeypatch, minter)
+    rig.cortex.suggestion = ONE_TABLE_Q
+    offer = rig.ask(ONE_TABLE_Q, _gen(ONE_TABLE_SQL))
     assert offer["badge"] == "ABSTAIN" and offer["rows"] == []
     env = rig.confirm(offer["reconfirm"]["token"], yes=True)
     assert env["badge"] == "L2_VALIDATED", (env["badge"], env.get("text"), env.get("assumptions"))
-    assert env["rows"] == [{"total": ca.ONE_TABLE_TRUTH}]
+    assert env["rows"] == [{"total": ONE_TABLE_TRUTH}]
 
 
 # --- clause 3: the refusal follows the ladder --------------------------------------
@@ -1074,7 +1242,8 @@ def _assert_served(
     if door == "contract":
         assert f"The total is {next(iter(first.values()))}." in text, text
     else:
-        assert ", ".join(f"{k}={v}" for k, v in first.items()) in text, text
+        # Main renders figures in the text with cell_text (#700): 28.04, not 28.0373...
+        assert ", ".join(f"{k}={cell_text(v)}" for k, v in first.items()) in text, text
         assert rig.cortex.executed == [sql]
     return oracle
 
@@ -1113,8 +1282,6 @@ def test_correct_figures_are_the_tables_figures(
         "outer_sum_over_one_group_by": TRUE,
         "filter": TRUE - 12,
         "count_distinct": 4,
-        "sum_after_row_number_filter": TRUE,
-        "sum_after_row_number_filter_star": TRUE,
     }
     rig = od._space(tmp_path, monkeypatch, minter)
     for name, figure in want.items():
@@ -1122,15 +1289,32 @@ def test_correct_figures_are_the_tables_figures(
         env = rig.ask(question, {"query_sql": sql, "plan_source": "ontology_plan"})
         assert env["badge"] == "L2_VALIDATED", (name, env.get("text"))
         assert env["rows"] == [{"total": figure}], (name, env["rows"])
-    rollup = rig.ask(
-        LIST_Q,
-        {
-            "query_sql": CORRECT["rollup_listing_with_its_total_row"][1],
-            "plan_source": "ontology_plan",
-        },
-    )
-    # A ROLLUP listing keeps its total row: four schools and the 107.
-    assert sorted(r["total"] for r in rollup["rows"]) == sorted([*students, TRUE])
+
+
+@pytest.mark.parametrize("door", DOORS)
+@pytest.mark.parametrize("name", sorted(PROOF_NEW_ABSTAINS))
+def test_correct_statements_the_proof_refuses_are_named(
+    name: str,
+    door: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minter: ManifestMinter,  # noqa: F811
+    store: OntologyStore,  # noqa: F811
+) -> None:
+    """The cost of the class change (dms#531 after verifier round 8), pinned: each
+    is correct on the table and abstains, named, with no figure in the text."""
+    question, sql = PROOF_NEW_ABSTAINS[name]
+    rig, env = _ask(door, sql, tmp_path, monkeypatch, minter, question)
+    oracle = od._oracle(rig.lake, sql)
+    assert oracle, name
+    if name.startswith("sum_after_row_number"):
+        assert oracle == [{"total": TRUE}]
+    if name == "rollup_listing_with_its_total_row":
+        # A ROLLUP listing keeps its total row: four schools and the 107.
+        students = [int(r[2]) for r in od.ENROLL_ROWS]
+        assert sorted(r["total"] for r in oracle) == sorted([*students, TRUE])
+    figures = tuple(v for row in oracle for v in row.values() if isinstance(v, int) and v > 9)
+    _assert_refused_by_the_rule(env, rig, sql, PROOF, figures)
 
 
 @pytest.mark.parametrize("door", DOORS)
@@ -1219,8 +1403,9 @@ def test_untyped_function_outcome_is_not_changed_by_the_guard(
     ), (name, before.get("text"), after.get("text"))
     assert "repeated_input" not in od._reasons(after) + str(after.get("text") or "")
     if after["abstained"]:
-        # Refused by the join rule's function rule (#529), not by this guard.
-        assert "unverified_join" in str(after.get("text") or ""), after.get("text")
+        # Main refuses some for its own reasons (a scope conflict on the contract
+        # door); the same before and after the guard, asserted above.
+        assert not after["rows"] and not after["values"]
     else:
         assert od._multiset(after["rows"]) == od._multiset(od._oracle(rig.lake, sql))
 
@@ -1272,6 +1457,22 @@ def test_open_scalar_arithmetic_is_still_served(
     _assert_abstain_named(env, rig, (wrong, TRUE))
 
 
+@pytest.mark.parametrize("door", DOORS)
+@pytest.mark.parametrize("name", sorted(PROOF_CLOSED))
+def test_open_rollup_picks_now_abstain(
+    name: str,
+    door: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minter: ManifestMinter,  # noqa: F811
+    store: OntologyStore,  # noqa: F811
+) -> None:
+    sql, wrong = PROOF_CLOSED[name]
+    rig, env = _ask(door, sql, tmp_path, monkeypatch, minter)
+    assert od._oracle(rig.lake, sql) == [{"total": wrong}] and wrong != TRUE
+    _assert_refused_by_the_rule(env, rig, sql, PROOF, (wrong, TRUE))
+
+
 def test_open_rows_are_not_refused_by_the_rule() -> None:
     """The limit, pinned: the class rule says nothing about scalar arithmetic."""
     for name, (sql, _wrong) in OPEN.items():
@@ -1301,13 +1502,18 @@ def test_statement_the_analysis_cannot_finish_refuses() -> None:
 def test_rule_reads_positions_not_words() -> None:
     """The words alone do nothing: a ROLLUP, an UNPIVOT and a window are listings here."""
     for sql in (
-        f"SELECT school_id, SUM({N}) AS total FROM {T} GROUP BY ROLLUP(school_id)",
-        f"SELECT school_id, SUM({N}) AS total FROM {T} GROUP BY CUBE(school_id, enrollment_id)",
         f"SELECT * FROM {_TWO} UNPIVOT (n FOR k IN (a, b))",
         f"SELECT enrollment_id, SUM({N}) OVER () AS rollup_unpivot_window FROM {T}",
-        f"SELECT list({N}) AS list_concat FROM {T}",
     ):
         assert repeated_input_reason(sql) is None, sql
+    # Since the proof (class change after verifier round 8) a ROLLUP or CUBE
+    # listing and a collecting aggregate are not proven: named, not silent.
+    for sql in (
+        f"SELECT school_id, SUM({N}) AS total FROM {T} GROUP BY ROLLUP(school_id)",
+        f"SELECT school_id, SUM({N}) AS total FROM {T} GROUP BY CUBE(school_id, enrollment_id)",
+        f"SELECT list({N}) AS list_concat FROM {T}",
+    ):
+        assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{PROOF}"), sql
     # And no word is needed to refuse: GROUP BY ALL is one set, a comma of sets is not.
     assert (
         repeated_input_reason(f"SELECT SUM(t) FROM (SELECT SUM({N}) AS t FROM {T} GROUP BY ALL)")
@@ -1318,7 +1524,6 @@ def test_rule_reads_positions_not_words() -> None:
 @pytest.mark.parametrize(
     "sql",
     [
-        f"SELECT COUNT(*) AS n FROM {T} i, LATERAL (SELECT 1 AS one) s",
         "WITH c AS (TABLE enrollments) SELECT COUNT(*) AS n FROM c",
     ],
 )
@@ -1329,15 +1534,16 @@ def test_lateral_subquery_and_table_shorthand_are_one_read(sql: str) -> None:
     guard: in the ontology Space the join rule refused both before the guard
     existed (``derived_table_over_join``; ``TABLE schema.t`` does not parse),
     and test_grant_struct_02 asserts the served rows in the Space where they
-    answer."""
+    answer. Since the proof a LATERAL is not proven: see
+    test_one_row_lateral_and_table_form_are_one_read_for_the_guard."""
     assert repeated_input_reason(sql) is None
 
 
 # --- a legitimate one-table total with a date filter still answers ------------------
 
 _AMT = "CAST(amount AS INTEGER)"
-_FEB_ON = sum(a for (_o, _c, a), d in zip(ca.ORDER_ROWS, ca.ORDER_DATES, strict=True) if d >= "2026-02-01")
-_JANUARY = sum(a for (_o, _c, a), d in zip(ca.ORDER_ROWS, ca.ORDER_DATES, strict=True) if d[5:7] == "01")
+_FEB_ON = sum(a for (_o, _c, a), d in zip(ORDER_ROWS, ORDER_DATES, strict=True) if d >= "2026-02-01")
+_JANUARY = sum(a for (_o, _c, a), d in zip(ORDER_ROWS, ORDER_DATES, strict=True) if d[5:7] == "01")
 #: name -> (question, sql, the truth from the CSV constants). Typed date
 #: expressions only: an untyped one (``date_part``, ``dayname``) is refused today
 #: by #529's function rule, which is being narrowed; the guard itself passes it
@@ -1345,12 +1551,12 @@ _JANUARY = sum(a for (_o, _c, a), d in zip(ca.ORDER_ROWS, ca.ORDER_DATES, strict
 DATE_FILTERED: dict[str, tuple[str, str, int]] = {
     "date_literal_comparison": (
         "What is the total order amount for orders dated 2026-02-01 or later?",
-        f"SELECT SUM({_AMT}) AS total FROM {ca.ORDERS} WHERE CAST(order_date AS DATE) >= DATE '2026-02-01'",
+        f"SELECT SUM({_AMT}) AS total FROM {ORDERS} WHERE CAST(order_date AS DATE) >= DATE '2026-02-01'",
         _FEB_ON,
     ),
     "extract_month": (
         "What is the total order amount for the first month of 2026?",
-        f"SELECT SUM({_AMT}) AS total FROM {ca.ORDERS} WHERE EXTRACT(YEAR FROM CAST(order_date AS DATE)) = 2026 AND EXTRACT(MONTH FROM CAST(order_date AS DATE)) = 1",
+        f"SELECT SUM({_AMT}) AS total FROM {ORDERS} WHERE EXTRACT(YEAR FROM CAST(order_date AS DATE)) = 2026 AND EXTRACT(MONTH FROM CAST(order_date AS DATE)) = 1",
         _JANUARY,
     ),
 }
@@ -1364,10 +1570,10 @@ def test_one_table_sum_with_a_date_filter_still_answers(
     minter: ManifestMinter,  # noqa: F811
 ) -> None:
     question, sql, truth = DATE_FILTERED[name]
-    assert truth not in (0, ca.ONE_TABLE_TRUTH)
+    assert truth not in (0, ONE_TABLE_TRUTH)
     assert repeated_input_reason(sql) is None
-    rig = ca._file_space(tmp_path, monkeypatch, minter)
-    env = rig.ask(question, ca._gen(sql))
+    rig = _file_space(tmp_path, monkeypatch, minter)
+    env = rig.ask(question, _gen(sql))
     assert env["badge"] == "L2_VALIDATED", (env["badge"], env.get("text"), env.get("assumptions"))
     assert env["abstained"] is False
     assert env["rows"] == [{"total": truth}]
@@ -1378,9 +1584,9 @@ def test_one_table_sum_with_a_date_filter_still_answers(
 def test_date_function_filter_is_not_the_guards_refusal() -> None:
     """``date_part`` in a filter or a listing is one value per row: the guard passes it."""
     for sql in (
-        f"SELECT SUM({_AMT}) AS total FROM {ca.ORDERS} WHERE date_part('month', CAST(order_date AS DATE)) = 1",
-        f"SELECT order_id, dayname(CAST(order_date AS DATE)) AS weekday FROM {ca.ORDERS} ORDER BY order_id",
-        f"SELECT date_trunc('month', CAST(order_date AS DATE)) AS m, SUM({_AMT}) AS total FROM {ca.ORDERS} GROUP BY 1 ORDER BY 1",
+        f"SELECT SUM({_AMT}) AS total FROM {ORDERS} WHERE date_part('month', CAST(order_date AS DATE)) = 1",
+        f"SELECT order_id, dayname(CAST(order_date AS DATE)) AS weekday FROM {ORDERS} ORDER BY order_id",
+        f"SELECT date_trunc('month', CAST(order_date AS DATE)) AS m, SUM({_AMT}) AS total FROM {ORDERS} GROUP BY 1 ORDER BY 1",
     ):
         assert repeated_input_reason(sql) is None, sql
 
@@ -1391,13 +1597,15 @@ def test_one_row_lateral_and_table_form_are_one_read_for_the_guard() -> None:
     A LATERAL subquery that reads no relation adds no row, and ``TABLE t`` is
     ``SELECT * FROM t``. A LATERAL that reads another relation is a join: rule 16's.
     """
+    assert repeated_input_reason("WITH c AS (TABLE enrollments) SELECT COUNT(*) AS n FROM c") is None
+    # Since the proof (class change after verifier round 8) a LATERAL is not
+    # proven, even one that adds no row: named cost, not widened back.
     for sql in (
         f"SELECT COUNT(*) AS n FROM {T} i, LATERAL (SELECT 1 AS one) s",
         f"SELECT COUNT(*) AS n FROM {T} i CROSS JOIN LATERAL (SELECT i.school_id) s",
         f"SELECT SUM(s.v) AS total FROM {T} i, LATERAL (SELECT {N} AS v) s",
-        "WITH c AS (TABLE enrollments) SELECT COUNT(*) AS n FROM c",
     ):
-        assert repeated_input_reason(sql) is None, sql
+        assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{PROOF}"), sql
     # The TABLE form is followed like any CTE body: a ROLLUP over it still refuses.
     rollup = f"WITH c AS (TABLE enrollments) SELECT SUM(x) AS total FROM (SELECT SUM({N}) AS x FROM c GROUP BY ROLLUP(school_id))"
     assert (repeated_input_reason(rollup) or "").startswith(f"repeated_input:{GROUPING}")
@@ -1471,21 +1679,34 @@ DEMO_HOLES: dict[str, tuple[str, str]] = {
     "implicit_lateral_alias_shadowed_inside": ("SELECT u.v AS total FROM (SELECT list(quantity_kg) AS l FROM inventory) s, (SELECT list_sum(s.l || s.l) AS v FROM (SELECT 1 AS one) z WHERE EXISTS (SELECT 1 FROM (SELECT 1) s)) u", COLLECTION),
     "implicit_lateral_through_using": ("SELECT u.v AS total FROM (SELECT 1 AS k, list(quantity_kg) AS l FROM inventory) s JOIN (SELECT one AS k, list_sum(l || l) AS v FROM (SELECT 1 AS one) z) u USING (k)", COLLECTION),
     "implicit_lateral_through_natural_join": ("SELECT SUM(u.v) AS total FROM (SELECT 1 AS k, SUM(quantity_kg) OVER () AS w FROM inventory) s NATURAL JOIN (SELECT one AS k, w AS v FROM (SELECT 1 AS one) z) u", WINDOW),
+    # Verifier round 7: a nested lateral keeps the outermost kind; VALUES reading
+    # an outer collection is inspected.
+    "nested_lateral_reads_the_outermost_source": ("SELECT u.v AS total FROM (SELECT list(quantity_kg) AS l FROM inventory) s, (SELECT x.v FROM (SELECT 1 AS one) z, (SELECT list_sum(s.l || s.l) AS v) x) u", COLLECTION),
+    "values_row_reads_an_outer_collection": ("SELECT t.v AS total FROM (SELECT list(quantity_kg) AS l FROM inventory) s, (VALUES (list_sum(s.l || s.l))) t(v)", COLLECTION),
     "pivot_list_concatenated": ("SELECT list_sum(x || x) AS total FROM (SELECT 'x' AS k, quantity_kg FROM inventory) PIVOT (list(quantity_kg) FOR k IN ('x'))", COLLECTION),
     "pivot_list_concatenated_by_alias": ("SELECT list_sum(p.x || p.x) AS total FROM (SELECT 'x' AS k, quantity_kg FROM inventory) PIVOT (list(quantity_kg) FOR k IN ('x')) p", COLLECTION),
     "self_join_through_a_schema_qualifier": ("SELECT SUM(a.quantity_kg) AS total FROM inventory a, main.inventory b", "self_join_under_aggregate"),
     "self_join_through_a_qualified_derived_table": ("SELECT SUM(a.quantity_kg) AS total FROM inventory a, (SELECT * FROM main.inventory) b", "self_join_under_aggregate"),
     "self_join_on_a_column_through_a_qualifier": ("SELECT SUM(a.quantity_kg) AS total FROM main.inventory a JOIN inventory b ON a.category = b.category", "self_join_under_aggregate"),
+    # Verifier round 8: a first-source VALUES never had its arguments read. The
+    # class changed (proof allowlist): these abstain as unproven_single_read.
+    "values_row_sums_an_array_of_rollup_rows": ("SELECT t.v AS total FROM (VALUES (list_sum(ARRAY(SELECT SUM(quantity_kg) FROM inventory GROUP BY ROLLUP(category))))) AS t(v)", PROOF),
+    "values_row_in_a_cte": ("WITH c AS (SELECT * FROM (VALUES (list_sum(ARRAY(SELECT SUM(quantity_kg) FROM inventory GROUP BY ROLLUP(category))))) AS t(v)) SELECT v AS total FROM c", PROOF),
+    "values_row_in_a_derived_table": ("SELECT v AS total FROM (SELECT * FROM (VALUES (list_sum(ARRAY(SELECT SUM(quantity_kg) FROM inventory GROUP BY ROLLUP(category))))) AS t(v))", PROOF),
+    "values_row_sums_an_array_of_unpivot_rows": ("SELECT t.v AS total FROM (VALUES (list_sum(ARRAY(SELECT n FROM (SELECT quantity_kg AS a, quantity_kg AS b FROM inventory) UNPIVOT (n FOR k IN (a, b)))))) AS t(v)", PROOF),
+    "values_row_sums_an_array_of_window_values": ("SELECT t.v AS total FROM (VALUES (list_sum(ARRAY(SELECT w FROM (SELECT SUM(quantity_kg) OVER () AS w FROM inventory))))) AS t(v)", PROOF),
+    "values_row_counts_rollup_groups": ("SELECT t.v AS total FROM (VALUES (array_length(ARRAY(SELECT category FROM inventory GROUP BY ROLLUP(category))))) AS t(v)", PROOF),
+    "values_row_sums_window_counts": ("SELECT t.v AS total FROM (VALUES (list_sum(ARRAY(SELECT COUNT(*) OVER () FROM inventory)))) AS t(v)", PROOF),
 }
 
 
 def _demo_ask(
     sql: str, door: str, space_id: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter  # noqa: F811
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    client, cortex, _app, lake = ca._app(tmp_path, monkeypatch, minter)
-    rig = ca._Rig(client, cortex, space_id, lake)
-    truth = ca._oracle(lake, DEMO_TRUE_SQL)
-    figure = ca._oracle(lake, sql)
+    client, cortex, _application, lake = _app(tmp_path, monkeypatch, minter)
+    rig = _Rig(client, cortex, space_id, lake)
+    truth = od._oracle(lake, DEMO_TRUE_SQL)
+    figure = od._oracle(lake, sql)
     if door == "contract":
 
         def _contract(req: Any) -> AskResponse:
@@ -1500,11 +1721,11 @@ def _demo_ask(
 
         monkeypatch.setattr(cortex, "ask", _contract)
         return rig.ask(DEMO_Q, {}), truth, figure
-    return rig.ask(DEMO_Q, ca._gen(sql)), truth, figure
+    return rig.ask(DEMO_Q, _gen(sql)), truth, figure
 
 
 @pytest.mark.parametrize("door", ["generate", "contract"])
-@pytest.mark.parametrize("space_id", [None, ca.DEMO_FINANCE])
+@pytest.mark.parametrize("space_id", [None, DEMO_FINANCE])
 @pytest.mark.parametrize("name", sorted(DEMO_HOLES))
 def test_demo_space_shapes_abstain_on_the_guard_alone(
     name: str,
@@ -1522,14 +1743,18 @@ def test_demo_space_shapes_abstain_on_the_guard_alone(
     assert env["abstained"] is True and env["rows"] == [] and env["values"] == []
     assert not env.get("drillthrough_token")
     text = str(env.get("text") or "")
-    assert f"repeated_input:{why}" in od._reasons(env) + " " + text, (why, env.get("assumptions"))
+    # Since JOIN-HOLE-01 (#527) a demo statement that reads demo tables in two
+    # places meets rule 16 first; either named refusal is an abstain, and the
+    # guard's own verdict is asserted below whichever reason the envelope shows.
+    shown = od._reasons(env) + " " + text
+    assert f"repeated_input:{why}" in shown or "unverified_join:" in shown, (why, env.get("assumptions"))
     wrong = figure[0]["total"]
     assert str(wrong) not in text and f"{float(wrong):g}" not in text, (wrong, text)
     assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{why}")
 
 
 @pytest.mark.parametrize("door", ["generate", "contract"])
-@pytest.mark.parametrize("space_id", [None, ca.DEMO_FINANCE])
+@pytest.mark.parametrize("space_id", [None, DEMO_FINANCE])
 def test_demo_space_true_total_still_answers(
     space_id: str | None,
     door: str,
@@ -1614,13 +1839,14 @@ def test_pivot_list_concatenated_abstains_in_the_ontology_space(
 
 
 def test_a_collection_column_listed_as_it_is_passes_the_guard() -> None:
-    """Rule 4 as written: a collection may be listed as it is, also out of a PIVOT."""
+    """Rule 4 allowed a collection listed as it is. Since the proof a collecting
+    aggregate is not proven at all: these are named costs of the class change."""
     for sql in (
         f"SELECT x FROM (SELECT 'x' AS k, school_id FROM {T}) PIVOT (list(school_id) FOR k IN ('x'))",
         f"SELECT x AS ids FROM (SELECT 'x' AS k, school_id FROM {T}) PIVOT (list(school_id) FOR k IN ('x'))",
         f"SELECT l FROM (SELECT list(school_id) AS l FROM {T})",
     ):
-        assert repeated_input_reason(sql) is None, sql
+        assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{PROOF}"), sql
     for sql in (
         f"SELECT len(l) AS n FROM (SELECT list(school_id) AS l FROM {T})",
         f"SELECT l FROM (SELECT list(school_id) AS l FROM {T}) WHERE len(l) > 1",
@@ -1654,6 +1880,11 @@ def test_list_reached_by_position_or_columns_abstains_in_the_ontology_space(
 #: Correct statements the guard refuses (verifier rounds 3 and 4), named (#531
 #: clause 4): sql -> the rule.
 GUARD_NEW_ABSTAINS_LISTINGS: dict[str, str] = {
+    # Verifier round 7, the price of treating every later derived table as a
+    # LATERAL: once the first source carries a window value, an aggregate over a
+    # later derived table refuses (correct figure here: the capacity of each
+    # location once).
+    "SELECT SUM(l.capacity_kg) FROM (SELECT location_id, ROW_NUMBER() OVER (PARTITION BY location_id ORDER BY sku) AS rn FROM inventory) i JOIN (SELECT location_id, capacity_kg FROM locations) l USING (location_id) WHERE i.rn = 1": WINDOW,
     # A function over a collection: the same price as len(list(x)).
     f"SELECT school_id, list_sort(list(enrollment_id)) AS ids FROM {T} GROUP BY school_id": COLLECTION,
     # The table key is the name alone, so one table read twice through a third
@@ -1665,12 +1896,13 @@ GUARD_NEW_ABSTAINS_LISTINGS: dict[str, str] = {
 def test_guard_new_abstains_in_listings_are_named() -> None:
     for sql, why in GUARD_NEW_ABSTAINS_LISTINGS.items():
         assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{why}"), sql
-    # Listed as they are, a positional or COLUMNS collection passes.
+    # Listed as they are, a positional or COLUMNS collection passed rule 4. The
+    # proof does not prove a collecting aggregate: named cost.
     for sql in (
         f"SELECT #1 FROM (SELECT list(school_id) AS l FROM {T})",
         f"SELECT COLUMNS('l') FROM (SELECT list(school_id) AS l FROM {T})",
     ):
-        assert repeated_input_reason(sql) is None, sql
+        assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{PROOF}"), sql
 
 
 @pytest.mark.parametrize("door", DOORS)

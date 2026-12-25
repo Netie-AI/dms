@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 from dms_executor.abstain import build_abstain
 from dms_executor.demo_ask import normalize_ask_question
@@ -30,6 +30,7 @@ from dms_executor.grant_struct import (
     structural_grant_stop,
 )
 from dms_executor.manifest import OpenVaultTokenError, SecurityEvent, reject_hostile_chat_sql
+from dms_executor.row_listing import found_rows_text
 from dms_executor.verified_queries import rows_from_submit_result
 
 SPEND_BY_COUNTRY_Q = "What is our total spend by supplier country?"
@@ -166,10 +167,12 @@ _BASE_PACK_METRICS: tuple[PackMetric, ...] = (
 
 
 def _score_fixture_dir() -> Path:
-    """Repo fixture that already copies Cortex certified_queries. Not a second pack.
+    """Scoring fixture directory. ``/health`` reports whether it is on disk.
 
-    Never read at import: the API image does not ship ``tests/``. The pack
-    holds oracle answers, so it must not become package data either.
+    GOLD-LEAK-01: the ask path never reads it. The pack holds the oracle
+    answers that grade the ask, so serving from it is serving the answer key.
+    Never read at import (the API image does not ship ``tests/``) and never
+    package data.
     """
     return Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "curated_ceo"
 
@@ -177,63 +180,12 @@ def _score_fixture_dir() -> Path:
 def curated_pack_present() -> bool:
     """True when both curated_ceo fixture files are on disk.
 
-    A missing file is an empty pack, same as ``curated_l0_question_norms``.
-    It is not an error and it is not read at import. On disk is not readable:
+    Health reporting only; no answer depends on it. A missing file is not an
+    error and it is not read at import. On disk is not readable:
     ``curated_pack_status`` is the health check.
     """
     root = _score_fixture_dir()
     return (root / "questions.yaml").is_file() and (root / "oracles.yaml").is_file()
-
-
-_T = TypeVar("_T")
-
-
-_PACK_FILES = ("questions.yaml", "oracles.yaml")
-
-_PackKey = tuple[tuple[int, int] | None, ...]
-
-
-def _pack_file_key() -> _PackKey:
-    """``(mtime_ns, size)`` per pack file, ``None`` for a file not on disk."""
-    root = _score_fixture_dir()
-    key: list[tuple[int, int] | None] = []
-    for name in _PACK_FILES:
-        try:
-            st = (root / name).stat()
-        except OSError:
-            key.append(None)
-            continue
-        key.append((st.st_mtime_ns, st.st_size))
-    return tuple(key)
-
-
-class _HitCache(Generic[_T]):
-    """Remember one successful non-empty load while the pack files are unchanged.
-
-    The slot is keyed on each file's modification time and size, read before
-    the load. A changed time or size, or a file that is gone, drops the slot
-    and loads again. Empty results are not stored.
-    """
-
-    def __init__(self, load: Callable[[], _T]) -> None:
-        self._load = load
-        self._hit: _T | None = None
-        self._key: _PackKey | None = None
-
-    def cache_clear(self) -> None:
-        self._hit = None
-        self._key = None
-
-    def __call__(self) -> _T:
-        key = _pack_file_key()
-        if self._hit is not None and self._key == key:
-            return self._hit
-        self.cache_clear()
-        loaded = self._load()
-        if loaded and None not in key:
-            self._hit = loaded
-            self._key = key
-        return loaded
 
 
 @dataclass(frozen=True)
@@ -314,101 +266,17 @@ def curated_pack_status() -> PackStatus:
     return _inspect_pack()[0]
 
 
-def _collapse_sql(raw: object) -> str:
-    if not isinstance(raw, str):
-        return ""
-    # The score oracle binds $as_of. The certified query runs CURRENT_DATE.
-    return " ".join(raw.split()).replace("$as_of", "CURRENT_DATE")
-
-
-def _tables_in_sql(sql: str) -> tuple[str, ...]:
-    from dms_executor.verified_queries import _named_warehouse_tables
-
-    return tuple(sorted(_named_warehouse_tables(sql)))
-
-
-# Score-pack exact phrases that are not already one of the ten base metrics.
-# Climb rise and synonym ids stay off this list: those questions are scored
-# as ontology_plan, and climb gates assert they are not PACK_METRICS.
-# cq_sales_top5_value stays off: the product lane contract ask owns that
-# phrase (one session bind, badge L0_CERTIFIED). cq_chemicals_list stays
-# off for the same fall-through. Not every expect:l0 row.
-SCORE_PACK_EXACT_IDS: frozenset[str] = frozenset(
-    {
-        "cq_sku_count",
-        "cq_sales_top3_volume",
-        "cq_sku_count_by_category",
-        "cq_supplier_ranking",
-        "trap_categoty",
-    }
-)
-
-
 def _norm(question: str) -> str:
     return " ".join(normalize_ask_question(question).casefold().split())
-
-
-def load_score_pack_metrics(
-    base: tuple[PackMetric, ...] = _BASE_PACK_METRICS,
-    ids: frozenset[str] = SCORE_PACK_EXACT_IDS,
-) -> tuple[PackMetric, ...]:
-    """Allowlisted score-pack ids whose question text is not already a base metric.
-
-    Reads the curated_ceo fixture (question + oracle SQL). An id not in
-    ``ids`` is not a metric. Same question text keeps the first metric.
-    A missing or unreadable pack is an empty tuple, same as an absent one.
-    """
-    status, questions, oracles = _inspect_pack()
-    if status.name != "curated_ceo":
-        return ()
-    oracle_rows = oracles.get("oracles") or {}
-    taken = {_norm(m.question) for m in base}
-    extra: list[PackMetric] = []
-    for case in questions.get("questions") or []:
-        qid = str(case.get("id") or "")
-        if qid not in ids:
-            continue
-        question = str(case.get("question") or "").strip()
-        qn = _norm(question)
-        if not qn or qn in taken:
-            continue
-        sql = _collapse_sql((oracle_rows.get(qid) or {}).get("sql"))
-        if not sql:
-            continue
-        tables = _tables_in_sql(sql)
-        if not tables:
-            continue
-        extra.append(
-            PackMetric(
-                metric_id=qid,
-                question=question,
-                sql=sql,
-                tables=tables,
-            )
-        )
-        taken.add(qn)
-    return tuple(extra)
 
 
 # Climb 10-13 snapshot this tuple. Do not append here.
 PACK_METRICS: tuple[PackMetric, ...] = _BASE_PACK_METRICS
 
 
-def _load_exact_metrics() -> tuple[PackMetric, ...]:
-    return load_score_pack_metrics()
-
-
-score_pack_exact_metrics = _HitCache(_load_exact_metrics)
-
-
-def __getattr__(name: str) -> Any:
-    if name == "SCORE_PACK_EXACT_METRICS":
-        return score_pack_exact_metrics()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 def _exact_pack_metrics() -> tuple[PackMetric, ...]:
-    return PACK_METRICS + score_pack_exact_metrics()
+    """The in-code metrics only. GOLD-LEAK-01: nothing from the scoring fixture."""
+    return PACK_METRICS
 
 
 # Exact planted refuse from curated_ceo. Not regex. Cortex certify boundary:
@@ -424,7 +292,14 @@ _UNCERTIFIED_PARAPHRASE = frozenset(
 )
 
 
+def _rules_off() -> bool:
+    """Digit 1 only. The exact-match trap list stays when the flag is off."""
+    return __import__("dms_executor.rules_legacy", fromlist=["rules_off_lane"]).rules_off_lane()
+
+
 def is_uncertified_paraphrase(question: str | None) -> bool:
+    if _rules_off():
+        return False
     qn = _norm(question or "")
     return bool(qn) and qn in _UNCERTIFIED_PARAPHRASE
 
@@ -459,7 +334,9 @@ def maybe_uncertified_refuse_ask(
     Exact phrase only, same ``_norm`` as pack match. Does not grow an intent
     cascade. Cortex L1 must not green these to raise coverage.
     """
-    if not is_uncertified_paraphrase(question):
+    from dms_executor.demo_grants import is_demo_space
+
+    if not is_demo_space(space_id) or not is_uncertified_paraphrase(question):
         return None
     env = build_abstain(
         reason="abstain",
@@ -535,7 +412,7 @@ def lookup_pack_metric(
 ) -> PackMetric | None:
     """Return the pack metric when the phrase matches and grants cover it.
 
-    The phrase set is the ten base metrics plus the score-pack allowlist.
+    The phrase set is the ten in-code base metrics (``PACK_METRICS``).
     A Space that does not grant every table the SQL names is not a hit here
     (Warehouse Ops vs suppliers). ``maybe_pack_ask`` names that as ``grants
     fail`` instead of treating it as no match. Column presence is Cortex's
@@ -555,79 +432,6 @@ def lookup_pack_metric(
     if gap:
         return None
     return hit
-
-
-def _curated_pack_path() -> Path:
-    return _score_fixture_dir() / "questions.yaml"
-
-
-def _load_l0_norms() -> frozenset[str]:
-    """Normalised curated_ceo questions whose expect is l0.
-
-    A missing or unreadable file means this process cannot tell a curated l0
-    ask from any other question. An empty result is not cached.
-    """
-    doc, err = _read_pack_file(_curated_pack_path(), _require_question_list)
-    if err or doc is None:
-        return frozenset()
-    norms: set[str] = set()
-    for row in doc.get("questions") or []:
-        if str(row.get("expect") or "").lower() != "l0":
-            continue
-        n = _norm(str(row.get("question") or ""))
-        if n:
-            norms.add(n)
-    return frozenset(norms)
-
-
-curated_l0_question_norms = _HitCache(_load_l0_norms)
-
-
-def is_curated_l0_without_pack_metric(question: str) -> bool:
-    """True when a curated l0 ask is absent from the exact pack (step 1 miss)."""
-    if match_pack_phrase(question) is not None:
-        return False
-    n = _norm(question)
-    return bool(n) and n in curated_l0_question_norms()
-
-
-def curated_pack_metric_miss(
-    question: str,
-    *,
-    space_id: str | None = None,
-    session_id: str | None = None,
-) -> dict[str, Any]:
-    """Named ABSTAIN for step 1: exact-match / pack-metric miss.
-
-    The exact pack (base metrics plus the score-pack allowlist) has no phrase
-    for this curated l0 question. ``cq_sku_count`` is on that allowlist, so
-    this miss is a still-unregistered phrase. The rendered text must not be
-    a generic generative abstain.
-    """
-    text = (
-        "exact-match miss: pack-metric miss. "
-        "The exact pack has no metric for this curated question, "
-        "so the pack lookup did not match. "
-        "This is not a generic generative abstain."
-    )
-    env = build_abstain(
-        reason="abstain",
-        question=question,
-        stage="demo_pack",
-        answer_id="ans_curated_step",
-        text=text,
-        values=[],
-        rows=[],
-        sql_used=None,
-        assumptions=["exact-match miss", "pack-metric miss"],
-        as_of=_as_of(),
-        space_id=space_id,
-        session_id=session_id,
-        ask_mode="live",
-        route="abstain",
-    )
-    assert_envelope_valid(env)
-    return _stamp_l1(env)
 
 
 def _curated_step_refusal(
@@ -684,11 +488,7 @@ def envelope_from_pack_submit(
     receipt = (audit_id or "").strip() or (str(run_id).strip() if run_id else "")
     if not receipt:
         receipt = f"cortex_submit_{metric.metric_id}"
-    text = f"Found {len(out_rows)} row(s)."
-    if out_rows:
-        text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={v}" for k, v in row.items()) for row in out_rows[:12]
-        )
+    text = found_rows_text(out_rows)
     env = build_answer_envelope(
         answer_id=f"ans_{metric.metric_id}",
         text=text,
@@ -708,6 +508,7 @@ def envelope_from_pack_submit(
         question=question,
         audit_id=receipt,
         grounded_tables=list(metric.tables),
+        run_id=str(run_id) if run_id else "",
     )
     assert_envelope_valid(env)
     return _stamp_l1(env)
@@ -736,6 +537,53 @@ def _grant_miss_code(
     return None
 
 
+#: F-TBD-118: the pack SQL runs on Cortex's file, and DMS was not told which one.
+PACK_LAKE_UNNAMED = "unverified_join:check_unavailable:engine_lake_not_named"
+
+
+def pack_recheck_reason(
+    sql: str,
+    *,
+    lake: Path | None,
+    grantable: set[str] | None,
+    dialect: str | None,
+) -> str | None:
+    """PACK-DOOR-RECHECK-01 (F-TBD-118): why this pack SQL may not serve today, or None.
+
+    ``lake`` is the file ``submit`` executes the SQL on: Cortex's warehouse,
+    not the DMS seed. Callers resolve it with ``warehouse_identity.executed_lake``.
+    Both checks read that one file, because a clean DMS seed proves nothing
+    about a padded engine lake (they are different files unless the operator
+    made them one).
+
+    1. Rule 16 over the demo links measured on this lake (``demo_join_reason``,
+       the generative door's own call, cached per lake state). A join over a
+       link ``verify()`` found broken is ``unverified_join:link ... is not
+       verified``.
+    2. The clause-1 family (``missing_filter_value_reason``): a filter value
+       absent from the lake is ``value_not_found``. Later members of that
+       family reach this door through the same call.
+
+    No check is a pass. An unnamed or missing file is ``PACK_LAKE_UNNAMED``,
+    and a check that cannot finish is ``unverified_join:check_unavailable``.
+    A clean lake returns None and the pack serves as before.
+    """
+    from dms_executor.generative_ask import demo_join_reason, join_check_unavailable
+    from dms_executor.stated_values import missing_filter_value_reason
+
+    if lake is None or not Path(lake).is_file():
+        return PACK_LAKE_UNNAMED
+    path = Path(lake)
+    allowed = set(grantable or ())
+    try:
+        why = demo_join_reason(sql, warehouse=path, grantable=allowed)
+        if why:
+            return why
+        return missing_filter_value_reason(sql, path, grantable=allowed, dialect=dialect)
+    except Exception as exc:  # noqa: BLE001 - a check we cannot finish proves nothing
+        return join_check_unavailable(exc)
+
+
 def maybe_pack_ask(
     question: str,
     *,
@@ -746,13 +594,26 @@ def maybe_pack_ask(
     submit: Callable[[str], Any] | None = None,
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
     dialect: str | None = None,
+    lake: Path | None = None,
 ) -> dict[str, Any] | None:
     """L1 envelope when the demo pack matches and Cortex executed the SQL.
 
     Missing submit/ledger does not fall back to local DuckDB (F83). A phrase
     match whose grants, Cortex SQL, or ledger step fails is a named ABSTAIN.
     None means the phrase did not match, so a later lane may run.
+
+    A customer Space never reaches this pack. None there is not a phrase miss
+    the caller should treat as a demo abstain; the customer's own lanes run.
+
+    ``lake`` is the file ``submit`` runs the SQL on (Cortex's warehouse). Rule
+    16 and the filter-value probe read it, and a pack SQL either check refuses
+    is a named ABSTAIN (``pack_recheck_reason``). None means DMS cannot name
+    that file, and the pack never stamps L1 on a file nobody checked.
     """
+    from dms_executor.demo_grants import is_demo_space
+
+    if not is_demo_space(space_id):
+        return None
     phrase = match_pack_phrase(question, tables=tables)
     if phrase is None:
         return None
@@ -785,6 +646,22 @@ def maybe_pack_ask(
             session_id=session_id,
             grant_code=_grant_miss_code(gap, phrase, grantable, dialect),
         )
+    # PACK-DOOR-RECHECK-01 (F-TBD-118): a certified phrase is not a proof that
+    # today's lake still holds it. The pack used to submit and stamp L1 with no
+    # data check, so a join over a link verify() had already measured broken (an
+    # orphan 'WH-A ' key) served a short list under the governed badge. The
+    # checks the generative and VQ doors run decide here too, on the SQL that
+    # would be submitted. A reason is a named ABSTAIN, never L1.
+    why = pack_recheck_reason(
+        hit.sql,
+        lake=lake,
+        grantable=grantable,
+        dialect=dialect,
+    )
+    if why:
+        from dms_executor.generative_ask import path_miss_envelope
+
+        return path_miss_envelope(question, why, space_id=space_id, session_id=session_id)
     if submit is None or ledger_append is None:
         return _curated_step_refusal(
             question, "Cortex SQL fail", space_id=space_id, session_id=session_id

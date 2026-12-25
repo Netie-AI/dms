@@ -74,7 +74,7 @@
         "space_id": null,
         "sql_used": "SELECT s.country, ROUND(SUM(i.quantity_kg * i.unit_cost_myr), 2) AS total_spend_myr FROM inventory AS i JOIN suppliers AS s ON i.supplier_id = s.supplier_id GROUP BY s.country ORDER BY total_spend_myr DESC, s.country ASC",
         "suggestions": [],
-        "text": "Found 3 row(s).\n  - country=MY, total_spend_myr=20516.0\n  - country=SG, total_spend_myr=7524.0\n  - country=TH, total_spend_myr=1800.0",
+        "text": "Found 3 row(s).\n  - country=MY, total_spend_myr=20516\n  - country=SG, total_spend_myr=7524\n  - country=TH, total_spend_myr=1800",
         "values": [
           {
             "id": "v0",
@@ -176,7 +176,7 @@
         "space_id": null,
         "sql_used": "SELECT category, ROUND(SUM(quantity_kg * unit_cost_myr), 2) AS stock_value_myr FROM inventory GROUP BY category ORDER BY stock_value_myr DESC, category ASC",
         "suggestions": [],
-        "text": "Found 4 row(s).\n  - category=CHEMICALS, stock_value_myr=1800.0\n  - category=PACKAGING, stock_value_myr=15015.0\n  - category=PARTS, stock_value_myr=7209.0\n  - category=RAW, stock_value_myr=5816.0",
+        "text": "Found 4 row(s).\n  - category=CHEMICALS, stock_value_myr=1800\n  - category=PACKAGING, stock_value_myr=15015\n  - category=PARTS, stock_value_myr=7209\n  - category=RAW, stock_value_myr=5816",
         "values": [
           {
             "id": "v0",
@@ -416,7 +416,7 @@
         "space_id": null,
         "sql_used": "SELECT location_code, ROUND(100.0 * current_load_kg / capacity_kg, 1) AS pct_used FROM locations",
         "suggestions": [],
-        "text": "Found 5 row(s).\n  - location_code=WH-A, pct_used=72.0\n  - location_code=WH-B, pct_used=56.3\n  - location_code=WH-C, pct_used=96.7\n  - location_code=WH-D, pct_used=25.8\n  - location_code=WH-E, pct_used=97.8",
+        "text": "Found 5 row(s).\n  - location_code=WH-A, pct_used=72\n  - location_code=WH-B, pct_used=56.3\n  - location_code=WH-C, pct_used=96.7\n  - location_code=WH-D, pct_used=25.8\n  - location_code=WH-E, pct_used=97.8",
         "values": [
           {
             "id": "v0",
@@ -525,7 +525,7 @@
         "space_id": null,
         "sql_used": "SELECT sku, SUM(quantity_kg) AS total_sold_kg FROM transactions WHERE txn_type = 'outbound' GROUP BY sku ORDER BY total_sold_kg DESC, sku ASC LIMIT 3",
         "suggestions": [],
-        "text": "Found 3 row(s).\n  - sku=SKU-ALPHA, total_sold_kg=2700.0\n  - sku=SKU-BETA, total_sold_kg=950.0\n  - sku=SKU-EPSILON, total_sold_kg=900.0",
+        "text": "Found 3 row(s).\n  - sku=SKU-ALPHA, total_sold_kg=2700\n  - sku=SKU-BETA, total_sold_kg=950\n  - sku=SKU-EPSILON, total_sold_kg=900",
         "values": [
           {
             "id": "v0",
@@ -706,7 +706,7 @@
         "space_id": null,
         "sql_used": "SELECT i.sku, i.quantity_kg FROM inventory i JOIN locations l ON i.location_id = l.location_id WHERE i.quantity_kg < i.reorder_level_kg AND i.reorder_level_kg > 0 AND l.location_code = 'WH-A' ORDER BY i.quantity_kg ASC",
         "suggestions": [],
-        "text": "Found 1 row(s).\n  - sku=RS622XKR, quantity_kg=80.0",
+        "text": "Found 1 row(s).\n  - sku=RS622XKR, quantity_kg=80",
         "values": [
           {
             "id": "v0",
@@ -798,7 +798,7 @@
         "space_id": null,
         "sql_used": "SELECT category, ROUND(SUM(quantity_kg * unit_cost_myr), 2) AS stock_value_myr FROM inventory GROUP BY category ORDER BY stock_value_myr DESC, category ASC",
         "suggestions": [],
-        "text": "Found 4 row(s).\n  - category=CHEMICALS, stock_value_myr=1800.0\n  - category=PACKAGING, stock_value_myr=15015.0\n  - category=PARTS, stock_value_myr=7209.0\n  - category=RAW, stock_value_myr=5816.0",
+        "text": "Found 4 row(s).\n  - category=CHEMICALS, stock_value_myr=1800\n  - category=PACKAGING, stock_value_myr=15015\n  - category=PARTS, stock_value_myr=7209\n  - category=RAW, stock_value_myr=5816",
         "values": [
           {
             "id": "v0",
@@ -906,7 +906,7 @@
         "space_id": null,
         "sql_used": "SELECT l.location_code, SUM(s.cost_myr) AS total_cost_myr FROM shipments s JOIN locations l ON s.destination_location_id = l.location_id GROUP BY l.location_code",
         "suggestions": [],
-        "text": "Found 4 row(s).\n  - location_code=WH-A, total_cost_myr=540.0\n  - location_code=WH-B, total_cost_myr=1130.0\n  - location_code=WH-C, total_cost_myr=190.0\n  - location_code=WH-D, total_cost_myr=460.0",
+        "text": "Found 4 row(s).\n  - location_code=WH-A, total_cost_myr=540\n  - location_code=WH-B, total_cost_myr=1130\n  - location_code=WH-C, total_cost_myr=190\n  - location_code=WH-D, total_cost_myr=460",
         "values": [
           {
             "id": "v0",
@@ -1006,7 +1006,7 @@
         "space_id": null,
         "sql_used": "SELECT s.country, ROUND(SUM(i.quantity_kg * i.unit_cost_myr), 2) AS total_spend_myr FROM inventory AS i JOIN suppliers AS s ON i.supplier_id = s.supplier_id GROUP BY s.country ORDER BY total_spend_myr DESC, s.country ASC",
         "suggestions": [],
-        "text": "Found 3 row(s).\n  - country=MY, total_spend_myr=20516.0\n  - country=SG, total_spend_myr=7524.0\n  - country=TH, total_spend_myr=1800.0",
+        "text": "Found 3 row(s).\n  - country=MY, total_spend_myr=20516\n  - country=SG, total_spend_myr=7524\n  - country=TH, total_spend_myr=1800",
         "values": [
           {
             "id": "v0",
@@ -1106,7 +1106,7 @@
         "space_id": null,
         "sql_used": "SELECT c.category, ROUND(SUM(t.quantity_kg * t.unit_cost_myr), 2) AS sales_value_myr FROM transactions t JOIN (SELECT DISTINCT sku, category FROM inventory) c ON t.sku = c.sku WHERE t.txn_type = 'outbound' GROUP BY c.category ORDER BY sales_value_myr DESC, c.category ASC LIMIT 3",
         "suggestions": [],
-        "text": "Found 3 row(s).\n  - category=PACKAGING, sales_value_myr=13982.5\n  - category=PARTS, sales_value_myr=4077.0\n  - category=RAW, sales_value_myr=4955.0",
+        "text": "Found 3 row(s).\n  - category=PACKAGING, sales_value_myr=13982.5\n  - category=PARTS, sales_value_myr=4077\n  - category=RAW, sales_value_myr=4955",
         "values": [
           {
             "id": "v0",
@@ -3263,7 +3263,7 @@
         "space_id": null,
         "sql_used": "SELECT location_code, ROUND(100.0 * current_load_kg / capacity_kg, 1) AS pct_used FROM locations",
         "suggestions": [],
-        "text": "Found 5 row(s).\n  - location_code=WH-A, pct_used=72.0\n  - location_code=WH-B, pct_used=56.3\n  - location_code=WH-C, pct_used=96.7\n  - location_code=WH-D, pct_used=25.8\n  - location_code=WH-E, pct_used=97.8",
+        "text": "Found 5 row(s).\n  - location_code=WH-A, pct_used=72\n  - location_code=WH-B, pct_used=56.3\n  - location_code=WH-C, pct_used=96.7\n  - location_code=WH-D, pct_used=25.8\n  - location_code=WH-E, pct_used=97.8",
         "values": [
           {
             "id": "v0",
@@ -3430,7 +3430,7 @@
         "space_id": null,
         "sql_used": "SELECT i.sku, i.quantity_kg FROM inventory i JOIN locations l ON i.location_id = l.location_id WHERE i.quantity_kg < i.reorder_level_kg AND i.reorder_level_kg > 0 AND l.location_code = 'WH-A' ORDER BY i.quantity_kg ASC",
         "suggestions": [],
-        "text": "Found 1 row(s).\n  - sku=RS622XKR, quantity_kg=80.0",
+        "text": "Found 1 row(s).\n  - sku=RS622XKR, quantity_kg=80",
         "values": [
           {
             "id": "v0",
@@ -4780,7 +4780,7 @@
         "space_id": null,
         "sql_used": "SELECT c.category, ROUND(SUM(t.quantity_kg * t.unit_cost_myr), 2) AS sales_value_myr FROM transactions t JOIN (SELECT DISTINCT sku, category FROM inventory) c ON t.sku = c.sku WHERE t.txn_type = 'outbound' GROUP BY c.category ORDER BY sales_value_myr DESC, c.category ASC LIMIT 3",
         "suggestions": [],
-        "text": "Found 3 row(s).\n  - category=PACKAGING, sales_value_myr=13982.5\n  - category=PARTS, sales_value_myr=4077.0\n  - category=RAW, sales_value_myr=4955.0",
+        "text": "Found 3 row(s).\n  - category=PACKAGING, sales_value_myr=13982.5\n  - category=PARTS, sales_value_myr=4077\n  - category=RAW, sales_value_myr=4955",
         "values": [
           {
             "id": "v0",

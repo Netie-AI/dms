@@ -34,7 +34,7 @@ from dms_core.control_plane.onto_data import (
 )
 from dms_executor import Executor
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse
-from dms_executor.envelope import assert_envelope_valid
+from dms_executor.envelope import assert_envelope_valid, cell_text
 from dms_executor.manifest import ManifestMinter, SessionAcl
 
 ISSUED_KEY = "ov_issuedgrainkey0001"
@@ -317,7 +317,7 @@ def test_issued_key_answers_grouped_by_the_model_named_grains(
     for row in rows:
         assert f"location_location_id={row['location_location_id']}" in text
         assert f"product_sku={row['product_sku']}" in text
-        assert f"shipping_cost_myr={row['shipping_cost_myr']}" in text
+        assert f"shipping_cost_myr={cell_text(row['shipping_cost_myr'])}" in text
     # Exactly the two readings, each with the issued key and role=grain.
     assert len(ov.requests) == 2
     for call in ov.requests:

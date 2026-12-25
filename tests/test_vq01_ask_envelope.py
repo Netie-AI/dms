@@ -245,16 +245,7 @@ def _cleanup_live_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_chat_ask_post_categoty_certified_oracle_ranks(
     minter: ManifestMinter, monkeypatch: pytest.MonkeyPatch, question: str
 ) -> None:
-    """POST /v1/chat/ask: the certified VQ-01 answer, named as a price of #527.
-
-    JOIN-HOLE-01 (#527, routed P0): a demo Space's joins now meet rule 16
-    against the demo pack's declared ontology. Rule 16 refuses a derived table
-    over a join wholesale, and VQ-01's SQL joins transactions to
-    (SELECT DISTINCT sku, category FROM inventory). This certified answer served
-    L0_CERTIFIED with the oracle ranks on the parent and now abstains. Named,
-    not widened (orchestrator ruling); whether a certified demo answer is
-    exempt is a founder decision (#417 DEMO-SCOPE-01).
-    """
+    """POST /v1/chat/ask — synonym phrases stay L0 with corrected warehouse ranks."""
     cortex = _StubCortex(_certified_response(_ORACLE_RANKS, sql=_CERTIFIED_SQL))
     client = _live_client(minter, monkeypatch, cortex)
     body = client.post(
@@ -262,23 +253,30 @@ def test_chat_ask_post_categoty_certified_oracle_ranks(
         json={"question": question, "session_id": "ses_vq01"},
     ).json()
 
-    assert body["badge"] == "ABSTAIN", (body["badge"], body.get("text"))
-    assert body["abstained"] is True and body["rows"] == [] and body["values"] == []
-    assert "unverified_join:derived_table_over_join" in str(body.get("text") or "") + " ".join(
-        str(a) for a in body.get("assumptions") or []
-    ), (body.get("text"), body.get("assumptions"))
+    assert_vq01_category_sales_envelope(body)
+    assert body["badge"] == "L0_CERTIFIED"
+    assert body["audit_id"] == "aud_vq01_http"
     assert len(cortex.asks) == 1
     assert cortex.asks[0].question == question
+    sql = (body.get("sql_used") or "").lower()
+    assert "distinct" in sql
     _cleanup_live_env(monkeypatch)
 
 
 def test_exact_categoty_pack_miss_does_not_fall_through_to_query_skill(
     minter: ManifestMinter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Allowlisted exact phrase plus a dead submit is a named pack refusal.
+    """An exact pack phrase plus a dead submit is a named pack refusal.
 
-    query_skill must not run and must not be upgraded to L0/L1.
+    query_skill must not run and must not be upgraded to L0/L1. GOLD-LEAK-01:
+    the phrase was the graded "show top 3 categoty sales", a pack phrase only
+    because the ask path read the scoring fixture; now an in-code base metric.
     """
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    # F-TBD-118: the pack rechecks the file its SQL would run on before submit.
+    # Named here, so the dead submit (not an unnamed file) is what refuses.
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(ensure_demo_warehouse(None)))
     cortex = _StubCortex(
         _certified_response(
             _ORACLE_RANKS,
@@ -291,7 +289,7 @@ def test_exact_categoty_pack_miss_does_not_fall_through_to_query_skill(
     client = _live_client(minter, monkeypatch, cortex)
     body = client.post(
         "/v1/chat/ask",
-        json={"question": "show top 3 categoty sales", "session_id": "ses_vq01_l2"},
+        json={"question": "What is total stock value by category?", "session_id": "ses_vq01_l2"},
     ).json()
 
     assert_envelope_valid(body)

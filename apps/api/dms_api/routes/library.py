@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 import psycopg
@@ -11,6 +11,7 @@ from dms_core.control_plane.session import set_tenant_context
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from dms_api.auth_sso import bound_tenant_id
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import (
@@ -34,40 +35,63 @@ def _hide_offline_fixtures(settings: SettingsDep) -> bool:
     return settings.dms_ask_mode == "live" and not settings.database_url
 
 
+def _bound_space_id(space_id: object) -> str | None:
+    """A Space id is a string, or absent.
+
+    ``Query(None)`` is the FastAPI default object. It is truthy, and ``UUID()``
+    then raises AttributeError only when DATABASE_URL is set.
+    """
+    if space_id is None:
+        return None
+    if isinstance(space_id, str):
+        return space_id
+    raise TypeError("space_id")
+
+
+def _demo_sources() -> list[dict[str, Any]]:
+    """Offline fixture tree so Library is usable without Postgres."""
+    return [
+        {
+            "id": "src_q3_sales",
+            "kind": "xlsx",
+            "ref": "Finance/workbooks/sales_q3.xlsx",
+            "scope": "team",
+            "space_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+            "space_name": "Finance",
+        },
+        {
+            "id": "src_q3_inv",
+            "kind": "csv",
+            "ref": "Finance/csv/inventory_snapshot.csv",
+            "scope": "team",
+            "space_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+            "space_name": "Finance",
+        },
+        {
+            "id": "src_company_gl",
+            "kind": "csv",
+            "ref": "Company/finance/gl_export.csv",
+            "scope": "company",
+            "space_id": None,
+            "space_name": None,
+        },
+    ]
+
+
 def _list_sources(settings: SettingsDep, *, space_id: str | None = None) -> list[dict[str, Any]]:
+    space_id = _bound_space_id(space_id)
     if not settings.database_url:
-        # Offline fixture tree so Library is usable without Postgres.
-        sources: list[dict[str, Any]] = [
-            {
-                "id": "src_q3_sales",
-                "kind": "xlsx",
-                "ref": "Finance/workbooks/sales_q3.xlsx",
-                "scope": "team",
-                "space_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
-                "space_name": "Finance",
-            },
-            {
-                "id": "src_q3_inv",
-                "kind": "csv",
-                "ref": "Finance/csv/inventory_snapshot.csv",
-                "scope": "team",
-                "space_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
-                "space_name": "Finance",
-            },
-            {
-                "id": "src_company_gl",
-                "kind": "csv",
-                "ref": "Company/finance/gl_export.csv",
-                "scope": "company",
-                "space_id": None,
-                "space_name": None,
-            },
-        ]
+        # Another company does not see this install's demo files. Flag off,
+        # bound_tenant_id is the deployment tenant, so the list is unchanged.
+        if bound_tenant_id(settings.dms_tenant_id) != settings.dms_tenant_id:
+            sources: list[dict[str, Any]] = []
+        else:
+            sources = _demo_sources()
         if _hide_offline_fixtures(settings):
             sources = [s for s in sources if s.get("space_id")]
     else:
         with psycopg.connect(settings.database_url) as conn:
-            set_tenant_context(conn, settings.dms_tenant_id, role="viewer")
+            set_tenant_context(conn, bound_tenant_id(settings.dms_tenant_id), role="viewer")
             if space_id:
                 rows = conn.execute(
                     """
@@ -77,7 +101,7 @@ def _list_sources(settings: SettingsDep, *, space_id: str | None = None) -> list
                      WHERE d.tenant_id = %s AND d.space_id = %s::uuid
                      ORDER BY d.created_at DESC
                     """,
-                    (UUID(settings.dms_tenant_id), UUID(space_id)),
+                    (UUID(bound_tenant_id(settings.dms_tenant_id)), UUID(space_id)),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -88,7 +112,7 @@ def _list_sources(settings: SettingsDep, *, space_id: str | None = None) -> list
                      WHERE d.tenant_id = %s
                      ORDER BY d.created_at DESC
                     """,
-                    (UUID(settings.dms_tenant_id),),
+                    (UUID(bound_tenant_id(settings.dms_tenant_id)),),
                 ).fetchall()
             conn.commit()
         sources = [
@@ -104,13 +128,26 @@ def _list_sources(settings: SettingsDep, *, space_id: str | None = None) -> list
         ]
     if space_id:
         sources = [s for s in sources if s.get("space_id") == space_id]
+    from dms_core.control_plane.connect_grants import (
+        sources_for_space,
+        sql_source_bind_enabled,
+    )
+
+    # Flag off: the list above is the whole answer. On, a studio SQL land
+    # that Postgres did not persist still shows, and a row already listed
+    # is not repeated.
+    if sql_source_bind_enabled() and space_id:
+        seen = {str(s.get("id")) for s in sources}
+        for row in sources_for_space(space_id):
+            if str(row["id"]) not in seen:
+                sources.append(row)
     return sources
 
 
 @router.get("/sources")
 def list_sources(
     settings: SettingsDep,
-    space_id: str | None = Query(None),
+    space_id: Annotated[str | None, Query()] = None,
 ) -> list[dict[str, Any]]:
     return _list_sources(settings, space_id=space_id)
 
@@ -164,7 +201,7 @@ def data_map(
             "Postgres sources empty — set DATABASE_URL (compose postgres) "
             "for control-plane sources."
         )
-    return {
+    body: dict[str, Any] = {
         "sources": sources,
         "bronze_tables": bronze,
         "warehouse_tables": warehouse,
@@ -172,6 +209,12 @@ def data_map(
         "note": " ".join(notes),
         "space_id": space_id,
     }
+    # READY-04. Flag off: the key is absent and the body matches the return above.
+    from dms_core.control_plane.ready_flow import candidate_public, joins_enabled
+
+    if joins_enabled():
+        body["join_candidates"] = candidate_public()
+    return body
 
 
 @router.get("/tree")

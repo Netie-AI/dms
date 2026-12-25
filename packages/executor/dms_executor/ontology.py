@@ -65,6 +65,7 @@ that only inside ``packages/executor`` - and because a semantic layer that
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -91,6 +92,17 @@ NO_SILENT_PAD = "missing groups not zero-padded"
 def onto_from_data_enabled() -> bool:
     """True only when ``DMS_ONTO_FROM_DATA`` is the digit 1. Unset is off."""
     return os.environ.get("DMS_ONTO_FROM_DATA", "0").strip() == "1"
+
+
+def onto_one_view_enabled() -> bool:
+    """ONTO-STORE-01: one ontology view on the ask path. Digit 1 only; unset is off.
+
+    Off, ``DMS_ONTO_FROM_DATA=1`` reads approved items only and the Space's
+    derived source ontology is never loaded (the two stores are exclusive). On
+    (with ``DMS_ONTO_FROM_DATA=1``), the derived ontology is the base and the
+    approved items are laid over it.
+    """
+    return os.environ.get("DMS_ONTO_ONE_VIEW", "0").strip() == "1"
 
 
 def _grain_ai_on() -> bool:
@@ -175,6 +187,9 @@ class ObjectType:
     #: surrogate can be unique while the business entity is duplicated under
     #: two ids; verify() checks this claim too. Declared, never profiled.
     business_key: tuple[str, ...] = ()
+    #: ID-LABEL-01: the column that names one (``name`` beside ``warehouse_id``).
+    #: Set by a steward-approved object item only. Declared, never inferred.
+    label: str = ""
 
 
 def _same_columns(a: Sequence[str], b: Sequence[str]) -> bool:
@@ -220,6 +235,14 @@ class Measure:
     # not a guarantee today.
     additive: bool = True
     description: str = ""
+    # Steward-edited phrases. The compiler does not read them. Ranking does,
+    # and only when DMS_NO_WORD_RULES is on. Empty stays off the catalog.
+    synonyms: tuple[str, ...] = ()
+    #: F-TBD-110 (amendment 2026-12-03d): alias groups, per column, that name one
+    #: concept in each lake's encoding (``txn_type``: ``('OUT', 'outbound')``). Data,
+    #: load-checked against ``expression`` by ``stated_values.check_value_groups``; the
+    #: filter-value check of an ask over this ontology asks one stored member per group.
+    value_groups: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = ()
 
 
 @dataclass
@@ -415,6 +438,9 @@ def resolve_grain_object(onto: Ontology, grain: str) -> str | None:
 
 _REL_FROM = re.compile(r"\b(?:from|join)\s+([a-zA-Z_][\w.]*)", re.I)
 
+#: ID-LABEL-01: a declared label is one plain column name.
+_LABEL_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+
 
 def _bare_table(name: str) -> str:
     n = str(name or "").strip().strip('"').strip("`").strip("[]").lower()
@@ -526,8 +552,11 @@ class Ontology:
         *,
         truncated: bool = False,
         business_key: Sequence[str] | None = None,
+        label: str = "",
     ) -> None:
-        self.objects[name] = ObjectType(name, relation, tuple(key), tuple(business_key or ()))
+        self.objects[name] = ObjectType(
+            name, relation, tuple(key), tuple(business_key or ()), label
+        )
         if truncated:
             self.truncated[name] = True
         else:
@@ -585,6 +614,8 @@ class Ontology:
         *,
         additive: bool = True,
         description: str = "",
+        synonyms: Sequence[str] | None = None,
+        value_groups: Mapping[str, Sequence[Sequence[str]]] | None = None,
     ) -> None:
         """Reject a measure at authoring time if its grain is not an object.
 
@@ -597,19 +628,54 @@ class Ontology:
                 f"measure {name!r} declares grain {grain!r}, which is not an object type. "
                 "A measure with no grain cannot be protected from fan-out."
             )
-        self.measures[name] = Measure(name, grain, expression, additive, description)
+        phrases = tuple(
+            " ".join(str(item or "").split())
+            for item in (synonyms or ())
+            if " ".join(str(item or "").split())
+        )
+        groups: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = ()
+        if value_groups:
+            from dms_executor.stated_values import check_value_groups
+
+            # A declaration the expression does not bear out is ignored, not trusted.
+            groups = check_value_groups(expression, value_groups)
+        self.measures[name] = Measure(
+            name, grain, expression, additive, description, phrases, groups
+        )
 
     @classmethod
-    def from_store(cls, items: Sequence[Mapping[str, Any]] | None = None) -> Ontology:
+    def from_store(
+        cls,
+        items: Sequence[Mapping[str, Any]] | None = None,
+        *,
+        base: Ontology | None = None,
+    ) -> Ontology:
         """Ontology of approved items only. Proposed and revoked are absent.
 
+        ``base`` (ONTO-STORE-01, ``DMS_ONTO_ONE_VIEW``): start from a copy of the
+        Space's derived source ontology and lay the approved items over it, so
+        one view holds both. An approved item with the same name replaces the
+        derived one. The result is unverified; the ask path measures it.
+
         Does not call ``demo_ontology`` and does not read ``SUPPLY_CHAIN_GRAINS``.
+        ``DMS_ONTO_SPACE_SCOPE`` off reads every approved item. On, the items
+        are the Space bound on the ask, plus a steward-marked tenant-wide
+        version (``space_id`` null and provenance ``tenant_wide`` true).
         """
         if items is None:
-            from dms_core.control_plane.onto_data import ontology_data_store
+            from dms_core.control_plane.onto_data import (
+                ask_space_id,
+                onto_space_scope_enabled,
+                ontology_data_store,
+            )
 
-            items = ontology_data_store().approved_items()
-        onto = cls()
+            store = ontology_data_store()
+            if onto_space_scope_enabled():
+                items = store.approved_items(ask_space_id())
+            else:
+                items = store.approved_items()
+        onto = copy.deepcopy(base) if base is not None else cls()
+        onto.verified = False
         served: list[str] = []
         approved = [row for row in items if str(row.get("status") or "") == "approved"]
         for kind in ("object", "grain", "link", "measure", "pii"):
@@ -621,6 +687,11 @@ class Ontology:
                     if isinstance(item_id, str):
                         served.append(item_id)
                     _remember_approved(onto, row)
+        # ONTO-CONFIRM-UX-01: a steward's non_personal tag clears a column for the
+        # F-TBD-124 value listing. It serves no figure, so it is not a served id.
+        for row in approved:
+            if str(row.get("kind") or "") == "non_personal":
+                _apply_stored_item(onto, row)
         onto.__dict__["_served_ids"] = tuple(served)
         return onto
 
@@ -812,6 +883,62 @@ class Ontology:
             f"{obj.name} would be counted more than once",
         )
 
+    def _orphan_decision(
+        self,
+        con: Any,
+        link: LinkType,
+        *,
+        orphan_rows: int,
+        orphan_keys: int,
+        parent_unique: bool,
+    ) -> str | None:
+        """``use`` discloses the orphans. ``hold`` asks the steward. None keeps fk_intact.
+
+        Flag off returns None before any extra read, so the refusal text stays
+        the one verify() already writes.
+        """
+        from dms_executor.join_flags import fk_orphan_disclose_enabled, orphan_threshold_ratio
+
+        if not fk_orphan_disclose_enabled():
+            return None
+        threshold = orphan_threshold_ratio()
+        if threshold <= 0:
+            return None
+        child = self.objects[link.from_object]
+        try:
+            child_rows = int(
+                con.execute(f"SELECT COUNT(*) FROM {child.relation}").fetchone()[0] or 0
+            )
+        except Exception:  # noqa: BLE001 - unreadable child stays the old refusal
+            return None
+        if child_rows <= 0:
+            return None
+        ratio = orphan_rows / child_rows
+        leaf = link.from_object.rsplit(".", 1)[-1]
+        parent_leaf = link.to_object.rsplit(".", 1)[-1]
+        info = {
+            "orphan_rows": orphan_rows,
+            "orphan_keys": orphan_keys,
+            "child_rows": child_rows,
+            "ratio": ratio,
+            "threshold": threshold,
+            "child": link.from_object,
+            "parent": link.to_object,
+            "child_leaf": leaf,
+            "parent_leaf": parent_leaf,
+            "line": (
+                f"{orphan_rows} {leaf} rows reference a missing parent "
+                "and are excluded by the join"
+            ),
+        }
+        if ratio < threshold and parent_unique:
+            self.__dict__.setdefault("_orphan_links", {})[link.name] = info
+            return "use"
+        if ratio >= threshold:
+            self.__dict__.setdefault("_orphan_holds", {})[link.name] = info
+            return "hold"
+        return None
+
     def verify(self, con: Any) -> list[Violation]:
         """Execute every claim. Nothing may be used until this has passed.
 
@@ -850,6 +977,11 @@ class Ontology:
                 violations.append(
                     Violation("relation_readable", obj.name, f"{type(exc).__name__}: {exc}")
                 )
+                continue
+            if not obj.key:
+                # No primary key was declared, so there is no row-identity
+                # claim. Links are measured below. Flag off never builds
+                # an object with an empty key.
                 continue
             cols = ", ".join(_ident(c) for c in obj.key)
             nulls = " OR ".join(f"{_ident(c)} IS NULL" for c in obj.key)
@@ -973,6 +1105,43 @@ class Ontology:
                 )
                 continue
             if orphan_rows:
+                # BIRD-FK-ORPHANS-01. Flag off, or a steward ratio of 0, keeps
+                # the refusal below. A ratio the steward set can disclose a
+                # small orphan set, or hold the link for a reconfirm.
+                decision = self._orphan_decision(
+                    con,
+                    link,
+                    orphan_rows=int(orphan_rows),
+                    orphan_keys=int(orphan_keys),
+                    parent_unique=int(pn) == int(pdistinct),
+                )
+                if decision == "use":
+                    self.links[name] = LinkType(
+                        link.name,
+                        link.from_object,
+                        link.from_columns,
+                        link.to_object,
+                        link.to_columns,
+                        "many_to_one",
+                        1,
+                        link.one_to_one,
+                    )
+                    continue
+                if decision == "hold":
+                    info = (self.__dict__.get("_orphan_holds") or {}).get(name) or {}
+                    violations.append(
+                        Violation(
+                            "fk_orphan_hold",
+                            name,
+                            f"{link.from_object} -> {link.to_object}: "
+                            f"{int(info.get('orphan_rows') or orphan_rows)} rows "
+                            f"({int(info.get('orphan_keys') or orphan_keys)} distinct keys) "
+                            f"of {int(info.get('child_rows') or 0)} reference a missing "
+                            "parent. Above the steward threshold, so the link is not "
+                            "approved.",
+                        )
+                    )
+                    continue
                 # Do not set cardinality. A unique parent with missing keys is
                 # not a safe many-to-one: LEFT JOIN would misattribute the
                 # orphans (named groups shrink, the unmatched bucket grows,
@@ -2041,8 +2210,8 @@ def _payload_columns(payload: Mapping[str, Any]) -> set[str]:
             if isinstance(attr, str) and attr.strip():
                 cols.add(attr.strip().casefold())
             elif isinstance(attr, dict):
-                for field in ("source_column", "column", "name"):
-                    val = attr.get(field)
+                for col_key in ("source_column", "column", "name"):
+                    val = attr.get(col_key)
                     if isinstance(val, str) and val.strip():
                         cols.add(val.strip().casefold())
                         break
@@ -2102,11 +2271,15 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
         if not name or not relation or not isinstance(key, list) or not key:
             return False
         business = payload.get("business_key")
+        raw_label = payload.get("label")
+        label = raw_label.strip() if isinstance(raw_label, str) else ""
         onto.add_object(
             name,
             relation,
             [str(c) for c in key],
             business_key=[str(c) for c in business] if isinstance(business, list) else None,
+            # A label that is not one plain identifier is not a declaration.
+            label=label if _LABEL_IDENT.fullmatch(label) else "",
         )
         return True
     if kind == "grain":
@@ -2146,12 +2319,16 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
         if not name or not grain or not expression:
             return False
         try:
+            raw_syn = payload.get("synonyms")
+            raw_groups = payload.get("value_groups")
             onto.add_measure(
                 name,
                 grain,
                 expression,
                 additive=bool(payload.get("additive", True)),
                 description=str(payload.get("description") or ""),
+                synonyms=raw_syn if isinstance(raw_syn, list) else None,
+                value_groups=raw_groups if isinstance(raw_groups, dict) else None,
             )
         except KeyError:
             return False
@@ -2161,6 +2338,15 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
         if not name:
             return False
         onto.__dict__.setdefault("_pii", []).append(dict(payload))
+        return True
+    if kind == "non_personal":
+        # The shape ``schema_context._ontology_tags`` reads: table, column, source, field.
+        entry = {
+            k: str(payload.get(k) or "").strip() for k in ("table", "column", "source", "field")
+        }
+        if not all(entry.values()):
+            return False
+        onto.__dict__.setdefault("non_personal", []).append(entry)
         return True
     return False
 
@@ -2292,7 +2478,8 @@ def demo_ontology(warehouse: Path) -> Ontology:
             "origin_location_id (or from_location_id). No silent pad."
         )
 
-    # Thin DMS seed uses inbound/outbound; Cortex lake uses IN/OUT. Both listed.
+    # Thin DMS seed uses inbound/outbound; Cortex lake uses IN/OUT. Both listed, and
+    # declared as one concept each (F-TBD-110): one stored member per group serves.
     o.add_measure(
         "outbound_value_myr", "transaction",
         "ROUND(SUM(CASE WHEN f.txn_type IN ('OUT', 'outbound') "
@@ -2301,12 +2488,14 @@ def demo_ontology(warehouse: Path) -> Ontology:
             "outbound issued stock value at cost (revenue / sales); "
             "one contribution per transaction"
         ),
+        value_groups={"txn_type": [("OUT", "outbound")]},
     )
     o.add_measure(
         "outbound_kg", "transaction",
         "ROUND(SUM(CASE WHEN f.txn_type IN ('OUT', 'outbound') "
         "THEN f.quantity_kg ELSE 0 END), 2)",
         description="quantity sold / outbound kg; one contribution per transaction",
+        value_groups={"txn_type": [("OUT", "outbound")]},
     )
     o.add_measure(
         "net_movement_kg", "transaction",
@@ -2314,6 +2503,7 @@ def demo_ontology(warehouse: Path) -> Ontology:
         "WHEN f.txn_type IN ('OUT', 'outbound', 'WRITE_OFF') THEN -f.quantity_kg "
         "ELSE 0 END), 2)",
         description="receipts minus issues and write-offs; ADJUST is unsigned and excluded",
+        value_groups={"txn_type": [("IN", "inbound"), ("OUT", "outbound"), ("WRITE_OFF",)]},
     )
     o.add_measure(
         "stock_value_myr", "lot",
@@ -2372,6 +2562,9 @@ def demo_ontology(warehouse: Path) -> Ontology:
                 "one contribution per overdue supplier"
             ),
         )
+    from dms_executor.measure_link import attach_spine_synonyms
+
+    attach_spine_synonyms(o)
     return o
 
 
@@ -2547,10 +2740,32 @@ def from_manifest(
             (str(fk["name"]), str(fk["from_table"]), str(fk["to_table"])), []
         ).append(fk)
 
+    # BIRD-JOIN-GATE-01. A junction or fact table often declares foreign keys
+    # and no primary key. Flag off keeps today's drop. Flag on, the child is
+    # an object with no row identity; verify() still measures the parent side.
+    from dms_executor.join_flags import join_declared_fk_enabled
+
+    if join_declared_fk_enabled():
+        added: set[str] = set()
+        for (_name, child, parent), _cols in grouped.items():
+            if child in onto.objects or parent not in onto.objects or child not in paths:
+                continue
+            if child in added:
+                continue
+            added.add(child)
+            schema, _, name = child.partition(".")
+            onto.add_object(
+                child,
+                relation(schema, name),
+                (),
+                truncated=truncated_by_table.get(child, False),
+            )
+
     for (name, child, parent), cols in grouped.items():
         if child not in onto.objects or parent not in onto.objects:
             # An end of this link has no primary key or was not extracted. A link
-            # to an object that cannot identify a row is not a link.
+            # to an object that cannot identify a row is not a link. Flag on,
+            # a key-less child of a keyed parent was added above and is kept.
             continue
         from_cols = [str(c["from_column"]) for c in cols]
         onto.add_link(

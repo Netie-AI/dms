@@ -646,7 +646,14 @@ def test_ask_path_generative_does_not_bind_or_compute(
     assert "compute_fallback:bind_plan" not in notes
 
 
-def test_ask_path_exact_still_hits_pack(minter: ManifestMinter) -> None:
+def test_ask_path_exact_still_hits_pack(
+    minter: ManifestMinter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    # F-TBD-118: the pack rechecks the file its SQL runs on; the fake submits run
+    # on the DMS file, so that file is the named engine.
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(ensure_demo_warehouse(None)))
     fake = _GenCortex()
     exe = Executor(cortex=fake, minter=minter)  # type: ignore[arg-type]
     env = exe.live_ask(

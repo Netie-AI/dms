@@ -55,14 +55,10 @@ L2_CASES = [
     },
 ]
 
-# Rotate when L2 fails gate / wrong path (OpenVault FreeRoute ids).
-DEFAULT_MODELS = [
-    "auto",
-    "mistral-small-latest",
-    "llama-3.3-70b-versatile",
-    "deepseek/deepseek-chat",
-    "qwen/qwen-2.5-72b-instruct",
-]
+# Rotate hint when L2 fails gate / wrong path. "auto" only: OpenVault routes,
+# and scripts name no model (F-TBD-105). The old list named ids that are
+# excluded or in no OpenVault catalog; pass --models to rotate on purpose.
+DEFAULT_MODELS = ["auto"]
 
 
 def _dms() -> str:

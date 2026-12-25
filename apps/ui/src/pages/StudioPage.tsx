@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
+import { SourcesPanel } from "@/components/studio/SourcesPanel";
+import { useFeature } from "@/lib/features";
+import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
+import { ForecastActionPanel } from "@/components/studio/ForecastActionPanel";
+import { CatalogPanel } from "@/components/studio/CatalogPanel";
+import { GovConsole } from "@/components/studio/GovConsole";
+import { PeopleMapPanel } from "@/components/studio/PeopleMapPanel";
+import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
+import { CreateSurface } from "@/components/studio/CreateSurface";
+import { CreateAppPanel } from "@/components/studio/CreateAppPanel";
+import { SkillRunnerPanel } from "@/components/studio/SkillRunnerPanel";
+import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
+import { chatVisibilityLine, isRefused } from "@/lib/receiptLines";
+import { lgMedia } from "@/lib/viewport";
 import {
   describeApiError,
   fetchLibraryTree,
@@ -39,10 +53,13 @@ type Receipt = {
   summary?: string | null;
   per_class?: Record<string, number> | null;
   files?: FileRow[] | null;
+  serving_sync?: string | null;
+  serving_sync_detail?: string | null;
+  chat_can_see_it?: boolean | null;
 };
 
-/** AGI-BUYER-WALK-01 (#236). Keep in lockstep with tests/fixtures/buyer_walk/questions.yaml. */
-const BUYER_WALK_ASKS = [
+/** Starter questions. Retrieved suggestions replace this list when that data exists. */
+const STARTER_QUESTIONS = [
   "What is our total spend by supplier country?",
   "What is total stock value by category?",
   "Which SKUs are below reorder level in warehouse A?",
@@ -50,9 +67,44 @@ const BUYER_WALK_ASKS = [
   "Which locations are cold storage?",
 ] as const;
 
-const BUYER_WALK_REFUSE = "Just give me last month's number";
-const BUYER_WALK_REFUSE_WHY =
-  "No certified as-of month on this lake. A green last-month figure would invent a period. Honest ABSTAIN is the product.";
+/** Fixed demo-warehouse questions: shown only when the demo dataset is what the user is on. */
+export function StarterQuestions({ demo }: { demo: boolean }) {
+  const navigate = useNavigate();
+  return (
+    <section
+      data-testid="starter-questions"
+      className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
+    >
+      {demo ? (
+        <>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+            Questions to start from
+          </p>
+          <p className="mt-2 max-w-3xl text-sm text-[var(--color-ink-muted)]">
+            Click a question to open it in Chat. The answer uses only the data this space can see.
+          </p>
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+            {STARTER_QUESTIONS.map((q) => (
+              <li key={q}>
+                <button
+                  type="button"
+                  onClick={() => navigate("/", { state: { draftQuestion: q } })}
+                  className="h-full w-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-left text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+                >
+                  {q}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="text-sm text-[var(--color-ink-muted)]">
+          Add your files above, then ask a question about them.
+        </p>
+      )}
+    </section>
+  );
+}
 
 /** Flatten the tree to the leaves that can actually be previewed and asked about. */
 function askableLeaves(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
@@ -64,10 +116,22 @@ function askableLeaves(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
 }
 
 export function StudioPage() {
-  const { setActivity, activeSpaceId } = useApp();
+  const { setActivity, activeSpaceId, messages, askMode } = useApp();
+  const sourcesPage = useFeature("sources_page");
   const navigate = useNavigate();
+  const { hash } = useLocation();
+  // React Router does not scroll to a hash on client navigation (e.g. /studio#connector).
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: "start" });
+  }, [hash]);
 
+  const receiptRef = useRef<HTMLDivElement | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
+  // On a phone the receipt lands far below the Add files button: bring it to the top of the screen.
+  // (At lg it is already in view and the page is left alone.)
+  useEffect(() => {
+    if (receipt && !lgMedia()?.matches) receiptRef.current?.scrollIntoView({ block: "start" });
+  }, [receipt]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [vqQuestion, setVqQuestion] = useState("");
@@ -320,16 +384,13 @@ export function StudioPage() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
-            U3 · T13
+            Your files
           </p>
           <h1 className="mt-2 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight">
             Studio
           </h1>
           <p className="mt-3 max-w-xl text-[var(--color-ink-muted)]">
-            Your files, and what the warehouse made of them. Point at SQL Server, MySQL, or
-            PostgreSQL without a config file: rows land in bronze, truncated pulls are named, and a
-            declared join that the data violates is refused on the receipt. Tick files to
-            ground your next question in just those.
+            Bring files and databases in, see what was made of them, and start a question from here.
           </p>
         </div>
 
@@ -349,12 +410,21 @@ export function StudioPage() {
             title="Add CSV or Excel files"
             disabled={busy}
             onClick={() => fileInput.current?.click()}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-accent)] text-xl font-semibold leading-none text-white hover:opacity-90 disabled:opacity-50"
+            className="flex h-10 items-center justify-center rounded-full max-lg:h-11 max-lg:min-w-11 bg-[var(--color-accent)] px-3 text-xs font-semibold leading-none text-white max-lg:text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
-            {busy ? "…" : "+"}
+            {busy ? "…" : "Add"}
           </button>
         </div>
       </div>
+
+      <CreateSurface spaceId={activeSpaceId} />
+      <ForecastActionPanel spaceId={activeSpaceId} seeds={seedsFromMessages(messages)} />
+      <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
+      <CreateAppPanel spaceId={activeSpaceId} />
+      <SkillsGate />
+      <SkillRunnerPanel spaceId={activeSpaceId} />
+      <GovConsole />
+      <CatalogPanel />
 
       <button
         type="button"
@@ -367,60 +437,14 @@ export function StudioPage() {
         {studioSourcesOpen ? "Hide sources" : "Sources"}
       </button>
 
-      <section
-        data-testid="buyer-walk"
-        className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
-      >
-        <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
-          Buyer walk · 5-day AGI-for-DB
-        </p>
-        <p className="mt-2 max-w-3xl text-sm text-[var(--color-ink-muted)]">
-          Ask five supply-chain questions in Chat. Each answer is a real envelope (badge,
-          rows, audit_id) plus the Studio ingest receipt. Download Excel copies those rows
-          from the envelope. We do not invent charts, buyer logos, or ARR. Not COMPLETE.
-        </p>
-        <p className="mt-2 max-w-3xl text-sm text-[var(--color-ink-muted)]">
-          Steward proof is <code className="font-mono text-xs">python scripts/walk_buyer_studio.py</code>{" "}
-          on the ontology path (or honest ABSTAIN). Clicking a question here opens Chat with
-          it prefilled. Operate mode in the top bar. No ARR. No buyer logos.
-        </p>
-        <ul className="mt-3 grid gap-2 sm:grid-cols-2">
-          {BUYER_WALK_ASKS.map((q) => (
-            <li key={q}>
-              <button
-                type="button"
-                onClick={() => navigate("/", { state: { draftQuestion: q } })}
-                className="h-full w-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-left text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
-              >
-                {q}
-              </button>
-            </li>
-          ))}
-        </ul>
-        <div
-          data-testid="buyer-walk-refuse"
-          className="mt-3 border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-sm"
-        >
-          <p className="font-medium text-[var(--color-ink)]">
-            Refuse / ABSTAIN demo: {BUYER_WALK_REFUSE}
-          </p>
-          <p className="mt-1 text-[var(--color-ink-muted)]">{BUYER_WALK_REFUSE_WHY}</p>
-          <button
-            type="button"
-            onClick={() => navigate("/", { state: { draftQuestion: BUYER_WALK_REFUSE } })}
-            className="mt-2 text-xs text-[var(--color-accent)] hover:underline"
-          >
-            Prefill the refuse in Chat
-          </button>
-        </div>
-      </section>
+      <StarterQuestions demo={askMode === "demo"} />
 
       <ChatTurn spaceId={activeSpaceId} />
 
       <input
         ref={fileInput}
         type="file"
-        accept=".csv,.xlsx,.xlsm,.tsv"
+        accept=".csv,.xlsx,.xlsm"
         multiple
         className="hidden"
         disabled={busy}
@@ -451,7 +475,7 @@ export function StudioPage() {
           <button
             type="button"
             onClick={askAboutSelection}
-            className="border border-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-white"
+            className="border border-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-white max-lg:hover:text-[var(--color-on-accent)]"
           >
             Ask about these →
           </button>
@@ -464,6 +488,8 @@ export function StudioPage() {
           </button>
         </div>
       )}
+
+      <ReadyGuide />
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[22rem_1fr]">
         <div className={sourcesDrawerClass}>
@@ -516,10 +542,15 @@ export function StudioPage() {
             )}
           </div>
           <div
+            id="connector"
             data-testid="studio-sql-source"
             className="max-lg:mt-4 lg:col-span-2 lg:row-start-2"
           >
-            <SqlSourcePanel spaceId={activeSpaceId} onExtracted={loadTree} />
+            {sourcesPage ? (
+              <SourcesPanel spaceId={activeSpaceId} onCopied={loadTree} />
+            ) : (
+              <SqlSourcePanel spaceId={activeSpaceId} onExtracted={loadTree} />
+            )}
           </div>
         </div>
 
@@ -561,6 +592,8 @@ export function StudioPage() {
         </div>
       </div>
 
+      <PeopleMapPanel spaceId={activeSpaceId} />
+
       <div className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
         <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
           Certified question
@@ -596,7 +629,7 @@ export function StudioPage() {
             type="button"
             disabled={vqBusy || !vqQuestion.trim() || !vqSql.trim()}
             onClick={() => void registerCertified()}
-            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-white max-lg:text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
             {vqBusy ? "Registering…" : "Register for this Space"}
           </button>
@@ -616,11 +649,25 @@ export function StudioPage() {
       </div>
 
       {receipt && (
-        <div className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4 text-sm">
-          <p className="font-medium text-[var(--color-ink)]">
+        <div
+          ref={receiptRef}
+          data-testid="ingest-receipt"
+          className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4 text-sm"
+        >
+          <p data-testid="receipt-summary" className="font-medium text-[var(--color-ink)]">
             {receipt.summary ??
               `Receipt · ${receipt.files_seen} files · ${receipt.ingested} ingested · ${attention} need attention`}
           </p>
+          {/* PHONE-PATH-01 B1: the API said it cannot confirm Chat sees this; say it in words. */}
+          {receipt.chat_can_see_it === false && (
+            <p
+              data-testid="receipt-chat-visibility"
+              role="status"
+              className="mt-1 text-[var(--color-ink)] [overflow-wrap:anywhere] lg:hidden"
+            >
+              {chatVisibilityLine(receipt)}
+            </p>
+          )}
           {receipt.per_class && (
             <p className="mt-1 text-[var(--color-ink-muted)]">
               {Object.entries(receipt.per_class)
@@ -646,7 +693,18 @@ export function StudioPage() {
                       key={`${f.file}-${f.classification ?? ""}`}
                       className="border-b border-[var(--color-line)]/70"
                     >
-                      <td className="py-2 pr-3 font-medium text-[var(--color-ink)]">{f.file}</td>
+                      <td className="py-2 pr-3 font-medium text-[var(--color-ink)]">
+                        {f.file}
+                        {/* PHONE-PATH-01 B5: at 390px the Reason column is off screen. */}
+                        {isRefused(f) && (f.reason || f.fix) && (
+                          <span
+                            data-testid="receipt-row-reason"
+                            className="mt-1 block w-[min(18rem,70vw)] font-normal [overflow-wrap:anywhere] lg:hidden"
+                          >
+                            Not ingested: {[f.reason, f.fix].filter(Boolean).join(" — ")}
+                          </span>
+                        )}
+                      </td>
                       <td className="py-2 pr-3 tabular-nums text-[var(--color-ink-muted)]">
                         {f.classification ?? "—"}
                       </td>

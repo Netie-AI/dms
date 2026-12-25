@@ -10,4 +10,15 @@ describe("scopeChipLabel", () => {
   it("falls back to Company when no Space", () => {
     expect(scopeChipLabel(null, 0)).toBe("Asking: Company (default ACL)");
   });
+
+  it("does not say 0 sources while the count is still unknown", () => {
+    expect(scopeChipLabel("Finance", null)).toBe("Asking: Finance · … sources");
+    expect(scopeChipLabel("Finance", undefined)).toBe("Asking: Finance · … sources");
+    expect(scopeChipLabel("Finance", null)).not.toMatch(/0 sources/);
+    expect(scopeChipLabel("Finance", undefined)).not.toMatch(/0 source/);
+  });
+
+  it("says 0 sources only after a settled load that returned zero", () => {
+    expect(scopeChipLabel("Finance", 0)).toBe("Asking: Finance · 0 sources");
+  });
 });

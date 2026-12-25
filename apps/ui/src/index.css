@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* A landscape phone: short, and (with max-lg:) narrower than lg. Used only as max-lg:short:. */
+@custom-variant short (@media (max-height: 30rem));
+
 @theme {
   --font-sans: "Figtree", ui-sans-serif, sans-serif;
   --font-display: "Fraunces", ui-serif, Georgia, serif;
@@ -74,4 +77,266 @@ button,
 input,
 textarea {
   font: inherit;
+}
+
+/* iPhone home-screen app (IPHONE-PWA-01). */
+html {
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#root {
+  /* viewport-fit=cover draws under the home indicator and the landscape notch. */
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+@media (max-width: 1023.98px) {
+  /* The shell scrolls its own panes; the page itself must not rubber-band. A phone rule: at lg the
+     browser keeps its own overscroll gesture (swipe back on a trackpad). */
+  body {
+    overscroll-behavior: none;
+  }
+
+  /* iOS Safari zooms the page when a focused field is under 16px. */
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  /*
+   * 44px touch targets (Apple HIG; WCAG 2.2 asks for 24px at minimum). A control
+   * may still look compact: its text keeps its size and the box grows around it.
+   * Inline controls inside a sentence pad their hit area with ::after instead.
+   */
+  main button,
+  main select,
+  main summary,
+  main input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  aside button {
+    min-height: 2.75rem;
+  }
+
+  /*
+   * The cream warn pair (#9a6b1a on #f5ebd4) is 3.94:1. The demo banner is 12px
+   * text that rule 11 says must be unmissable, so it needs 4.5:1. This is 5.8:1.
+   */
+  :root:not([data-theme="graphite"]) {
+    --color-warn: #7a5210;
+  }
+
+  /*
+   * 12px text floor. The desktop design uses 10px and 11px micro-labels; on a
+   * phone held at arm's length they are unreadable. Matching the literal utility
+   * name keeps this to one rule instead of an edit in every page.
+   */
+  [class*="text-[10px]"],
+  [class*="text-[11px]"] {
+    font-size: 0.75rem;
+  }
+
+  .tap-pad {
+    position: relative;
+  }
+
+  .tap-pad::after {
+    content: "";
+    position: absolute;
+    inset: -1rem -0.25rem;
+  }
+
+  /* The answer tools: one swipeable row of chips under the answer. */
+  [data-testid="answer-actions"] > * {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--color-line);
+    white-space: nowrap;
+    text-decoration: none;
+  }
+
+  /* More chips are off to the right: fade the edge. A mask draws nothing, so no chip is hidden and no tap is caught. */
+  [data-testid="answer-actions"][data-more="true"] {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+  }
+}
+
+/* Landscape phone: the tab labels sit beside their icons to save height. */
+@media (max-width: 1023.98px) and (max-height: 480px) {
+  [data-testid="tab-bar"] > * {
+    min-height: 2.75rem;
+    flex-direction: row;
+    gap: 0.375rem;
+  }
+}
+
+/* Below lg a placeholder is the muted ink, not Tailwind's 50% of the text colour: that mix measured
+   3.12:1 in cream and 4.48:1 in graphite. Desktop keeps the default. */
+@media not all and (min-width: 64rem) {
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-ink-muted);
+    opacity: 1;
+  }
+}
+
+@keyframes ask-breath {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ask-breath {
+  animation: ask-breath 1.4s ease-in-out infinite;
+}
+
+@keyframes answer-land {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.answer-landed {
+  animation: answer-land 280ms ease-out;
+}
+
+@keyframes choice-progress {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.choice-progress {
+  position: relative;
+  overflow: hidden;
+  height: 3px;
+  background: var(--color-line);
+}
+
+.choice-progress::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 40%;
+  background: var(--color-accent);
+  animation: choice-progress 1.1s ease-in-out infinite;
+}
+
+.choice-progress-idle::after {
+  animation-duration: 2.4s;
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-breath,
+  .answer-landed,
+  .choice-progress::after {
+    animation: none;
+  }
+}
+
+/* BUSINESS-VIEW-01. The colours of a carbon-copy invoice book: white, pink and yellow slips, blue
+   carbon ink. Its own set, so no other page moves. */
+.biz {
+  --biz-ground: #edf1f1;
+  --biz-sheet: #ffffff;
+  --biz-ink: #14211f;
+  --biz-soft: #56635f;
+  --biz-rule: #dfe5e3;
+  --biz-hover: #eef2fb;
+  --biz-blue: #2f55b0;
+  --biz-bar: #7691dc;
+  --biz-bar-in: #2f55b0;
+  --biz-pink: #fbe0e6;
+  --biz-yellow: #fdf0b8;
+  --biz-bad: #a3203f;
+  --biz-good: #17674f;
+  background: var(--biz-ground);
+  color: var(--biz-ink);
+  font-family: "Figtree", ui-sans-serif, system-ui, sans-serif;
+}
+:root[data-theme="graphite"] .biz {
+  --biz-ground: #0c1110;
+  --biz-sheet: #151c1b;
+  --biz-ink: #e8eeec;
+  --biz-soft: #9daaa6;
+  --biz-rule: #29322f;
+  --biz-hover: #1d2738;
+  --biz-blue: #94aef0;
+  --biz-bar: #4a68b8;
+  --biz-bar-in: #8aa8f0;
+  --biz-pink: #3d1f28;
+  --biz-yellow: #3a3212;
+  --biz-bad: #ff9db2;
+  --biz-good: #7fd6b8;
+}
+.biz-sheet {
+  background: var(--biz-sheet);
+  padding: 1.25rem;
+}
+.biz-link {
+  color: var(--biz-blue);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.biz-main {
+  background: var(--biz-blue);
+  color: var(--biz-sheet);
+  font-weight: 600;
+  padding: 0.6rem 1.1rem;
+  border-radius: 3px;
+}
+.biz-main:disabled {
+  opacity: 0.55;
+}
+.biz :focus-visible {
+  outline: 2px solid var(--biz-blue);
+  outline-offset: 2px;
+}
+.biz-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.biz-table th {
+  color: var(--biz-soft);
+  font-weight: 500;
+  text-align: left;
+  vertical-align: bottom;
+  padding: 0 0.75rem 0.5rem 0;
+}
+.biz-table td {
+  border-top: 1px solid var(--biz-rule);
+  padding: 0.55rem 0.75rem 0.55rem 0;
+}
+.biz-table .num {
+  text-align: right;
+}
+.biz-table td.num {
+  white-space: nowrap;
+}
+.biz-table tr > :last-child {
+  padding-right: 0;
 }

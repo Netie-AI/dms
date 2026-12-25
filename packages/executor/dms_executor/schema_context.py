@@ -69,6 +69,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -94,13 +95,30 @@ from dms_core.pii import (
     is_mask_token,
 )
 
+from dms_executor.bronze import column_source_maps, unicode_ident_enabled
 from dms_executor.grant_struct import relation_gap, sqlglot_dialect
 from dms_executor.ontology import Ontology, relation_tables
 
 # ponytail: 4 characters per token. Ceiling: a model tokenizer disagrees.
 # Upgrade: count with the tokenizer of the model that writes the SQL.
 CHARS_PER_TOKEN = 4
+# Old ranker cap. A fitted schema plus table descriptions overflowed this and
+# the prompt was replaced with a header-only SCHEMA. Callers that pass it
+# still get a schema: names, then key columns, never that header.
 MAX_PROMPT_TOKENS = 480
+# Schema uses one eighth of the model window. The rest is the question,
+# the SQL, and the rows. Cap matches the big-schema slice.
+# Swap: another vault that stamps the same integer under one of these keys.
+_CONTEXT_KEYS = ("context_tokens", "max_context_tokens", "context_window")
+CONTEXT_HEADER = "X-OpenVault-Context-Tokens"
+_SCHEMA_SHARE = 8
+_SCHEMA_CAP = 8000
+# Measured on a 50-table catalog: descriptions survive at 4000.
+_SCHEMA_WHEN_UNKNOWN = 4000
+_FLOOR_TABLES = 6
+_noted_context: ContextVar[int | None] = ContextVar(
+    "dms_schema_context_tokens", default=None
+)
 _SAMPLE_LIMIT = 3
 _SAMPLE_CHARS = 80
 # Partial hints on a tagged text column. Untagged columns never use this.
@@ -113,11 +131,16 @@ HINT_CANDIDATE_CAP = 3
 # column sends no hint. Upgrade: an equality index that still knows the
 # longest value without holding every string.
 INDEX_COLUMN_CAP = 500
+# A count above this skips the exact distinct read. The note by SAMPLE_ROWS
+# says why twice the cap is the line.
+_APPROX_CLEAR = INDEX_COLUMN_CAP * 2
 INDEX_TOTAL_CAP = 5000
 # Rows pulled per non-text column (samples), and across the whole build. A text
 # column reads DISTINCT values up to INDEX_COLUMN_CAP + 1: one past the cap is
-# how a column proves it is wider than the cap. Ceiling: DISTINCT scans the
-# column on the background build. Upgrade: an approximate distinct count.
+# how a column proves it is wider than the cap. The count that decides whether
+# to start that read is approx_count_distinct. Twice the cap is outside the
+# error of a column at the cap, and far below a multi-million-value column,
+# so a wide column does not hash every distinct value.
 SAMPLE_ROWS = 20
 INDEX_ROW_BUDGET = 8000
 # Background build ceiling.
@@ -184,16 +207,91 @@ _SPACE_INDEX: dict[str, dict[str, tuple[str, ...]]] = {}
 _SPACE_SAMPLES: dict[str, dict[str, tuple[str, ...]]] = {}
 _SPACE_CAPPED: dict[str, frozenset[str]] = {}
 _SPACE_FP: dict[str, str] = {}
+# SILENT-CAPS-01: columns the build never reached before its budget ran out.
+# Empty when the build read every column. Catalog names only, never cells.
+_SPACE_COVERAGE: dict[str, dict[str, Any]] = {}
+# How many skipped column names the envelope lists. The count is always whole.
+INDEX_SKIPPED_SHOWN = 10
+# True when the slot was built under the Space's own grants (the ask path).
+_SPACE_GRANTED: dict[str, bool] = {}
 _STOP = threading.Event()
 _WORKER_LOCK = threading.Lock()
 _WORKERS: list[threading.Thread] = []
 
 
 def estimate_tokens(text: str) -> int:
-    """Upper bound used to keep the schema prompt inside ``MAX_PROMPT_TOKENS``."""
+    """Upper bound used to keep the schema prompt inside its token budget."""
     if not text:
         return 0
     return (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
+
+
+def _as_context_tokens(value: Any) -> int | None:
+    if isinstance(value, bool) or isinstance(value, float):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+        return number if number > 0 else None
+    return None
+
+
+def read_context_tokens(
+    metadata: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> int | None:
+    """Context window from OpenVault metadata. No model id."""
+    if isinstance(metadata, Mapping):
+        for key in _CONTEXT_KEYS:
+            found = _as_context_tokens(metadata.get(key))
+            if found is not None:
+                return found
+        nested = metadata.get("metadata")
+        if isinstance(nested, Mapping):
+            for key in _CONTEXT_KEYS:
+                found = _as_context_tokens(nested.get(key))
+                if found is not None:
+                    return found
+    if headers:
+        want = CONTEXT_HEADER.lower()
+        for key, value in headers.items():
+            if str(key).lower() == want:
+                return _as_context_tokens(value)
+    return None
+
+
+def note_openvault_context(
+    metadata: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> None:
+    """Remember a window OpenVault already returned, for the next schema pack."""
+    found = read_context_tokens(metadata, headers)
+    if found is not None:
+        _noted_context.set(found)
+
+
+def reset_openvault_context() -> None:
+    """Drop a remembered window. Tests use this so cases do not leak."""
+    _noted_context.set(None)
+
+
+def schema_token_budget(
+    metadata: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> int:
+    """Tokens of schema the model can hold.
+
+    OpenVault metadata wins. A missing window uses the size that keeps
+    table descriptions. It is not the old 480 cap.
+    """
+    window = read_context_tokens(metadata, headers)
+    if window is None:
+        window = _noted_context.get()
+    if window is not None:
+        share = max(window // _SCHEMA_SHARE, 1)
+        return min(_SCHEMA_CAP, share)
+    return _SCHEMA_WHEN_UNKNOWN
 
 
 def cached_value_index(space_id: str) -> dict[str, tuple[str, ...]]:
@@ -219,14 +317,31 @@ def _remember_built(
     index: dict[str, tuple[str, ...]],
     samples: dict[str, tuple[str, ...]],
     capped: Collection[str] = (),
+    *,
+    granted: bool = True,
+    coverage: Mapping[str, Any] | None = None,
 ) -> None:
+    """Fill the Space's one slot.
+
+    A prewarm built with no grants (ingest's ``note_serving_source``) reads a
+    different catalog than the ask does, so it never replaces a slot an ask
+    build filled. Whichever finished last used to win, and the ask then found
+    a fingerprint it did not build and sent the bare catalog.
+    """
     snap = {key: tuple(vals) for key, vals in index.items()}
     held = {key: tuple(vals) for key, vals in samples.items()}
     with _INDEX_LOCK:
+        if not granted and _SPACE_GRANTED.get(space_id):
+            return
+        _SPACE_GRANTED[space_id] = granted
         _SPACE_INDEX[space_id] = snap
         _SPACE_SAMPLES[space_id] = held
         _SPACE_CAPPED[space_id] = frozenset(capped)
         _SPACE_FP[space_id] = fingerprint
+        if coverage:
+            _SPACE_COVERAGE[space_id] = dict(coverage)
+        else:
+            _SPACE_COVERAGE.pop(space_id, None)
 
 
 def _forget_index(space_id: str) -> None:
@@ -235,6 +350,8 @@ def _forget_index(space_id: str) -> None:
         _SPACE_SAMPLES.pop(space_id, None)
         _SPACE_CAPPED.pop(space_id, None)
         _SPACE_FP.pop(space_id, None)
+        _SPACE_GRANTED.pop(space_id, None)
+        _SPACE_COVERAGE.pop(space_id, None)
 
 
 def _space_fingerprint(space_id: str) -> str:
@@ -255,6 +372,26 @@ def _space_capped(space_id: str) -> frozenset[str]:
         return _SPACE_CAPPED.get(space_id, frozenset())
 
 
+def index_coverage(space_id: str | None) -> dict[str, Any]:
+    """What the Space's last build left unread, or ``{}`` when it read every column.
+
+    ``read`` and ``total`` count columns; ``skipped`` is the number never
+    reached and ``first_skipped`` names up to ``INDEX_SKIPPED_SHOWN`` of them
+    as ``table.column``.
+    """
+    with _INDEX_LOCK:
+        found = _SPACE_COVERAGE.get(space_id or "")
+        if not found:
+            return {}
+        out = dict(found)
+    out["first_skipped"] = list(out.get("first_skipped") or [])
+    return out
+
+
+def _coverage_stamp(coverage: Mapping[str, Any]) -> str:
+    return f"index_partial:{int(coverage.get('read') or 0)}/{int(coverage.get('total') or 0)}"
+
+
 @dataclass(frozen=True)
 class ColumnFact:
     table: str
@@ -267,6 +404,7 @@ class ColumnFact:
     distinct: int | str | None
     score: float
     reason: str = ""
+    source_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -306,12 +444,20 @@ class SchemaContext:
     envelope_prompt: str
     # Evidence for the one masker. Not a prompt and not a wire field.
     name_mask: dict[str, list[str]] | None = None
+    # FEAT-VALUE-MATCH-01. Empty unless DMS_VALUE_MATCH is the digit 1.
+    value_match_stamp: str = ""
+    value_match_readings: tuple[tuple[str, str, str, str], ...] = ()
+    value_match_columns: tuple[str, ...] = ()
+    value_match_granted: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 # Popped off the compute catalog before Insights sees it. Not a wire field.
 SCHEMA_CONTEXT_ENVELOPE_KEY = "_schema_context_envelope"
 # Popped before Insights. Copied onto the envelope as ``index_stamp``.
 SCHEMA_INDEX_STAMP_KEY = "_schema_index_stamp"
+# Popped before Insights. Copied onto the envelope as ``index_skipped`` when the
+# stored index is partial (SILENT-CAPS-01).
+SCHEMA_INDEX_SKIPPED_KEY = "_schema_index_skipped"
 
 
 def _ident(name: str) -> bool:
@@ -325,16 +471,6 @@ def _ident(name: str) -> bool:
 
 def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
-
-
-def _quote_relation(name: str) -> str:
-    """A catalog dataset name as SQL: ``schema.table`` is two identifiers.
-
-    ``read_catalog`` only names identifiers, so a dot is always the schema
-    separator. Quoting the whole name as one identifier would read a table
-    literally called ``"bronze.orders"``, or a same-named table elsewhere.
-    """
-    return ".".join(_quote(part) for part in name.split("."))
 
 
 def _text(value: Any) -> str:
@@ -1257,7 +1393,7 @@ def _fk_if_present(col: ColumnFact, chosen_ids: set[tuple[str, str]]) -> ColumnF
     target = col.foreign_key
     if "." not in target:
         return col
-    table, _, name = target.rpartition(".")
+    table, _, name = target.partition(".")
     if (table, name) in chosen_ids:
         return col
     return replace(col, foreign_key="")
@@ -1329,6 +1465,13 @@ def _format_column(col: ColumnFact) -> str:
         bits.append(f"distinct={col.distinct}")
     if col.reason:
         bits.append(f"reason={col.reason}")
+    if col.source_name and unicode_ident_enabled():
+        tail = " ".join(bits[2:])
+        line = (
+            f"- column: {col.name}  source_name: {col.source_name}  "
+            f"type: {col.data_type or 'unknown'}"
+        )
+        return f"{line} {tail}" if tail else line
     return "- " + " ".join(bits)
 
 
@@ -1746,6 +1889,158 @@ def _fallback_prompt(dialect: str) -> str:
     return "SCHEMA"
 
 
+def _bare_column(col: ColumnFact) -> ColumnFact:
+    """Name, type, and keys. Descriptions and samples are gone."""
+    return replace(col, description="", samples=(), distinct=None, reason="")
+
+
+def _key_columns(columns: Sequence[ColumnFact]) -> list[ColumnFact]:
+    """Key columns of the top tables. A table with no key keeps its best column."""
+    by_table: dict[str, list[ColumnFact]] = {}
+    for col in columns:
+        by_table.setdefault(col.table, []).append(col)
+    ranked = sorted(
+        by_table,
+        key=lambda name: (-max(item.score for item in by_table[name]), name),
+    )
+    out: list[ColumnFact] = []
+    for name in ranked[:_FLOOR_TABLES]:
+        cols = by_table[name]
+        keys = [item for item in cols if item.primary_key or item.foreign_key]
+        if not keys:
+            keys = [max(cols, key=lambda item: (item.score, item.name))]
+        out.extend(_bare_column(item) for item in keys)
+    return out
+
+
+def _pack_prompt(
+    dialect: str,
+    chosen: Sequence[ColumnFact],
+    facts: Sequence[ColumnFact],
+    joins: Sequence[JoinFact],
+    hints: Sequence[HintFact],
+    measures: Sequence[MeasureFact],
+    table_notes: Mapping[str, str],
+    max_tokens: int,
+) -> tuple[
+    str,
+    list[ColumnFact],
+    list[JoinFact],
+    list[HintFact],
+    list[MeasureFact],
+    dict[str, str],
+]:
+    """Full schema, then names only, then key columns.
+
+    A budget smaller than the key-column floor still sends those columns.
+    A catalog with no column still sends its measures when they fit.
+    The header-only SCHEMA is only when there is nothing left to send.
+    """
+    columns = list(chosen) if chosen else _key_columns(facts)
+
+    def _emit(
+        cols: Sequence[ColumnFact],
+        use_notes: Mapping[str, str],
+        use_hints: Sequence[HintFact],
+        use_measures: Sequence[MeasureFact],
+    ) -> tuple[str, list[JoinFact]]:
+        kept = _joins_for(cols, joins)
+        text = _render(dialect, cols, kept, use_hints, use_measures, use_notes)
+        return text, kept
+
+    if columns:
+        prompt, kept_joins = _emit(columns, table_notes, hints, measures)
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, columns, kept_joins, list(hints), list(measures), dict(table_notes)
+        prompt, kept_joins = _emit(columns, {}, hints, measures)
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, columns, kept_joins, list(hints), list(measures), {}
+        bare = [_bare_column(col) for col in columns]
+        prompt, kept_joins = _emit(bare, {}, [], [])
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, bare, kept_joins, [], [], {}
+        keys = _key_columns(bare or list(facts))
+        if keys:
+            prompt, kept_joins = _emit(keys, {}, [], [])
+            return prompt, keys, kept_joins, [], [], {}
+    if measures or hints:
+        prompt, kept_joins = _emit([], {}, hints, measures)
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, [], kept_joins, list(hints), list(measures), {}
+    return _fallback_prompt(dialect), [], [], [], [], {}
+
+
+def _has_row_filter(value: Any) -> bool:
+    """True when a row filter is set on a table or a column. An absent key is not one."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict)):
+        return len(value) > 0
+    return True
+
+
+def _attach_value_match(
+    prompt: str,
+    envelope: str,
+    *,
+    asked: str,
+    prepared: Sequence[Mapping[str, Any]],
+    index: Mapping[str, Sequence[str]],
+    embedder: Any,
+) -> tuple[
+    str,
+    str,
+    str,
+    tuple[tuple[str, str, str, str], ...],
+    tuple[str, ...],
+    tuple[tuple[str, tuple[str, ...]], ...],
+]:
+    """Append the candidate block when ``DMS_VALUE_MATCH`` is on. Off returns the same strings."""
+    from dms_executor.value_match import (
+        ColumnInput,
+        match_prompt,
+        publish_match,
+        value_match_enabled,
+    )
+
+    none_readings: tuple[tuple[str, str, str, str], ...] = ()
+    blank: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    if not value_match_enabled():
+        publish_match(None, ())
+        return prompt, envelope, "", none_readings, (), blank
+    try:
+        columns = [
+            ColumnInput(
+                table=str(item["table"]),
+                column=str(item["name"]),
+                values=tuple(index.get(f"{item['table']}.{item['name']}", ())),
+                tagged=bool(item.get("tagged")),
+                description=str(item.get("description") or ""),
+                masked=bool(item.get("masked")),
+                row_filtered=bool(item.get("row_filtered")),
+            )
+            for item in prepared
+        ]
+        result = match_prompt(columns, asked, embedder=embedder)
+    except Exception:  # noqa: BLE001 -- doubt: no candidates, the ask continues
+        publish_match(None, ())
+        return prompt, envelope, "", none_readings, (), blank
+    granted = tuple(sorted((key, tuple(vals)) for key, vals in result.granted.items()))
+    publish_match(result.granted, result.readings)
+    if not result.block:
+        return prompt, envelope, result.stamp, result.readings, result.columns, granted
+    return (
+        f"{prompt}\n{result.block}",
+        f"{envelope}\n{result.block}",
+        result.stamp,
+        result.readings,
+        result.columns,
+        granted,
+    )
+
+
 def build_schema_context(
     question: str,
     schema: Mapping[str, Any],
@@ -1753,15 +2048,26 @@ def build_schema_context(
     ontology: Ontology | Mapping[str, Any] | None = None,
     grantable: set[str] | None = None,
     space_id: str | None = None,
-    max_tokens: int = MAX_PROMPT_TOKENS,
+    max_tokens: int | None = None,
     entity_spans: Any = None,
+    embedder: Any = None,
 ) -> SchemaContext:
-    """Rank the connector description and render a prompt inside ``max_tokens``.
+    """Rank the connector description and render a prompt inside the budget.
+
+    ``max_tokens`` omitted starts at ``MAX_PROMPT_TOKENS``. When that render
+    has no table, or the table descriptions push it over, the budget becomes
+    :func:`schema_token_budget` (OpenVault context, otherwise the size that
+    keeps descriptions) and the ranker runs again. A caller that passes
+    ``max_tokens`` is honored. Either way a catalog that has tables is not
+    sent as a header-only SCHEMA: descriptions drop, then key columns stay.
 
     ``entity_spans`` is not read. Hints come from the value index only, so a
     stub that returns a span cannot create one.
     """
     del entity_spans
+    caller_set = max_tokens is not None
+    if max_tokens is None:
+        max_tokens = MAX_PROMPT_TOKENS
     described = schema if isinstance(schema, Mapping) else {}
     dialect = _dialect(described.get("dialect"))
     question_vec = _trigrams(question or "")
@@ -1835,6 +2141,12 @@ def build_schema_context(
                     "table_desc": table_desc,
                     "tagged": tagged,
                     "cleared": cleared,
+                    "masked": column.get("masked") is True,
+                    "row_filtered": _has_row_filter(dataset.get("row_filter"))
+                    or _has_row_filter(column.get("row_filter")),
+                    "source_name": (
+                        _text(column.get("source_name")) if unicode_ident_enabled() else ""
+                    ),
                 }
             )
     index, capped = _limit_index(index_rows)
@@ -1938,9 +2250,10 @@ def build_schema_context(
         key = f"{table}.{name}"
         description = column_desc_out.get(key, "") if masked is not None else ""
         kept_samples = sample_out.get(key, ()) if masked is not None else ()
-        document = " ".join(
-            (table, name, str(item["type"]), description, " ".join(kept_samples))
-        )
+        document_parts = [table, name, str(item["type"]), description, " ".join(kept_samples)]
+        if item.get("source_name"):
+            document_parts.append(str(item["source_name"]))
+        document = " ".join(document_parts)
         score = _cosine(question_vec, _trigrams(document))
         reason = f"score:{score:.2f}"
         if span_of.get(key):
@@ -1959,6 +2272,7 @@ def build_schema_context(
                 ),
                 score=score,
                 reason=reason,
+                source_name=str(item.get("source_name") or ""),
             )
         )
     if masked is None:
@@ -1973,20 +2287,31 @@ def build_schema_context(
     chosen, kept_joins, kept_hints, kept_measures = _select(
         dialect, facts, joins, hint_out, measures, max_tokens
     )
+    if not caller_set:
+        described_prompt = _render(
+            dialect, chosen, kept_joins, kept_hints, kept_measures, table_desc_out
+        )
+        wider = schema_token_budget()
+        if wider > max_tokens and (
+            not chosen or estimate_tokens(described_prompt) > max_tokens
+        ):
+            max_tokens = wider
+            chosen, kept_joins, kept_hints, kept_measures = _select(
+                dialect, facts, joins, hint_out, measures, max_tokens
+            )
     chosen_ids = {(col.table, col.name) for col in chosen}
     chosen = [_fk_if_present(col, chosen_ids) for col in chosen]
-    prompt = _render(
+    prompt, chosen, kept_joins, kept_hints, kept_measures, sent_notes = _pack_prompt(
         dialect,
         chosen,
-        kept_joins,
+        facts,
+        joins,
         kept_hints,
         kept_measures,
         table_desc_out,
+        max_tokens,
     )
-    if estimate_tokens(prompt) > max_tokens:
-        prompt = _fallback_prompt(dialect)
-        envelope_prompt = prompt
-    else:
+    if kept_hints:
         token_hints = [
             HintFact(hint.table, hint.column, _envelope_hint(i), hint.fuzzy, hint.span_id)
             for i, hint in enumerate(kept_hints, start=1)
@@ -1997,17 +2322,33 @@ def build_schema_context(
             kept_joins,
             token_hints,
             kept_measures,
-            table_desc_out,
+            sent_notes,
         )
+    else:
+        envelope_prompt = prompt
     if grantable is not None and sqlglot_dialect(dialect or "") is None:
         prompt = f"sql_dialect_unknown\n{prompt}"
         envelope_prompt = f"sql_dialect_unknown\n{envelope_prompt}"
+    prompt, envelope_prompt, vm_stamp, vm_readings, vm_columns, vm_granted = (
+        _attach_value_match(
+            prompt,
+            envelope_prompt,
+            asked="" if mask_failed else model_text,
+            prepared=prepared,
+            index=index,
+            embedder=embedder,
+        )
+    )
     return SchemaContext(
         prompt=prompt,
         samples_included=any(col.samples for col in chosen),
         dialect=dialect,
         envelope_prompt=envelope_prompt,
         name_mask=evidence,
+        value_match_stamp=vm_stamp,
+        value_match_readings=vm_readings,
+        value_match_columns=vm_columns,
+        value_match_granted=vm_granted,
     )
 
 
@@ -2078,6 +2419,10 @@ def _open_index_read(serving: Path) -> Any:
 
     Not the ingest lease. The build scans whole columns, and an exclusive
     lease held over those scans made every serving read wait behind it.
+    Not a raw ``duckdb.connect`` either: the lake registry would not see it,
+    and DuckDB refuses an ingest's read-write open beside it instead of
+    letting the ingest wait. Closed between columns, so an ingest waits at
+    most ``INDEX_LEASE_HOLD_S`` plus one column.
     """
     from dms_executor.demo_warehouse import connect_serving
 
@@ -2127,6 +2472,19 @@ def _fingerprint(
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:20]
 
 
+def _quote_relation(name: str) -> str:
+    """Quote ``schema.table`` as two identifiers. A bare name stays one.
+
+    ``_ident`` is unchanged. A dotted grant is two identifiers, not one
+    identifier that contains a dot, so ``"bronze.orders"`` is never the
+    table name.
+    """
+    parts = name.split(".")
+    if len(parts) == 2 and _ident(parts[0]) and _ident(parts[1]):
+        return f"{_quote(parts[0])}.{_quote(parts[1])}"
+    return _quote(name)
+
+
 def _bounded_read(
     con: Any, table: str, column: str, limit: int, *, distinct: bool = False
 ) -> list[str]:
@@ -2159,15 +2517,17 @@ def _bounded_read(
 
 
 def _count_distinct(con: Any, table: str, column: str) -> int | None:
-    """Distinct non-null values in ``column``, counted by the engine.
+    """Approximate distinct non-null values in ``column``.
 
-    One row comes back however wide the column is, so deciding "past the cap"
-    costs nothing against the index row budget. None means the count could
-    not be taken; the caller then indexes nothing for that column.
+    One row comes back however wide the column is. ``_index_column`` uses it
+    only to skip a full hash aggregate. A column that might still fit the
+    cap is confirmed by an exact distinct read of at most
+    ``INDEX_COLUMN_CAP + 1`` values. None means the count could not be
+    taken; the caller then indexes nothing for that column.
     """
     try:
         row = con.execute(
-            f"SELECT COUNT(DISTINCT CAST({_quote(column)} AS VARCHAR)) "
+            f"SELECT approx_count_distinct(CAST({_quote(column)} AS VARCHAR)) "
             f"FROM {_quote_relation(table)} WHERE {_quote(column)} IS NOT NULL"
         ).fetchone()
     except Exception:  # noqa: BLE001
@@ -2200,17 +2560,32 @@ def _index_column(
     rows_left -= 1
     if total is None:
         return rows_left
-    if total > INDEX_COLUMN_CAP:
+    # Clearly past the cap. The bounded read below is the exact decision
+    # for a count this close to the cap, where the approximation can sit
+    # on either side of INDEX_COLUMN_CAP.
+    if total > _APPROX_CLEAR:
+        col["capped"] = True
+        col["distinct"] = f">={INDEX_COLUMN_CAP}"
+        return rows_left
+    if total > rows_left and total > INDEX_COLUMN_CAP:
         col["capped"] = True
         col["distinct"] = f">={INDEX_COLUMN_CAP}"
         return rows_left
     if total > rows_left:
         return rows_left  # the row budget cannot hold the whole set
     with _scan_budget(con, deadline):
-        raw = _bounded_read(con, table, name, total + 1, distinct=True)
+        raw = _bounded_read(con, table, name, INDEX_COLUMN_CAP + 1, distinct=True)
+    if len(raw) > INDEX_COLUMN_CAP:
+        col["capped"] = True
+        col["distinct"] = f">={INDEX_COLUMN_CAP}"
+        return rows_left
+    if len(raw) > rows_left:
+        return rows_left
+    # A successful read shorter than the cap is the whole set: the limit
+    # was one past the cap. An interrupted read comes back empty.
+    if not raw and total > 0:
+        return rows_left
     rows_left -= len(raw)
-    if len(raw) != total:
-        return rows_left  # the column changed under the read, or the read was cut
     folded = [" ".join(value.split()) for value in raw]
     if len(set(folded)) != len(raw):
         # Two stored values are one after whitespace folding ('NORTH' and
@@ -2253,34 +2628,293 @@ def _stored_values(values: Sequence[str], *, table: str, column: str) -> list[st
     return out
 
 
-# The serving engine's default schema. A bare granted name lives here.
-_DEFAULT_SCHEMA = "main"
-# Written by the bronze writer on every row: row lineage, not customer columns.
-_WRITER_COLUMNS = frozenset({"_src", "_ingest_id"})
+_MAIN_SCHEMA = "main"
+# Writer lineage on a non-main table. Not a column the file declared.
+_LINEAGE_COLUMNS = frozenset({"_src", "_ingest_id"})
 
 
-def _grants_by_schema(grantable: set[str] | None) -> dict[str, set[str] | None]:
-    """The schemas the granted names point at, each with its own grants.
+def _ascii_key(name: str) -> str:
+    return "".join(ch.lower() if "A" <= ch <= "Z" else ch for ch in name)
 
-    A bare name is in the default schema. ``schema.table`` is in ``schema``.
-    Not filtering (``None``) reads the default schema, as before. A table is
-    judged only against the grants of its own schema: ``relation_gap`` lets a
-    bare ``orders`` resolve to a granted ``bronze.orders``, which is right for
-    SQL and wrong for a catalog row that is ``main.orders``.
+
+def _grant_labels(grantable: set[str] | None) -> dict[str, dict[str, str]] | None:
+    """Schema key to table key to the name the grant uses.
+
+    None means this caller is not filtering: read ``main`` only, bare names,
+    the same fingerprint as before. A bare identifier is ``main``. A grant
+    ``schema.table`` names that schema. No schema list is written here.
     """
     if grantable is None:
-        return {_DEFAULT_SCHEMA: None}
-    out: dict[str, set[str] | None] = {}
-    for name in grantable:
-        schema, dot, table = str(name or "").strip().rpartition(".")
-        if not dot:
-            schema = _DEFAULT_SCHEMA
-        if not _ident(schema) or not _ident(table):
+        return None
+    out: dict[str, dict[str, str]] = {}
+    for raw in sorted(str(item).strip() for item in grantable):
+        if not raw:
             continue
-        held = out.setdefault(schema.lower(), set())
-        if held is not None:
-            held.add(table if schema.lower() == _DEFAULT_SCHEMA else f"{schema}.{table}")
+        if _ident(raw):
+            schema, table, label = _MAIN_SCHEMA, raw, raw
+        else:
+            parts = raw.split(".")
+            if len(parts) != 2 or not (_ident(parts[0]) and _ident(parts[1])):
+                continue
+            schema, table = parts
+            label = table if _ascii_key(schema) == _MAIN_SCHEMA else raw
+        out.setdefault(_ascii_key(schema), {}).setdefault(_ascii_key(table), label)
     return out
+
+
+def _catalog_label(
+    schema: str, table: str, labels: dict[str, dict[str, str]] | None
+) -> str | None:
+    """Bare stored name for ``main``. The grant text for every other schema.
+
+    A row is judged only against the grants of its own schema, so
+    ``bronze.orders`` does not list ``main.orders``.
+    """
+    schema_key = _ascii_key(schema)
+    table_key = _ascii_key(table)
+    if labels is None:
+        if schema_key != _MAIN_SCHEMA:
+            return None
+        return table
+    bucket = labels.get(schema_key)
+    if not bucket or table_key not in bucket:
+        return None
+    if schema_key == _MAIN_SCHEMA:
+        return table
+    return bucket[table_key]
+
+
+def join_key_facts(
+    serving: Path | None,
+    grantable: set[str] | None,
+    sql: str,
+    dialect: str | None = None,
+) -> list[dict[str, str]]:
+    """Column pairs for one granted join. Catalog types and keys, plus the SQL.
+
+    A foreign key the engine reports is listed first. An equality in the
+    SQL ON or USING clause is listed too, unless it is the same pair, and
+    it carries the catalog type and primary or foreign key when one is
+    reported. A shared primary-key name is used only when neither of those
+    exists. Question text is not read.
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    _fp, body = read_catalog(serving, grantable, dialect)
+    columns: dict[tuple[str, str], dict[str, Any]] = {}
+    labels: set[str] = set()
+    for dataset in body.get("datasets") or []:
+        if not isinstance(dataset, dict):
+            continue
+        table_name = str(dataset.get("name") or "")
+        if not table_name:
+            continue
+        labels.add(table_name)
+        for column in dataset.get("columns") or []:
+            if not isinstance(column, dict):
+                continue
+            name = str(column.get("name") or "")
+            if name:
+                columns[(table_name, name.casefold())] = column
+    if not labels:
+        return []
+    read = dialect or SERVING_DIALECT
+    try:
+        trees = [tree for tree in sqlglot.parse(sql or "", read=read) if tree is not None]
+    except Exception:  # noqa: BLE001 - an unparsed statement has no key to show
+        return []
+    if len(trees) != 1:
+        return []
+    root = trees[0]
+    alias: dict[str, str] = {}
+    order: list[str] = []
+    for source in root.find_all(exp.Table):
+        name = str(source.name or "")
+        if not name:
+            continue
+        db = source.args.get("db")
+        schema = str(getattr(db, "name", "") or "") if db is not None else ""
+        label = name if not schema or schema.casefold() == _MAIN_SCHEMA else f"{schema}.{name}"
+        if label not in labels:
+            continue
+        if label not in order:
+            order.append(label)
+        alias[name.casefold()] = label
+        alias[label.casefold()] = label
+        if source.alias:
+            alias[str(source.alias).casefold()] = label
+    sql_pairs: list[tuple[str, str, str, str]] = []
+    # Walk joins in source order. USING pairs the new table with the previous one.
+    previous: str | None = order[0] if order else None
+    for join in root.find_all(exp.Join):
+        joined = join.this if isinstance(join.this, exp.Table) else None
+        right = None
+        if joined is not None:
+            right = alias.get(str(joined.name or "").casefold())
+            if right is None and joined.alias:
+                right = alias.get(str(joined.alias).casefold())
+        if right is None and joined is not None:
+            db = joined.args.get("db")
+            schema = str(getattr(db, "name", "") or "") if db is not None else ""
+            raw = str(joined.name or "")
+            if not schema or schema.casefold() == _MAIN_SCHEMA:
+                candidate = raw
+            else:
+                candidate = f"{schema}.{raw}"
+            right = candidate if candidate in labels else None
+        using = join.args.get("using")
+        if previous and right and previous != right and isinstance(using, list):
+            for ident in using:
+                column = str(getattr(ident, "name", "") or "")
+                if column:
+                    sql_pairs.append((previous, column, right, column))
+        on = join.args.get("on")
+        if on is not None:
+            for eq in on.find_all(exp.EQ):
+                left_col = eq.this
+                right_col = eq.expression
+                if not isinstance(left_col, exp.Column) or not isinstance(right_col, exp.Column):
+                    continue
+                left_label = alias.get(str(left_col.table or "").casefold())
+                right_label = alias.get(str(right_col.table or "").casefold())
+                left_name = str(left_col.name or "")
+                right_name = str(right_col.name or "")
+                if (
+                    left_label
+                    and right_label
+                    and left_name
+                    and right_name
+                    and left_label != right_label
+                ):
+                    sql_pairs.append((left_label, left_name, right_label, right_name))
+        if right:
+            previous = right
+    fk_pairs = _catalog_foreign_keys(serving, grantable, set(order))
+    tagged: list[tuple[str, tuple[str, str, str, str]]] = [
+        ("foreign_key", pair) for pair in fk_pairs
+    ]
+    tagged.extend(("sql", pair) for pair in sql_pairs)
+    if not tagged and len(order) >= 2:
+        left, right = order[0], order[1]
+        shared = [
+            name
+            for (table, name), column in columns.items()
+            if table == left and bool(column.get("primary_key")) and (right, name) in columns
+        ]
+        shared += [
+            name
+            for (table, name), column in columns.items()
+            if table == right
+            and bool(column.get("primary_key"))
+            and (left, name) in columns
+            and name not in shared
+        ]
+        tagged = [("primary_key", (left, name, right, name)) for name in shared]
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for reported, (left_table, left_column, right_table, right_column) in tagged:
+        mark = (
+            left_table.casefold(),
+            left_column.casefold(),
+            right_table.casefold(),
+            right_column.casefold(),
+        )
+        flipped = (mark[2], mark[3], mark[0], mark[1])
+        if mark in seen or flipped in seen:
+            continue
+        seen.add(mark)
+        out.append(
+            {
+                "left_table": left_table,
+                "left_column": left_column,
+                "left_type": _column_type(columns, left_table, left_column),
+                "left_key": _column_key(columns, left_table, left_column, fk_pairs),
+                "right_table": right_table,
+                "right_column": right_column,
+                "right_type": _column_type(columns, right_table, right_column),
+                "right_key": _column_key(columns, right_table, right_column, fk_pairs),
+                "reported": reported,
+            }
+        )
+    return out
+
+
+def _column_type(
+    columns: dict[tuple[str, str], dict[str, Any]], table: str, name: str
+) -> str:
+    column = columns.get((table, name.casefold()))
+    if not column:
+        return ""
+    return str(column.get("type") or "")
+
+
+def _column_key(
+    columns: dict[tuple[str, str], dict[str, Any]],
+    table: str,
+    name: str,
+    fk_pairs: list[tuple[str, str, str, str]],
+) -> str:
+    column = columns.get((table, name.casefold()))
+    if column and column.get("primary_key"):
+        return "primary_key"
+    folded = name.casefold()
+    for left_table, left_column, right_table, right_column in fk_pairs:
+        if (
+            left_table == table and left_column.casefold() == folded
+        ) or (
+            right_table == table and right_column.casefold() == folded
+        ):
+            return "foreign_key"
+    return ""
+
+
+def _catalog_foreign_keys(
+    serving: Path | None,
+    grantable: set[str] | None,
+    tables: set[str],
+) -> list[tuple[str, str, str, str]]:
+    """Engine-reported foreign keys whose two tables are both in ``tables``."""
+    if serving is None or not Path(serving).is_file() or not tables:
+        return []
+    labels = _grant_labels(grantable)
+    try:
+        con = _open_serving(Path(serving))
+    except Exception:  # noqa: BLE001 - no catalog key is not a serve
+        return []
+    try:
+        rows = con.execute(
+            "SELECT schema_name, table_name, constraint_column_names, "
+            "referenced_table, referenced_column_names "
+            "FROM duckdb_constraints() WHERE constraint_type = 'FOREIGN KEY'"
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        return []
+    finally:
+        con.close()
+    found: list[tuple[str, str, str, str]] = []
+    for schema_name, table_name, columns, referenced, referenced_columns in rows:
+        child = _catalog_label(str(schema_name), str(table_name), labels)
+        parent_name = str(referenced or "")
+        parent = None
+        if labels is None:
+            parent = parent_name if parent_name in tables else None
+        else:
+            for schema_key, bucket in labels.items():
+                label = bucket.get(_ascii_key(parent_name))
+                if label and (schema_key == _ascii_key(str(schema_name)) or parent is None):
+                    parent = label
+                    if schema_key == _ascii_key(str(schema_name)):
+                        break
+        if child is None or parent is None or child not in tables or parent not in tables:
+            continue
+        child_cols = _constraint_names(columns)
+        parent_cols = _constraint_names(referenced_columns)
+        for left, right in zip(child_cols, parent_cols, strict=False):
+            found.append((child, left, parent, right))
+    return found
 
 
 def read_catalog(
@@ -2288,37 +2922,27 @@ def read_catalog(
     grantable: set[str] | None,
     dialect: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Names, types, keys, and row-count estimates. No table-body reads.
-
-    Reads the schemas the grants name and no other. A default-schema table
-    keeps its bare name. Any other table is named ``schema.table``, as its
-    grant names it, so two schemas never share a dataset or a fingerprint.
-    """
+    """Names, types, keys, and row-count estimates. No table-body reads."""
     named = _dialect(dialect)
     body: dict[str, Any] = {"datasets": [], "relationships": []}
     if named:
         body["dialect"] = named
     if serving is None or not Path(serving).is_file():
         return "", body
-    grants = _grants_by_schema(grantable)
-    schemas = sorted(grants)
+    labels = _grant_labels(grantable)
+    schemas = [_MAIN_SCHEMA] if labels is None else sorted(labels)
     if not schemas:
         return "", body
-    marks = ", ".join("?" for _ in schemas)
     try:
         con = _open_serving(Path(serving))
     except Exception:  # noqa: BLE001
         return "", body
-
-    def _name(schema: Any, table: Any) -> str:
-        if str(schema).lower() == _DEFAULT_SCHEMA:
-            return str(table)
-        return f"{schema}.{table}"
-
     try:
+        marks = ", ".join("?" for _ in schemas)
         rows = con.execute(
             "SELECT table_schema, table_name, column_name, data_type "
-            f"FROM information_schema.columns WHERE lower(table_schema) IN ({marks}) "
+            "FROM information_schema.columns "
+            f"WHERE table_schema IN ({marks}) "
             "ORDER BY table_schema, table_name, ordinal_position",
             schemas,
         ).fetchall()
@@ -2326,17 +2950,21 @@ def read_catalog(
         try:
             for schema_name, table_name, estimate in con.execute(
                 "SELECT schema_name, table_name, estimated_size FROM duckdb_tables() "
-                f"WHERE lower(schema_name) IN ({marks})",
+                f"WHERE schema_name IN ({marks})",
                 schemas,
             ).fetchall():
-                sizes[_name(schema_name, table_name)] = int(estimate or 0)
+                label = _catalog_label(str(schema_name), str(table_name), labels)
+                if label is None:
+                    continue
+                sizes[label] = int(estimate or 0)
         except Exception:  # noqa: BLE001
             sizes = {}
         keys: dict[str, set[str]] = {}
         try:
             constraints = con.execute(
                 "SELECT schema_name, table_name, constraint_type, constraint_column_names "
-                f"FROM duckdb_constraints() WHERE lower(schema_name) IN ({marks})",
+                "FROM duckdb_constraints() "
+                f"WHERE schema_name IN ({marks})",
                 schemas,
             ).fetchall()
         except Exception:  # noqa: BLE001
@@ -2344,36 +2972,39 @@ def read_catalog(
         for schema_name, table_name, kind, cols in constraints:
             if _text(kind).upper() != "PRIMARY KEY":
                 continue
-            table = _name(schema_name, table_name)
-            keys.setdefault(table, set()).update(_constraint_names(cols))
+            label = _catalog_label(str(schema_name), str(table_name), labels)
+            if label is None:
+                continue
+            keys.setdefault(label, set()).update(_constraint_names(cols))
         grouped: dict[str, list[dict[str, Any]]] = {}
         fp_rows: list[tuple[str, str, str]] = []
+        source_index = column_source_maps(con) if unicode_ident_enabled() else {}
         for schema_name, table_name, column_name, data_type in rows:
             schema = str(schema_name)
+            table = str(table_name)
             column_name_text = str(column_name)
-            if not _ident(schema) or not _ident(str(table_name)):
+            if not _ident(schema) or not _ident(table) or not _ident(column_name_text):
                 continue
-            if not _ident(column_name_text):
+            if _ascii_key(schema) != _MAIN_SCHEMA and column_name_text in _LINEAGE_COLUMNS:
                 continue
-            table = _name(schema, table_name)
-            in_default = schema.lower() == _DEFAULT_SCHEMA
-            if not in_default and column_name_text in _WRITER_COLUMNS:
-                continue
-            if _granted(table, grants.get(schema.lower(), set()), dialect=named) is not None:
+            label = _catalog_label(schema, table, labels)
+            if label is None:
                 continue
             data = str(data_type or "")
-            fp_rows.append((table, column_name_text, data))
-            grouped.setdefault(table, []).append(
-                {
-                    "name": column_name_text,
-                    "type": data,
-                    "description": "",
-                    "primary_key": column_name_text in keys.get(table, set()),
-                    "distinct": None,
-                    "values": [],
-                    "samples": [],
-                }
-            )
+            fp_rows.append((label, column_name_text, data))
+            entry: dict[str, Any] = {
+                "name": column_name_text,
+                "type": data,
+                "description": "",
+                "primary_key": column_name_text in keys.get(label, set()),
+                "distinct": None,
+                "values": [],
+                "samples": [],
+            }
+            src = (source_index.get(table) or {}).get(column_name_text)
+            if src:
+                entry["source_name"] = src
+            grouped.setdefault(label, []).append(entry)
         body["datasets"] = [
             {"name": table, "description": "", "columns": cols}
             for table, cols in sorted(grouped.items())
@@ -2395,6 +3026,52 @@ def schema_from_serving(
 ) -> dict[str, Any]:
     """Catalog description only. Value samples are not read here."""
     _fp, body = read_catalog(serving, grantable, dialect)
+    return body
+
+
+def schema_from_landed(path: Path, qualified: str) -> dict[str, Any]:
+    """Schema dict for one landed table, including ``source_name`` when the flag is on."""
+    from dms_executor.demo_warehouse import SERVING_DIALECT, connect_serving
+
+    schema, _, table = qualified.partition(".")
+    if not table:
+        schema, table = "bronze", qualified
+    body: dict[str, Any] = {
+        "dialect": SERVING_DIALECT,
+        "datasets": [{"name": table, "description": "", "columns": []}],
+    }
+    if not Path(path).is_file():
+        return body
+
+    try:
+        con = connect_serving(Path(path))
+    except Exception:  # noqa: BLE001
+        return body
+    try:
+        rows = con.execute(
+            """
+            SELECT column_name, data_type FROM information_schema.columns
+            WHERE table_schema = ? AND table_name = ?
+            ORDER BY ordinal_position
+            """,
+            [schema, table],
+        ).fetchall()
+        sources = (column_source_maps(con).get(table) or {}) if unicode_ident_enabled() else {}
+    except Exception:  # noqa: BLE001
+        return body
+    finally:
+        con.close()
+    columns: list[dict[str, Any]] = []
+    for column_name, data_type in rows:
+        name = str(column_name)
+        if name in {"_src", "_ingest_id"}:
+            continue
+        item: dict[str, Any] = {"name": name, "type": str(data_type or "")}
+        src = sources.get(name)
+        if src:
+            item["source_name"] = src
+        columns.append(item)
+    body["datasets"][0]["columns"] = columns
     return body
 
 
@@ -2446,11 +3123,13 @@ def build_space_index(
     ]
     con: Any = None
     release_at = 0.0
+    reached = 0
     try:
         try:
             for table, col in work:
                 if _STOP.is_set() or time.monotonic() >= deadline or rows_left < 1:
                     break
+                reached += 1
                 if con is not None and time.monotonic() >= release_at:
                     # Hand the lease back so a waiting ingest goes in now.
                     con.close()
@@ -2492,6 +3171,20 @@ def build_space_index(
                 values[key] = tuple(col["values"])
             if col.get("samples"):
                 samples[key] = tuple(col["samples"])
+    # SILENT-CAPS-01: the time or row budget can stop the build before every
+    # column is read. "ready" then still holds, but it is not complete, and
+    # the ask says which columns were never read.
+    coverage: dict[str, Any] = {}
+    if reached < len(work):
+        unread = work[reached:]
+        coverage = {
+            "read": reached,
+            "total": len(work),
+            "skipped": len(unread),
+            "first_skipped": [
+                f"{table}.{col['name']}" for table, col in unread[:INDEX_SKIPPED_SHOWN]
+            ],
+        }
     _save_record(
         Path(serving),
         space_id,
@@ -2500,10 +3193,19 @@ def build_space_index(
             "fingerprint": fingerprint,
             "error": "",
             "schema": plain,
+            "coverage": coverage,
         },
     )
-    _remember_built(space_id, fingerprint, values, samples, capped_keys)
-    return ""
+    _remember_built(
+        space_id,
+        fingerprint,
+        values,
+        samples,
+        capped_keys,
+        granted=grantable is not None,
+        coverage=coverage,
+    )
+    return _coverage_stamp(coverage) if coverage else ""
 
 
 _BUILD_LOCK = threading.Lock()
@@ -2652,7 +3354,8 @@ def lookup_schema(
         )
         if dialect and not _text(schema.get("dialect")):
             schema["dialect"] = _dialect(dialect)
-        return schema, ""
+        coverage = index_coverage(space_id)
+        return schema, _coverage_stamp(coverage) if coverage else ""
     rec = _load_record(Path(serving), space_id)
     status = str((rec or {}).get("status") or "")
     same = (rec or {}).get("fingerprint") == fingerprint
@@ -2673,7 +3376,8 @@ def prepare_generate_context(
     ontology: Ontology | Mapping[str, Any] | None = None,
     dialect: str | None = None,
     space_id: str | None = None,
-    max_tokens: int = MAX_PROMPT_TOKENS,
+    max_tokens: int | None = None,
+    embedder: Any = None,
 ) -> dict[str, Any]:
     """Attach the prompt when the flag is on. Do nothing when it is off.
 
@@ -2699,6 +3403,7 @@ def prepare_generate_context(
             grantable=grantable,
             space_id=space_id,
             max_tokens=max_tokens,
+            embedder=embedder,
         )
     except Exception:  # noqa: BLE001 -- schema context must not sink the ask
         return ctx
@@ -2711,6 +3416,14 @@ def prepare_generate_context(
     out[SCHEMA_CONTEXT_ENVELOPE_KEY] = built.envelope_prompt
     if built.name_mask is not None:
         out[NAME_MASK_KEY] = built.name_mask
+    if built.value_match_stamp:
+        stamp = (
+            f"{stamp},{built.value_match_stamp}" if stamp else built.value_match_stamp
+        )
     if stamp:
         out[SCHEMA_INDEX_STAMP_KEY] = stamp
+    if stamp.startswith("index_partial:") and space_id:
+        coverage = index_coverage(space_id)
+        if coverage:
+            out[SCHEMA_INDEX_SKIPPED_KEY] = coverage
     return out

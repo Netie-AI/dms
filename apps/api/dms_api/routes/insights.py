@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from dms_api.cortex_read import KEY_MISSING
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 
@@ -90,6 +91,16 @@ def _require_cortex(cortex: Any) -> JSONResponse | None:
         return _closed(
             code="cortex_unavailable",
             message="Cortex client not configured",
+        )
+    # KEY-01 (dms#273): no default key and no fallback. A client with no key
+    # makes no Insights call at all (not even the F5 gate that precedes a POST);
+    # the product says so by name instead of reaching Cortex under a demo key.
+    if not str(getattr(cortex, "api_key", None) or "").strip():
+        return _closed(
+            code=KEY_MISSING,
+            message=(
+                "No Cortex key is configured; set CORTEX_API_KEY. Insights did not call Cortex."
+            ),
         )
     return None
 
@@ -168,7 +179,8 @@ def insights_ask(body: InsightsAskIn, settings: SettingsDep, cortex: CortexDep) 
         client=cortex,
     )
     # Query, not a lake write: catalog-miss/unreachable F5 may proceed; Cortex
-    # HTTP still fails closed below. A hard F5 deny stays 403.
+    # HTTP still fails closed below. A hard F5 deny would stay 403, but F5 has no
+    # read rule: this call is an audited pass until founder decision F21.
     if not decision.allowed and decision.reason not in _SOFT_ASK:
         enforce(decision, mutation=True)
 

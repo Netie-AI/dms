@@ -293,7 +293,10 @@ def test_timeout_leg_already_on_payload_is_missing(tmp_path: Path) -> None:
             dialect="duckdb",
         )
     )
-    assert env["generate_legs"]["legs"] == [{"returned": "timeout"}]
+    # SERVED-ATTR-02: the leg says why no model is named, never a fake model.
+    assert env["generate_legs"]["legs"] == [
+        {"returned": "timeout", "served_reason": "cortex_sent_none"}
+    ]
     assert "served_provider" not in env
     assert env["served_attribution"] == "missing"
 
@@ -517,3 +520,49 @@ def test_chat_ask_pre_gate_abstain_no_model_is_none(
     assert body.get("served_provider") is None
     assert body.get("served_model") is None
     assert body.get("ov_key_id") is None
+
+
+# -- SERVED-ATTR-02 (dms#305): every leg names its model or says why not -----
+
+
+def test_leg_names_why_no_model_and_never_fakes_one() -> None:
+    from cortex_client.compute import SERVED_REASON_KEY, _leg
+
+    named = _leg({"phase": "generate", **_SERVED}, "sql")
+    assert SERVED_REASON_KEY not in named
+    assert named["served_model"] == _SERVED["served_model"]
+    silent = _leg({"phase": "generate"}, "nothing")
+    assert silent == {"returned": "nothing", "served_reason": "cortex_sent_none"}
+    assert _leg(None, "nothing") == {"returned": "nothing", "served_reason": "no_reply"}
+    for leg in (silent, _leg(None, "nothing")):
+        assert "served_model" not in leg
+        assert "served_provider" not in leg
+
+
+@pytest.mark.parametrize("timeout_env", [None, "8"])
+def test_chat_ask_cut_generate_leg_says_deadline_cut(
+    minter: ManifestMinter, monkeypatch: pytest.MonkeyPatch, timeout_env: str | None
+) -> None:
+    # Cortex is still working when DMS stops waiting: no payload, so no model
+    # can be named. The leg says so instead of being empty. Unset timeout env
+    # keeps the bare pre-budget payload (no legs); set, the legs come through.
+    if timeout_env is None:
+        monkeypatch.delenv("DMS_INSIGHTS_TIMEOUT_S", raising=False)
+    else:
+        monkeypatch.setenv("DMS_INSIGHTS_TIMEOUT_S", timeout_env)
+    fake = _Http([None, None], ranking=["totally_unknown_metric_305"])
+    cortex = _Cortex(fake=fake)
+    body = _chat_ask(cortex, minter, "How many locations do we have?", monkeypatch)
+    assert_envelope_valid(body)
+    assert body["abstained"] is True
+    assert body["badge"] == "ABSTAIN"
+    assert body["rows"] == []
+    assert "insights_timeout" in body["text"]
+    legs = body["generate_legs"]["legs"]
+    assert legs, "the cut leg must be recorded"
+    assert legs[0]["served_reason"] == "deadline_cut"
+    for leg in legs:
+        assert leg.get("served_model") or leg.get("served_reason")
+        assert not str(leg.get("served_model") or "").startswith("unknown")
+    assert body["served_attribution"] == "missing"
+    assert body.get("served_model") is None

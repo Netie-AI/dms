@@ -1,6 +1,10 @@
 # .cursorrules — DMS
 
-You are working in **D:\DMS** (Netie DMS), the consumer app.
+You are working in this repository (Netie DMS), the consumer app.
+
+## Product frame (read first)
+
+DMS is a governed harness around the provider model (DR-0012, `docs/decisions/0012-dms-is-a-governed-harness.md`). The model reasons, writes the SQL and writes the answer. DMS builds only context, prompts written to `docs/PROMPT_GUIDE.md`, tools, limits, the judge and the surfaces. Never add a keyword, phrase or regex rule, a per-question SQL template, a rule lane that answers without the model, or a special case for one dataset or demo. Ask before every change: is this context, a tool, a limit or a check, or does it write the answer?
 
 ## Boundaries (non-negotiable)
 

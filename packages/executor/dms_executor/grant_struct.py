@@ -11,6 +11,12 @@ forward reference inside a CTE body is a relation. A file or external reader
 anywhere in the tree is refused. Every FROM, JOIN and LATERAL item is a plain
 table name, a subquery or a VALUES list; anything else (a table function, a
 table macro, a generator, ``LATERAL f(...)``) is not a relation and refuses.
+One exception (GEN-SERIES-01, F-TBD-138): ``generate_series`` or ``range``
+whose arguments read nothing (literals and arithmetic on them, no column,
+subquery, star or table) is a calendar, not data, and serves when it is
+joined to another relation on a key (``ON t.x = cal.k`` or ``USING``) in a
+statement that reads a grant. Alone, or beside a grant any other way, it
+still refuses: the figure could be the series itself.
 A fold that invents an ASCII letter (Kelvin sign to ``k``) is not settled:
 sqlglot folds with Python ``str.lower``, the engine folds ASCII. A letter
 that stays non-ASCII (``Ä``) is the ASCII-folded original and stays distinct
@@ -24,20 +30,31 @@ is a column to sqlglot and ``SELECT * FROM t`` to DuckDB). For the serving
 dialect the statement is therefore also grant-checked on DuckDB's own parse
 (``json_serialize_sql``, parse only, nothing runs): every base table there
 goes through the same allow-list, and any other table reference refuses.
+
+GRANT-IDENT-01. A Unicode space, separator, format or control character
+(categories Zs, Zl, Zp, Cf, Cc) is where the two parsers part: sqlglot drops
+U+00A0 as whitespace, DuckDB keeps it in a name at the end of a statement and
+drops it elsewhere, and a live source engine keeps it. Such a character
+outside a string literal or a quoted identifier, or anywhere in a relation
+name either parser reads (U+0020 aside: every parser keeps it in a quoted
+name and the key compares it exactly), or in a grant token, is
+``sql_relation_unresolved``.
+String literals are values and stay untouched (rule 12).
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import string
 import threading
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
@@ -77,6 +94,88 @@ def sqlglot_dialect(kind: str | None) -> str | None:
     return _dialect_name(kind)
 
 
+#: Unicode space separator, line and paragraph separator, format, control.
+_HIDDEN_CATEGORIES = frozenset({"Zs", "Zl", "Zp", "Cf", "Cc"})
+#: ASCII whitespace that separates tokens in every SQL dialect.
+_TOKEN_SPACE = " \t\n\r\x0b\x0c"
+
+
+def hidden_ident_char(name: str, *, space_ok: bool = False) -> str | None:
+    """The first character a relation name may not hold, or None.
+
+    Unicode categories Zs, Zl, Zp, Cf and Cc: a name with one reads as a
+    different relation to sqlglot, to DuckDB and to a source engine. Ingest
+    refuses such a table name with this, the ASCII space included. The grant
+    check passes ``space_ok``: every parser keeps U+0020 inside a quoted
+    name, and the key compares it exactly (``"zz "`` misses the grant
+    ``zz`` as ``ungranted``), so ``"hr data"`` keeps its old refusal.
+    """
+    for ch in str(name or ""):
+        if space_ok and ch == " ":
+            continue
+        if unicodedata.category(ch) in _HIDDEN_CATEGORIES:
+            return ch
+    return None
+
+
+def _hidden_in_code(text: str) -> bool:
+    """True when ``text`` holds a hidden character other than ASCII whitespace."""
+    return any(
+        ch not in _TOKEN_SPACE and unicodedata.category(ch) in _HIDDEN_CATEGORIES
+        for ch in text
+    )
+
+
+def _quoted_span(span: str, closers: str) -> bool:
+    """True when a literal or quoted-identifier token closes before its trailing space."""
+    body = span.rstrip(_TOKEN_SPACE)
+    return len(body) >= 2 and body[-1] in closers
+
+
+def hidden_outside_quotes(sql: str) -> bool:
+    """True when a hidden character sits outside every string literal and quoted name.
+
+    DuckDB's own tokenizer (``duckdb.tokenize``, the scanner its parser
+    uses; byte offsets) finds the tokens, so there is no second parser. A
+    string constant (``'...'``, ``E'...'``, ``$$...$$``) is a value: ZWJ and
+    ZWNJ in an Indic or Persian value stay legal. A quoted identifier is left
+    to the relation check, so a quoted column header with U+00A0 still
+    serves. Everything else (a bare name, a keyword gap, a comment beside
+    either) fails closed. No hidden character at all is the fast path.
+    """
+    if not _hidden_in_code(sql):
+        return False
+    import duckdb
+
+    try:
+        raw = sql.encode("utf-8")
+        tokens = duckdb.tokenize(sql)
+    except Exception:  # noqa: BLE001 - cannot place the character: refuse
+        return True
+    if not tokens:
+        return True
+    try:
+        if _hidden_in_code(raw[: tokens[0][0]].decode("utf-8")):
+            return True
+        for at, (start, kind) in enumerate(tokens):
+            end = tokens[at + 1][0] if at + 1 < len(tokens) else len(raw)
+            span = raw[start:end].decode("utf-8")
+            if not _hidden_in_code(span):
+                continue
+            if kind == duckdb.token_type.string_const and _quoted_span(span, "'$"):
+                continue
+            if (
+                kind == duckdb.token_type.identifier
+                and span.startswith('"')
+                and _quoted_span(span, '"')
+            ):
+                continue
+            return True
+    except (UnicodeDecodeError, TypeError, ValueError):
+        return True
+    return False
+
+
 def normalize_relation(name: str, *, dialect: str | None) -> str | None:
     """Canonical relation key for ``dialect``, or None if it cannot be settled.
 
@@ -90,13 +189,26 @@ def normalize_relation(name: str, *, dialect: str | None) -> str | None:
     if found is None:
         return None
     dialect_name, engine = found
-    text = str(name or "").strip()
+    text = _grant_token(name)
     if not text:
         return None
     table = _parsed_table(text, dialect_name, engine)
     if table is None:
         return None
     return _table_key(table, dialect_name, engine)
+
+
+def _grant_token(raw: object) -> str | None:
+    """A grant or relation token with ASCII whitespace trimmed, or None.
+
+    ``str.strip`` also drops U+00A0 and U+3000, so a grant ``zz<U+00A0>``
+    used to key the different table ``zz``. A token that still holds a
+    hidden character names no table the allow-list can settle.
+    """
+    text = str(raw or "").strip(_TOKEN_SPACE)
+    if not text or hidden_ident_char(text, space_ok=True):
+        return None
+    return text
 
 
 def serve_gap(
@@ -130,7 +242,10 @@ def serve_gap(
     those selects is bare ``ungranted``: the parsed tree has no granted
     base table. A file or external reader is ``sql_relation_not_granted``
     even beside a granted table. A generator is that same code, alone or
-    beside a grant. Any other FROM, JOIN or LATERAL item that is not a
+    beside a grant, except a ``generate_series``/``range`` whose arguments
+    read nothing and that is joined on a key, which serves in a statement
+    that reads a granted table (GEN-SERIES-01) and is still that code alone
+    or when joined any other way. Any other FROM, JOIN or LATERAL item that is not a
     table name, a subquery or a VALUES list is bare ``ungranted`` when
     the statement reads no granted table, and ``sql_relation_not_granted``
     when it does.
@@ -138,9 +253,15 @@ def serve_gap(
     Last, for the serving dialect, DuckDB's own parse of the same text
     (``_duckdb_gap``): one statement, and every base table it reads passes
     the same allow-list. That is where sqlglot and DuckDB disagree.
+
+    First of all, a hidden character (``hidden_ident_char``) outside a
+    string literal or a quoted identifier is ``sql_relation_unresolved``:
+    sqlglot reads ``zz<U+00A0>`` as ``zz`` and the engine may not.
     """
     if _engine(dialect) is None:
         return "sql_dialect_unknown"
+    if hidden_outside_quotes(sql or ""):
+        return "sql_relation_unresolved"
     trees = _trees(sql, dialect)
     if trees is None:
         return "ungranted:unparsed"
@@ -197,7 +318,7 @@ def relation_gap(name: str, *, grantable: set[str], dialect: str | None) -> str 
     key = _grant_relation_key(name, dialect=dialect)
     if not key:
         return "sql_relation_unresolved"
-    if key in _grant_keys(set(grantable), dialect):
+    if key in _grant_keys(grantable, dialect):
         return None
     return "sql_relation_not_granted"
 
@@ -260,8 +381,10 @@ def _trees(sql: str, dialect: str | None) -> list[exp.Expression] | None:
     read = sqlglot_dialect(dialect)
     if read is None:
         return None
+    from dms_executor.sql_parse import parse_cached
+
     try:
-        trees = sqlglot.parse(sql or "", read=read)
+        trees = parse_cached(sql or "", read)
     except SqlglotError:
         return None
     if not trees or any(tree is None for tree in trees):
@@ -290,6 +413,12 @@ def _dialect_name(kind: str | None) -> str | None:
     key = (kind or "").strip().lower()
     if not key:
         return None
+    if key == "gauss":
+        from dms_executor.drivers.gauss import enabled
+
+        if not enabled():
+            return None
+        key = "postgres"
     mapped = _DIALECTS.get(key, key)
     try:
         Dialect.get_or_raise(mapped)
@@ -451,7 +580,7 @@ def _grant_relation_key(name: str, *, dialect: str | None) -> str | None:
     if found is None:
         return None
     dialect_name, engine = found
-    text = str(name or "").strip()
+    text = _grant_token(name)
     if not text:
         return None
     table = _parsed_table(text, dialect_name, engine)
@@ -477,17 +606,29 @@ def _grant_relation_key(name: str, *, dialect: str | None) -> str | None:
     return _relation_key(names)
 
 
-def _grant_keys(grantable: set[str], dialect: str | None) -> set[str]:
-    """Exact keys. A dotted token is also the one-identifier table name."""
+def _grant_keys(grantable: set[str] | frozenset[str], dialect: str | None) -> frozenset[str]:
+    """Exact keys. A dotted token is also the one-identifier table name.
+
+    SCHEMA-SCALE-01 (#755): computed once per exact grant set and dialect.
+    ``relation_gap`` runs once per table in a schema context, and re-parsing
+    every grant for every table made one ask O(tables x grants): 746 s at
+    301 tables. The memo key is the whole grant set, so no Space reads keys
+    another grant set built.
+    """
+    return _grant_keys_for(frozenset(str(g) for g in grantable), dialect)
+
+
+@functools.lru_cache(maxsize=64)
+def _grant_keys_for(grantable: frozenset[str], dialect: str | None) -> frozenset[str]:
     keys: set[str] = set()
     found = _engine(dialect)
     if found is None:
-        return keys
+        return frozenset()
     _dialect_name, engine = found
     quote = str(engine.IDENTIFIER_START or '"')
     end = str(engine.IDENTIFIER_END or quote)
     for raw in grantable:
-        token = str(raw).strip()
+        token = _grant_token(raw) or ""
         if not token or _slash_path(token):
             continue
         key = _grant_relation_key(token, dialect=dialect)
@@ -501,7 +642,7 @@ def _grant_keys(grantable: set[str], dialect: str | None) -> set[str]:
             quoted = _grant_relation_key(f"{quote}{one}{end}", dialect=dialect)
             if quoted:
                 keys.add(quoted)
-    return keys
+    return frozenset(keys)
 
 
 def _file_reader_types() -> tuple[type, ...]:
@@ -679,6 +820,120 @@ def _is_generator(node: exp.Expression | None) -> bool:
     return isinstance(node, exp.Table) and isinstance(node.this, (exp.GenerateSeries, exp.Unnest))
 
 
+#: What a series argument may be made of (GEN-SERIES-01). Nothing here reads.
+_SERIES_ARG_NODES = (
+    exp.Literal, exp.Cast, exp.DataType, exp.DataTypeParam, exp.Interval, exp.Var,
+    exp.Neg, exp.Paren, exp.Add, exp.Sub, exp.Mul, exp.Div,
+)
+
+
+def _series_reads_nothing(node: exp.Expression | None) -> bool:
+    """GENERATOR-SERIES-01 (F-TBD-138): a ``generate_series`` / ``range`` that reads no table.
+
+    True only for the typed series (not ``unnest``) whose arguments are an
+    allowlist: literals, casts, intervals and arithmetic on them. No column,
+    subquery, star, table or function call (``current_setting('x')`` reads
+    the settings). sqlglot reads DuckDB's ``(TABLE t)`` as a column, so that
+    trick stays refused. Such a series beside a granted table is a calendar
+    or a counter, not a relation; alone it still reads no granted data and
+    refuses.
+    """
+    gen = node.this if isinstance(node, exp.Table) else node
+    if not isinstance(gen, exp.GenerateSeries):
+        return False
+    return all(isinstance(n, _SERIES_ARG_NODES) for n in gen.walk() if n is not gen)
+
+
+def _ref(node: exp.Expression | None) -> str:
+    return str(getattr(node, "alias_or_name", "") or "").lower()
+
+
+def _series_keyed(tree: exp.Expression) -> bool:
+    """GEN-SERIES-01: every literal series is a calendar joined to another relation on a key.
+
+    A series counts as joined when its alias, or the name or alias of a CTE that
+    reads only it, is one side of an ``ON a.x = cal.k`` conjunct (qualified
+    columns, not under OR) or of a ``USING`` join to a source that is not a
+    calendar. Beside a grant any other way (a comma, ``ON TRUE``, ``CROSS JOIN``,
+    ``LATERAL``, only an ``EXISTS``) the figure can be the series itself, so it
+    refuses: ``COUNT(*) FROM range(4242) WHERE EXISTS (SELECT 1 FROM inventory)``.
+    """
+    series = [
+        t for t in tree.find_all(exp.Table) if _is_generator(t) and _series_reads_nothing(t)
+    ]
+    wrapped = {id(t.this) for t in series}
+    if any(id(g) not in wrapped for g in tree.find_all(exp.GenerateSeries)):
+        return False  # ``LATERAL generate_series(...)`` or a series outside a FROM item
+    if not series:
+        return True
+    owner: dict[int, str] = {}  # id(series) -> the CTE that reads only it
+    for cte in tree.find_all(exp.CTE):
+        body = cte.this
+        src = body.args.get("from") if isinstance(body, exp.Select) else None
+        if src is not None and not body.args.get("joins") and src.this in series:
+            owner[id(src.this)] = _ref(cte)
+    cte_names = set(owner.values())
+    calendar = {_ref(t) for t in series if id(t) not in owner}
+    calendar |= {
+        _ref(t) for t in tree.find_all(exp.Table)
+        if str(t.name or "").lower() in cte_names and not _is_generator(t)
+    }
+    keyed: set[str] = set()
+    for join in tree.find_all(exp.Join):
+        if str(join.args.get("kind") or "").upper() == "CROSS":
+            continue
+        if join.args.get("using"):
+            select = join.parent
+            src = select.args.get("from") if isinstance(select, exp.Select) else None
+            pair = {_ref(join.this), _ref(src.this) if src is not None else ""}
+            if pair & calendar and pair - calendar - {""}:
+                keyed |= pair & calendar
+            continue
+        on = join.args.get("on")
+        conjuncts = list(on.flatten()) if isinstance(on, exp.And) else [on]
+        for part in conjuncts:
+            if not isinstance(part, exp.EQ):
+                continue
+            left, right = part.this, part.expression
+            if not (isinstance(left, exp.Column) and isinstance(right, exp.Column)):
+                continue
+            sides = {str(left.table or "").lower(), str(right.table or "").lower()}
+            if "" in sides or len(sides) != 2:
+                continue
+            if sides & calendar and sides - calendar:
+                keyed |= sides & calendar
+    for t in series:
+        name = owner.get(id(t))
+        if name is None:
+            if _ref(t) not in keyed:
+                return False
+        elif not any(
+            _ref(r) in keyed for r in tree.find_all(exp.Table)
+            if str(r.name or "").lower() == name and not _is_generator(r)
+        ):
+            return False
+    return True
+
+
+def literal_series_only(sql: str, *, dialect: str) -> bool:
+    """True when every series ``sql`` holds reads nothing (GEN-SERIES-01).
+
+    For the served-answer check: the audit lists a series as ``generate_series()``.
+    False on a parse failure, on more than one statement, or on any series with an
+    argument outside the allowlist.
+    """
+    try:
+        from dms_executor.sql_parse import parse_cached
+
+        trees = [t for t in parse_cached(sql, dialect) if t is not None]
+    except Exception:  # noqa: BLE001 - unparsed proves nothing
+        return False
+    if len(trees) != 1:
+        return False
+    found = list(trees[0].find_all(exp.GenerateSeries))
+    return bool(found) and all(_series_reads_nothing(g) for g in found)
+
+
 def _cite_label(names: list[str], *, catalog: bool) -> str:
     """What ``cite_missing`` puts after ``ungranted:``.
 
@@ -719,7 +974,9 @@ def _allow(
     qualified_miss = False
     unsettled = False
     bad_ident = False
+    hidden = False
     generator = False
+    series = False
     closed = False
     unclassified = False
     saw_granted = False
@@ -731,7 +988,10 @@ def _allow(
     for clause in tree.find_all(exp.From, exp.Join, exp.Lateral):
         item = clause.this
         if _is_generator(item):
-            generator = True
+            if _series_reads_nothing(item):
+                series = True
+            else:
+                generator = True
             continue
         anon = item if isinstance(item, exp.Anonymous) else None
         if anon is None and isinstance(item, exp.Table) and isinstance(item.this, exp.Anonymous):
@@ -754,7 +1014,10 @@ def _allow(
             # the table slot is unclassified: a table macro can read a named
             # table, a file, the settings or the secrets.
             if _is_generator(this) or _is_generator(table):
-                generator = True
+                if _series_reads_nothing(table):
+                    series = True
+                else:
+                    generator = True
             elif isinstance(this, exp.Anonymous):
                 if _call_is_closed(this):
                     closed = True
@@ -772,6 +1035,11 @@ def _allow(
         ]
         if any(not isinstance(node, exp.Identifier) for node in nodes):
             unsettled = True
+            continue
+        # GRANT-IDENT-01: a hidden character in a part, quoted or not, is a
+        # name the engine may read as another relation. Before any key.
+        if any(hidden_ident_char(str(node.name or ""), space_ok=True) for node in nodes):
+            hidden = True
             continue
         names: list[str] = []
         broken = False
@@ -834,7 +1102,11 @@ def _allow(
     # An unclassified function beside a grant is the same refusal. Alone,
     # with no granted base table, it is bare ungranted (the name is an
     # argument, not a relation the parser proved).
+    if hidden:
+        return "sql_relation_unresolved"
     if bad_ident or generator or closed:
+        return "sql_relation_not_granted"
+    if series and (not saw_granted or not _series_keyed(tree)):
         return "sql_relation_not_granted"
     if unclassified and saw_granted:
         return "sql_relation_not_granted"
@@ -933,6 +1205,46 @@ def _duckdb_statements(sql: str) -> list[Any] | str:
     return statements
 
 
+#: DuckDB's names for the typed series sqlglot calls ``GenerateSeries``.
+_DUCKDB_SERIES = frozenset({"generate_series", "range"})
+#: The only expression classes a series argument may hold on DuckDB's parse, and the
+#: only functions: arithmetic and the ones DuckDB writes an INTERVAL literal as.
+_DUCKDB_ARG_CLASSES = frozenset({"CONSTANT", "CAST", "FUNCTION"})
+_DUCKDB_ARG_FUNCS = frozenset(
+    {"+", "-", "*", "/", "trunc", "to_days", "to_weeks", "to_months", "to_quarters",
+     "to_years", "to_hours", "to_minutes", "to_seconds", "to_milliseconds",
+     "to_microseconds"}
+)
+
+
+def _duckdb_series_reads_nothing(node: dict[str, Any]) -> bool:
+    """GENERATOR-SERIES-01 on DuckDB's own parse: the same rule as ``_series_reads_nothing``."""
+    fn = node.get("function")
+    if not isinstance(fn, dict) or str(fn.get("function_name") or "").lower() not in _DUCKDB_SERIES:
+        return False
+    if str(fn.get("schema") or ""):
+        return False
+
+    def clean(value: Any) -> bool:
+        if isinstance(value, list):
+            return all(clean(v) for v in value)
+        if not isinstance(value, dict):
+            return True
+        cls = value.get("class")
+        if isinstance(cls, str):
+            if cls not in _DUCKDB_ARG_CLASSES:
+                return False
+            if cls == "FUNCTION" and (
+                str(value.get("function_name") or "").lower() not in _DUCKDB_ARG_FUNCS
+                or str(value.get("schema") or "")
+                or str(value.get("catalog") or "")
+            ):
+                return False
+        return all(clean(v) for v in value.values())
+
+    return clean(fn.get("children"))
+
+
 def duckdb_read_relations(statements: Any) -> list[tuple[str, ...]] | None:
     """Every base table DuckDB's parse reads, as its written name parts.
 
@@ -955,6 +1267,9 @@ def duckdb_read_relations(statements: Any) -> list[tuple[str, ...]] | None:
         if not isinstance(node, dict):
             return True
         kind = node.get("type")
+        if kind == "TABLE_FUNCTION" and "class" not in node:
+            # GENERATOR-SERIES-01: a series that reads no table is not a relation.
+            return _duckdb_series_reads_nothing(node)
         if isinstance(kind, str) and "class" not in node:
             if "modifiers" in node and kind not in _DUCKDB_QUERY_NODES:
                 return False
@@ -1014,6 +1329,9 @@ def _duckdb_gap(
         return "sql_relation_not_granted"
     if not reads:
         return "ungranted"
+    # GRANT-IDENT-01: the name DuckDB itself resolved, every part.
+    if any(hidden_ident_char(part, space_ok=True) for parts in reads for part in parts):
+        return "sql_relation_unresolved"
     cited = ", ".join(".".join(_quote_part(part) for part in parts) for parts in reads)
     trees = _trees(f"SELECT 1 FROM {cited}", dialect)
     if trees is None or len(trees) != 1:
@@ -1044,8 +1362,10 @@ def _parsed_table(text: str, dialect_name: str, engine: Dialect) -> exp.Table | 
 
 
 def _parse_from(text: str, dialect_name: str) -> exp.Expression | None:
+    from dms_executor.sql_parse import parse_one_cached
+
     try:
-        return sqlglot.parse_one(f"SELECT * FROM {text}", read=dialect_name)
+        return parse_one_cached(f"SELECT * FROM {text}", dialect_name)
     except SqlglotError:
         return None
 
@@ -1231,7 +1551,7 @@ def _grant_rows(
     dialect_name, engine = found
     rows: set[tuple[str, str]] = set()
     for raw in grantable:
-        token = str(raw).strip()
+        token = _grant_token(raw) or ""
         if not token:
             continue
         table = _parsed_table(token, dialect_name, engine)

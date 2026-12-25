@@ -6,9 +6,10 @@ does not route on question words.
 
 Wall-clock fields are placeholders. Every other key and value is
 compared, including ``served_check_shadow``. A key main does not send
-fails the test. The two ROUTE-STAMP-01 keys (``served_route`` and
-``ladder_rung``) are new and are the only keys removed before the compare;
-``plan_origin``, ``served_model`` and ``abstain_reason`` stay compared.
+fails the test. The ROUTE-STAMP-01 keys (``served_route`` and
+``ladder_rung``) and the DMS-CALIB-01 ``confidence`` object are
+removed before the compare; ``plan_origin``, ``served_model`` and
+``abstain_reason`` stay compared.
 
 Against main 57d85c52, as_of stays masked. ``checker_version`` is not
 masked: it may differ, it must equal the sha256 of the current
@@ -37,13 +38,14 @@ from cortex_contract.execution import Manifest, QueryResult
 from dms_executor import Executor, sql_grounds
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse
 from dms_executor.manifest import ManifestMinter, SessionAcl
+from gold_leak_keyed import assert_not_fixture_served, fixture_keyed
 
 _FIXTURE = Path(__file__).resolve().parents[0] / "fixtures" / "c_loop_b" / "flag_off_main.json"
 _BASELINE = "ce08153c7f74418db33a38c0372d675e567d7040"
 # Main 57d85c52 fixture. Swapping the live checker hash back to this value
 # reproduces that file byte for byte. The grant check does not own the stamp.
 _MAIN_CHECKER = "5d5a8179d2938cfe57d30ebda7004e400ea86653aeba391244c252d7f1281d61"
-_MAIN_FIXTURE_SHA = "b3c261a76b63726f4e3f57eb18595fb863cdda58c94e065c9343edc93e247975"
+_MAIN_FIXTURE_SHA = "f08f02b5dc200e355a96d812a0cc36a6a5364462b7bedca87684eca12dc275f9"
 _CHECKER_FIELD = "served_check_shadow.checker_version"
 _SQL = "SELECT location_code FROM locations WHERE is_cold_storage = TRUE"
 _CLOCK = {
@@ -112,11 +114,32 @@ def _freeze(env: dict[str, Any]) -> dict[str, Any]:
 
 
 # New in ROUTE-STAMP-01. Main never sends them. Nothing else is masked.
-_NEW_ROUTE_KEYS = frozenset({"served_route", "ladder_rung"})
+# Route stamps are ROUTE-STAMP-01. run_id is RUNID-SURFACE-01: the SQL submit's
+# Cortex run id, added after this capture.
+_NEW_ROUTE_KEYS = frozenset({"served_route", "ladder_rung", "run_id", "confidence"})
 
 
 def _drop_new_route_keys(env: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in env.items() if key not in _NEW_ROUTE_KEYS}
+
+
+#: SERVED-ATTR-02 (dms#305): a generate leg names the model Cortex sent, or
+#: says why it cannot. Dropped only where main's leg lacks the key.
+_LEG_ATTR_KEYS = frozenset({"served_model", "served_provider", "served_reason"})
+
+
+def _drop_added_leg_attr(env: dict[str, Any], main: dict[str, Any]) -> dict[str, Any]:
+    legs = env.get("generate_legs")
+    main_legs = (main.get("generate_legs") or {}).get("legs") or []
+    if not isinstance(legs, dict) or not isinstance(legs.get("legs"), list):
+        return env
+    kept = []
+    for i, leg in enumerate(legs["legs"]):
+        base = main_legs[i] if i < len(main_legs) and isinstance(main_legs[i], dict) else {}
+        if isinstance(leg, dict):
+            leg = {k: v for k, v in leg.items() if k not in _LEG_ATTR_KEYS or k in base}
+        kept.append(leg)
+    return {**env, "generate_legs": {**legs, "legs": kept}}
 
 
 def _extra_keys(main: Any, got: Any, path: str = "") -> list[str]:
@@ -281,17 +304,29 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
     canned = 0
     version_diffs = 0
     extras_all: list[tuple[str, list[str]]] = []
+    keyed = {
+        i
+        for i, row in enumerate(expected)
+        if fixture_keyed(row["envelope"], row["question"])
+    }
+    # 22 of the 73 captures read the scoring fixture (GOLD-LEAK-01).
+    assert len(keyed) == 22, sorted(keyed)
     for index, question in enumerate(_questions()):
-        env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
+        env = _drop_added_leg_attr(_drop_new_route_keys(got[index]["envelope"]), main)
         assert expected[index]["question"] == question
+        if index in keyed:
+            assert_not_fixture_served(question, env, main)
+            continue
         extras = _extra_keys(main, env)
         if extras:
             extras_all.append((question, extras))
     assert extras_all == [], extras_all
     for index, question in enumerate(_questions()):
-        env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
+        env = _drop_added_leg_attr(_drop_new_route_keys(got[index]["envelope"]), main)
+        if index in keyed:
+            continue
         assert env == main, question
         shadow = env.get("served_check_shadow")
         if isinstance(shadow, dict) and "checker_version" in shadow:

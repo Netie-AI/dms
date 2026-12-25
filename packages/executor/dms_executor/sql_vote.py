@@ -85,9 +85,13 @@ def reading_prompt(
     """SQL instruction for one reading. Reading 2 includes the ontology and a plan."""
     q = question or ""
     if reading == 1:
-        return f"{_DIRECT}{_QUESTION}{q}"
-    body = json.dumps(plan if isinstance(plan, dict) else empty_plan(), sort_keys=True)
-    return f"{_FROM_PLAN}\nOntology:\n{ontology or '{}'}\nPlan:\n{body}{_QUESTION}{q}"
+        text = f"{_DIRECT}{_QUESTION}{q}"
+    else:
+        body = json.dumps(plan if isinstance(plan, dict) else empty_plan(), sort_keys=True)
+        text = f"{_FROM_PLAN}\nOntology:\n{ontology or '{}'}\nPlan:\n{body}{_QUESTION}{q}"
+    from cortex_client.compute import question_for_sql_writer
+
+    return question_for_sql_writer(text)
 
 
 def vote_plan_from_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -302,8 +306,12 @@ def reconfirm_envelope(
     closest_question: str,
     space_id: str | None,
     session_id: str | None,
+    named_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Disagreement the customer can answer. Yes runs ``closest_question``."""
+    """Disagreement the customer can answer. Yes runs ``closest_question``.
+
+    ``named_reason`` is the customer's abstain_reason, written by the builder.
+    """
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid
 
@@ -315,6 +323,7 @@ def reconfirm_envelope(
         reason=reason,
         question=question,
         stage="sql_vote",
+        abstain_reason=named_reason,
         answer_id="ans_sql_vote_reconfirm",
         text=text,
         rows=[],

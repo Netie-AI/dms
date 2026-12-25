@@ -967,6 +967,14 @@ def test_live_baseline_eligible_agrees_with_empty_reasons(
         agreed.append(flag is (reasons == []))
         listed.append(reasons)
     assert (agreed, listed) == ([True, True], [[], ["record_path_scratch"]])
+    monkeypatch.setenv("DMS_CASE_RECORD_DIR", str(tmp_path / "out_records"))
+    monkeypatch.setenv("DMS_SERVING_PRECHECK", "{}")
+    live("http://127.0.0.1:9", 1.0, db)
+    gap = _report(tmp_path)
+    gap_flag = gap.get("baseline_eligible")
+    gap_reasons = gap.get("baseline_ineligible_reasons")
+    assert gap_flag is (gap_reasons == [])
+    assert gap_reasons == ["serving_precheck_missing"]
 
 
 def test_live_unmasked_match_stays_ok(
@@ -1102,7 +1110,12 @@ def test_ab_offline_counts_unchanged(
     keys = ("ok", "layer", "abstain", "wrong", "oracle_error")
     exact_counts = [exact[key] for key in keys]
     gen_counts = [gen[key] for key in keys]
-    assert exact_counts == [0, 23, 29, 0, 0]
-    assert gen_counts == [0, 26, 11, 15, 0]
+    # GOLD-LEAK-01: was [0, 23, 29, 0, 0] while seven graded ids served from the
+    # scoring fixture's oracle SQL.
+    assert exact_counts == [0, 16, 36, 0, 0]
+    # DEMO-JOIN-RULE-01: cq_low_stock_wh_a and ops_low_stock_wh_a were WRONG at
+    # L2_VALIDATED (2 rows for 1, a join duplicate); rule 16 on the demo Spaces
+    # abstains them. Was 0/26/11/15/0.
+    assert gen_counts == [0, 26, 13, 13, 0]
     assert exact["n"] == 52
     assert gen["n"] == 52

@@ -94,12 +94,12 @@ python -m build --wheel --outdir /tmp/cc /tmp/contract >/tmp/build.log 2>&1 || {
 
 pip install --quiet /tmp/cc/cortex_contract-*.whl 2>/dev/null || exit 1
 pip install --quiet -e ./packages/core -e ./packages/cortex_client \
-                    -e ./packages/executor -e ./packages/ledger 2>/dev/null || exit 1
+                    -e ./packages/executor -e ./packages/ledger -e ./packages/create_docs 2>/dev/null || exit 1
 pip install --quiet -e ".[dev]" 2>/dev/null || exit 1
 pip install --quiet fastapi uvicorn httpx pydantic-settings cryptography 2>/dev/null || exit 1
 touch /pipcache/.dms-deps-installed
 
-export PYTHONPATH="/work/apps/api:/work/packages/core:/work/packages/cortex_client:/work/packages/executor:/work/packages/ledger"
+export PYTHONPATH="/work/apps/api:/work/packages/core:/work/packages/cortex_client:/work/packages/executor:/work/packages/ledger:/work/packages/create_docs"
 echo "-- python $(python -V 2>&1 | cut -d" " -f2) on $(uname -s)"
 echo
 
@@ -112,14 +112,14 @@ run_gate() {
 }
 
 case "$GATE" in
-  ruff)    run_gate ruff ruff check apps packages tests "$@" ;;
+  ruff)    run_gate ruff ruff check apps packages tests tools "$@" ;;
   mypy)    run_gate mypy mypy apps/api/dms_api packages/core/dms_core \
              packages/cortex_client/cortex_client packages/executor/dms_executor \
              packages/ledger/dms_ledger "$@" ;;
   imports) run_gate import-linter lint-imports "$@" ;;
   pytest)  DMS_SKIP_CONTROL_PLANE_TESTS=1 run_gate pytest python -m pytest tests/ -q --tb=short "$@" ;;
   all)
-    run_gate ruff ruff check apps packages tests
+    run_gate ruff ruff check apps packages tests tools
     run_gate mypy mypy apps/api/dms_api packages/core/dms_core \
       packages/cortex_client/cortex_client packages/executor/dms_executor \
       packages/ledger/dms_ledger

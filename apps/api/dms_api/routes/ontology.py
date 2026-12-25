@@ -1,75 +1,59 @@
-"""Ontology — the shared vocabulary the product is built on, read from Cortex.
+"""Ontology the product renders, read from the Space's own store.
 
-DMS renders the ontology; it never authors it. Object types, links, governed
-actions and functions live as YAML in the engine's pack and are the same
-definitions the answer plane routes against — a second copy here would be a
-second truth, and the first thing to drift.
+DMS does not proxy Cortex ``/dms/ontology`` (that route is gone). Object types,
+links, and approved measures come from ``space_ontology`` plus the approved
+onto_data items for the Space named by ``space_id``. A missing Space id, an
+empty store, or an unreadable store is ``ok: false`` with a named ``reason``.
+The response never substitutes another Space or the pack spine.
 
-Cortex offline is a normal state, not an error: every route answers 200 with
-``ok: false`` and a hint so the page can explain itself instead of blanking.
+``pack`` stays on the signature so older clients and the MCP metrics tool keep
+calling the same function. It does not select a Cortex pack or a default Space.
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import os
+from typing import Any
 
 from cortex_client import compliance_gate
-from dms_core.control_plane.onto_data import (
-    ONBOARD_KINDS,
-    ItemRevoked,
-    PostgresOntologyDataStore,
-    ProfileKeyConflict,
-    _public_item,
-    ontology_data_store,
-)
+from dms_core.control_plane.onto_data import _public_item, ontology_data_store, tag_payload
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from dms_api.cortex_read import cortex_get
-from dms_api.deps import CortexDep, SettingsDep, SpaceStoreDep
+from dms_api.auth_sso import bound_tenant_id
+from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.wiring import read_live_ontology
 
 router = APIRouter(prefix="/v1/ontology", tags=["ontology"])
 
-#: DMS path suffix → Cortex path suffix. An allowlist, not a wildcard proxy:
-#: an open proxy to the engine would defeat the port isolation in §1.
-SECTIONS: dict[str, str] = {
-    "": "",
-    "objects": "/objects",
-    "links": "/links",
-    "actions": "/actions",
-    "functions": "/functions",
-    "metrics": "/metrics",
-    "graph": "/graph",
-}
+#: Allowlist, not a wildcard. An unknown section is 404.
+SECTIONS = frozenset({"", "objects", "links", "actions", "functions", "metrics", "graph"})
 
 
-def _fetch(settings: SettingsDep, section: str, pack: str | None) -> dict[str, Any]:
-    suffix = SECTIONS[section]
-    result = cortex_get(
-        settings.cortex_url,
-        f"/dms/ontology{suffix}",
-        api_key=settings.cortex_api_key,
-        params={"pack": pack} if pack else None,
-    )
-    if result["ok"]:
-        return {"ok": True, "section": section or "summary", **(result["data"] or {})}
-    return {
-        "ok": False,
-        "section": section or "summary",
-        "error": result.get("error"),
-        "hint": result.get("hint"),
-    }
+def _read(section: str, *, space_id: str | None, pack: str | None) -> dict[str, Any]:
+    _ = pack
+    return read_live_ontology(section, space_id=space_id)
 
 
 @router.get("")
-def ontology_summary(settings: SettingsDep, pack: str | None = None) -> dict[str, Any]:
-    return _fetch(settings, "", pack)
+def ontology_summary(
+    settings: SettingsDep,
+    pack: str | None = None,
+    space_id: str | None = None,
+) -> dict[str, Any]:
+    _ = settings
+    return _read("summary", space_id=space_id, pack=pack)
 
 
 @router.get("/graph")
-def ontology_graph(settings: SettingsDep, pack: str | None = None) -> dict[str, Any]:
-    return _fetch(settings, "graph", pack)
+def ontology_graph(
+    settings: SettingsDep,
+    pack: str | None = None,
+    space_id: str | None = None,
+) -> dict[str, Any]:
+    _ = settings
+    return _read("graph", space_id=space_id, pack=pack)
 
 
 def _require_steward(settings: SettingsDep) -> None:
@@ -85,8 +69,13 @@ def compile_ontology_data(
     settings: SettingsDep,
     cortex: CortexDep,
     space_id: str | None = None,
+    tenant_wide: bool = False,
 ) -> dict[str, Any]:
-    """Store a ``compile_source`` proposal as proposed items. Never served."""
+    """Store a ``compile_source`` proposal as proposed items. Never served.
+
+    ``tenant_wide`` marks a version with no Space as shared. It is ignored
+    when ``space_id`` is set. The read flag still defaults off.
+    """
     _require_steward(settings)
     decision = compliance_gate(
         action="ontology.compile",
@@ -99,129 +88,145 @@ def compile_ontology_data(
 
     return compile_ontology_proposal(
         actor=settings.dms_actor_user_id,
-        tenant_id=settings.dms_tenant_id,
+        tenant_id=bound_tenant_id(settings.dms_tenant_id),
         space_id=space_id,
+        tenant_wide=tenant_wide,
     )
 
 
-@router.post("/data/profile")
-def profile_ontology_data(
-    space_id: str,
+@router.post("/data/propose")
+def propose_ontology_data(
     settings: SettingsDep,
     cortex: CortexDep,
-    spaces: SpaceStoreDep,
+    space_id: str,
 ) -> dict[str, Any]:
-    """ONTO-PROFILE-01: measure a file Space, store keys and links as proposed.
+    """ONTO-PROPOSE-02 (dms#282): the model drafts this Space's ontology.
 
-    Counts, names and landed types only. Never served: a steward approves.
+    ``DMS_ONTO_PROPOSE_AI`` off is 404 and nothing runs. On, every drafted
+    item is checked against the data and stored ``proposed``; none is served
+    until a steward approves it.
     """
+    if os.environ.get("DMS_ONTO_PROPOSE_AI", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="onto_propose_off")
+    space = (space_id or "").strip()
+    if not space:
+        raise HTTPException(status_code=400, detail="space_id_required")
     _require_steward(settings)
     decision = compliance_gate(
-        action="ontology.profile",
+        action="ontology.propose",
         actor=settings.dms_actor_user_id,
-        metadata={"task_id": "ontology.profile", "space_id": space_id},
+        metadata={"task_id": "ontology.propose", "space_id": space},
         client=cortex,
     )
     enforce(decision)
-    space = spaces.get(space_id)
-    if space is None:
-        raise HTTPException(status_code=404, detail="space_not_found")
-    from dms_api.wiring import profile_ontology_proposal
+    from dms_api.wiring import propose_ontology_ai
 
-    result = profile_ontology_proposal(
+    return propose_ontology_ai(
         actor=settings.dms_actor_user_id,
-        tenant_id=settings.dms_tenant_id,
-        space_id=str(space.id),
+        tenant_id=bound_tenant_id(settings.dms_tenant_id),
+        space_id=space,
     )
-    if result["status"] == "no_file_tables":
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "no_file_tables", "skipped": result["skipped"]},
-        )
-    return result
 
 
-class OnboardItem(BaseModel):
-    kind: str
-    payload: dict[str, Any]
-    evidence: dict[str, Any]
-
-
-class OnboardImport(BaseModel):
-    items: list[OnboardItem] = Field(max_length=500)
-    run: dict[str, Any]
-
-
-@router.post("/data/spaces/{space_id}/onboard")
-def import_onboard_items(
-    space_id: str,
-    body: OnboardImport,
+@router.post("/data/versions/{version_id}/approve")
+def approve_ontology_version(
+    version_id: str,
     settings: SettingsDep,
     cortex: CortexDep,
-    spaces: SpaceStoreDep,
 ) -> dict[str, Any]:
-    """FDE-ONBOARD-01: store onboarding proposals of one Space. Never approves."""
+    """ONTO-CONFIRM-01 (dms#283): confirm every still-proposed item of a version.
+
+    ``DMS_ONTO_CONFIRM`` off is 404. A rejected (revoked) item stays revoked.
+    All items share one ``approval_ref``.
+    """
+    if os.environ.get("DMS_ONTO_CONFIRM", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="onto_confirm_off")
     _require_steward(settings)
     decision = compliance_gate(
-        action="ontology.onboard_import",
+        action="ontology.approve_version",
         actor=settings.dms_actor_user_id,
-        metadata={
-            "task_id": "ontology.onboard_import",
-            "space_id": space_id,
-            "item_count": len(body.items),
-        },
+        metadata={"task_id": "ontology.approve_version", "version_id": version_id},
         client=cortex,
     )
     enforce(decision)
-    space = spaces.get(space_id)
-    if space is None:
-        raise HTTPException(status_code=404, detail="space_not_found")
-    if any(item.kind not in ONBOARD_KINDS for item in body.items):
-        raise HTTPException(status_code=422, detail="unknown_onboard_kind")
-    store = ontology_data_store()
-    stored = store.store_onboard(
-        [(item.kind, item.payload, item.evidence) for item in body.items],
-        created_by=settings.dms_actor_user_id,
-        space_id=str(space.id),
-        tenant_id=settings.dms_tenant_id,
-        run=body.run,
-    )
-    return {**stored, "persisted": isinstance(store, PostgresOntologyDataStore)}
+    try:
+        count = ontology_data_store().approve_version(version_id, settings.dms_actor_user_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="ontology_version_not_found") from None
+    return {"version_id": version_id, "approved": count}
 
 
-@router.get("/data/spaces/{space_id}/items")
-def space_ontology_items(
-    space_id: str,
+@router.get("/advice")
+def ontology_advice(
     settings: SettingsDep,
     cortex: CortexDep,
-    spaces: SpaceStoreDep,
-    status: Literal["proposed", "approved", "revoked"] | None = None,
-    source: Literal["profile", "fde_onboard"] = "profile",
+    audit: AskAuditDep,
+    space_id: str,
 ) -> dict[str, Any]:
-    """Profile (default) or onboarding items of one Space with status and evidence."""
+    """FDE-ADVISOR-01 (dms#651): up to three next steps, each citing measured facts.
+
+    ``DMS_FDE_ADVISOR`` off is 404. ``DMS_ONTO_SPACE_SCOPE`` off is 409, so no
+    other Space's items are counted. Steward only. Read-only: nothing is applied.
+    """
+    if os.environ.get("DMS_FDE_ADVISOR", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="fde_advisor_off")
+    from dms_core.control_plane.onto_data import onto_space_scope_enabled
+
+    # Off, the store ignores space_id and the facts would count other Spaces.
+    if not onto_space_scope_enabled():
+        raise HTTPException(status_code=409, detail="onto_space_scope_required")
+    space = (space_id or "").strip()
+    if not space:
+        raise HTTPException(status_code=400, detail="space_id_required")
     _require_steward(settings)
     decision = compliance_gate(
-        action="ontology.space_items",
+        action="ontology.advice",
         actor=settings.dms_actor_user_id,
-        metadata={"task_id": "ontology.space_items", "space_id": space_id},
+        metadata={"task_id": "ontology.advice", "space_id": space},
         client=cortex,
     )
     enforce(decision, mutation=False)
-    space = spaces.get(space_id)
-    if space is None:
-        raise HTTPException(status_code=404, detail="space_not_found")
-    store = ontology_data_store()
-    return {
-        "space_id": str(space.id),
-        "served": False,
-        "persisted": isinstance(store, PostgresOntologyDataStore),
-        "source": source,
-        "items": (
-            store.space_onboard_items(str(space.id), status)
-            if source == "fde_onboard"
-            else store.space_profile_items(str(space.id), status)
-        ),
-    }
+    from dms_api.wiring import fde_advice
+
+    return fde_advice(space_id=space, audit_store=audit)
+
+
+@router.get("/data/jobs")
+def ontology_draft_job(
+    settings: SettingsDep,
+    cortex: CortexDep,
+    space_id: str | None = None,
+    job_id: str | None = None,
+) -> dict[str, Any]:
+    """ONTO-AUTODRAFT-01: the draft job a landing queued, by Space or by id.
+
+    ``DMS_AUTO_ONTO`` and ``DMS_SEMANTIC_DRAFT`` both off is 404. Steward
+    only. Read-only. ``status`` is ``queued``, ``running``, ``proposed``,
+    ``refused`` or ``failed`` (with a named ``reason``); ``served`` is always
+    false. The drafted items are read with ``/data/diff``.
+    """
+    auto_on = os.environ.get("DMS_AUTO_ONTO", "").strip() == "1"
+    semantic_on = os.environ.get("DMS_SEMANTIC_DRAFT") == "1"
+    if not auto_on and not semantic_on:
+        raise HTTPException(status_code=404, detail="auto_onto_off")
+    space = (space_id or "").strip()
+    jid = (job_id or "").strip()
+    if not space and not jid:
+        raise HTTPException(status_code=400, detail="space_id_or_job_id_required")
+    _require_steward(settings)
+    decision = compliance_gate(
+        action="ontology.draft_job",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.draft_job", "space_id": space},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
+    from dms_api.wiring import auto_onto_status
+
+    found = auto_onto_status(space_id=space or None, job_id=jid or None)
+    if found is None:
+        raise HTTPException(status_code=404, detail="no_draft_job")
+    return found
 
 
 @router.get("/data/diff")
@@ -229,17 +234,27 @@ def diff_ontology_data(
     settings: SettingsDep,
     cortex: CortexDep,
     version_id: str | None = None,
+    space_id: str | None = None,
 ) -> dict[str, Any]:
-    """Proposed items in one version against every approved item."""
+    """Proposed items in one version against approved items.
+
+    ``DMS_ONTO_SPACE_SCOPE`` off ignores ``space_id``. On, the diff is that
+    Space plus steward-marked tenant-wide rows.
+    """
     _require_steward(settings)
+    from dms_core.control_plane.onto_data import onto_space_scope_enabled
+
+    metadata: dict[str, Any] = {"task_id": "ontology.diff"}
+    if onto_space_scope_enabled():
+        metadata["space_id"] = space_id or ""
     decision = compliance_gate(
         action="ontology.diff",
         actor=settings.dms_actor_user_id,
-        metadata={"task_id": "ontology.diff"},
+        metadata=metadata,
         client=cortex,
     )
     enforce(decision, mutation=False)
-    return ontology_data_store().diff(version_id)
+    return ontology_data_store().diff(version_id, space_id=space_id)
 
 
 @router.post("/data/items/{item_id}/approve")
@@ -256,21 +271,7 @@ def approve_ontology_item(
         client=cortex,
     )
     enforce(decision)
-    try:
-        row = ontology_data_store().approve(item_id, actor=settings.dms_actor_user_id)
-    except ItemRevoked:
-        raise HTTPException(
-            status_code=409, detail={"code": "item_revoked", "item_id": item_id}
-        ) from None
-    except ProfileKeyConflict as conflict:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "key_already_approved",
-                "relation": conflict.relation,
-                "approved_item_id": conflict.approved_item_id,
-            },
-        ) from None
+    row = ontology_data_store().approve(item_id, actor=settings.dms_actor_user_id)
     if row is None:
         raise HTTPException(status_code=404, detail="ontology_item_not_found")
     return _public_item(row)
@@ -296,12 +297,163 @@ def revoke_ontology_item(
     return _public_item(row)
 
 
+class NonPersonalTagBody(BaseModel):
+    space_id: str = Field(min_length=1, max_length=200)
+    table: str = Field(min_length=1, max_length=200)
+    column: str = Field(min_length=1, max_length=200)
+    #: 124c TAG-PREVIEW: the digest the preview returned. Required: no path around it.
+    digest: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
+    #: The steward's evidence. Defaults: the steward, and the column itself.
+    source: str | None = Field(default=None, max_length=200)
+    field: str | None = Field(default=None, max_length=200)
+
+
+def _tag_names(settings: Any, space_id: str, table: str, column: str) -> dict[str, str]:
+    """Flag, steward and names, before the gate. Gate metadata carries names only."""
+    if os.environ.get("DMS_ONTO_REVIEW_UI", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="onto_review_off")
+    _require_steward(settings)
+    space, table, column = space_id.strip(), table.strip(), column.strip()
+    if not (space and table and column):
+        raise HTTPException(status_code=400, detail="space_table_column_required")
+    return {"space_id": space, "column": f"{table}.{column}"}
+
+
+def _checked_tag(svc: Any, table: str, column: str) -> Any:
+    """The tag-time PII check on every listing lake, run after the route's gate.
+
+    A refusal is 409 naming the column and the kind, never a value. Returns the
+    clear check, which holds the samples (``TagCheck.samples``). No sampled value is
+    logged or written to the ledger.
+    """
+    table, column = table.strip(), column.strip()
+    checker = getattr(svc, "non_personal_tag_check", None)
+    if not callable(checker):
+        raise HTTPException(status_code=503, detail="tag_check_unavailable")
+    from dms_api.wiring import tag_refusal_text
+
+    try:
+        check = checker(table, column)
+    except Exception:  # noqa: BLE001 - an unchecked tag is refused
+        check = None
+    if check is None or not getattr(check, "ok", False):
+        code = getattr(check, "code", "unreadable")
+        kind = getattr(check, "kind", None) if code == "personal" else None
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "tag_refused_personal" if code == "personal" else "tag_unchecked",
+                "column": f"{table}.{column}",
+                "kind": kind,
+                "message": tag_refusal_text(table, column, check),
+            },
+        )
+    return check
+
+
+@router.get("/data/tags/non-personal/preview")
+def preview_non_personal_tag(
+    space_id: str,
+    table: str,
+    column: str,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    svc: AskServiceDep,
+) -> dict[str, Any]:
+    """124c TAG-PREVIEW: what a ``non_personal`` tag would release, before it is written.
+
+    The same check as the tag POST runs first; a refusal carries the kind only. Clear:
+    every value each listing door would print for the column, per lake, plus the digest
+    the POST must carry. The values go to the steward's screen only.
+    """
+    named = _tag_names(settings, space_id, table, column)
+    decision = compliance_gate(
+        action="ontology.tag_non_personal.preview",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.tag_non_personal.preview", **named},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
+    check = _checked_tag(svc, table, column)
+    from dms_api.wiring import tag_sample_digest
+
+    samples = [list(s) for s in check.samples]
+    shown = sorted({v for s in samples for v in s})
+    return {
+        "column": f"{table.strip()}.{column.strip()}",
+        "values": shown,
+        "samples": samples,
+        "digest": tag_sample_digest(check),
+    }
+
+
+@router.post("/data/tags/non-personal")
+def tag_non_personal(
+    body: NonPersonalTagBody,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    svc: AskServiceDep,
+) -> dict[str, Any]:
+    """ONTO-CONFIRM-UX-01: a steward marks one column as not personal.
+
+    The tag lets the F-TBD-124 refusal list that column's stored values. Amendment
+    2026-12-03g/i: first the column's sample (the 40 values each listing door reads,
+    on every lake a door lists from) goes through ``column_classed_personal``. True
+    refuses with 409, naming the column and the kind found, never a value, and nothing
+    is stored. An unreadable column is refused too. 124c: the body carries the digest
+    of the preview the steward saw; a sample that changed since is 409
+    ``tag_sample_changed`` and nothing is stored. ``DMS_ONTO_REVIEW_UI`` off is 404.
+    """
+    named = _tag_names(settings, body.space_id, body.table, body.column)
+    decision = compliance_gate(
+        action="ontology.tag_non_personal",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.tag_non_personal", **named},
+        client=cortex,
+    )
+    enforce(decision, mutation=True)
+    check = _checked_tag(svc, body.table, body.column)
+    table, column = body.table.strip(), body.column.strip()
+    from dms_api.wiring import tag_sample_digest
+
+    if tag_sample_digest(check) != body.digest:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "tag_sample_changed",
+                "column": f"{table}.{column}",
+                "message": (
+                    f"The stored values of {table}.{column} changed since you looked. "
+                    "Look at them again before marking the column."
+                ),
+            },
+        )
+    try:
+        payload = tag_payload(
+            table,
+            column,
+            source=(body.source or "").strip() or "steward",
+            field=(body.field or "").strip() or column,
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail="space_table_column_required") from None
+    row = ontology_data_store().store_tag(
+        payload,
+        actor=settings.dms_actor_user_id,
+        space_id=body.space_id.strip(),
+        tenant_id=bound_tenant_id(settings.dms_tenant_id),
+    )
+    return _public_item(row)
+
+
 @router.get("/{section}")
 def ontology_section(
     section: str,
     settings: SettingsDep,
     pack: str | None = None,
+    space_id: str | None = None,
 ) -> dict[str, Any]:
+    _ = settings
     if section not in SECTIONS or section == "":
         raise HTTPException(status_code=404, detail=f"unknown ontology section: {section}")
-    return _fetch(settings, section, pack)
+    return _read(section, space_id=space_id, pack=pack)

@@ -9,6 +9,11 @@ Swap: in-memory, or Postgres over ``dms.ontology_versions`` and
 only when ``DATABASE_URL`` is set, the factory returns
 ``PostgresOntologyDataStore``. Otherwise the in-memory store.
 
+``DMS_ONTO_SPACE_SCOPE`` defaults off. On, ``approved_items(space_id)``
+returns rows whose version ``space_id`` is the asking Space, plus a
+version with ``space_id`` null only when a steward set provenance
+``tenant_wide`` true. A missing ``space_id`` is not that mark.
+
 ponytail: ``deny_steward`` is process-local on either store. Upgrade path: a
 membership read.
 """
@@ -16,9 +21,12 @@ membership read.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -28,95 +36,56 @@ import psycopg
 
 from dms_core.control_plane.session import set_tenant_context
 
-KINDS = (
-    "object",
-    "link",
-    "measure",
-    "grain",
-    "pii",
-    "column_type",
-    "value_map",
-    "verified_query",
-)
+KINDS = ("object", "link", "measure", "grain", "pii")
+#: ONTO-CONFIRM-UX-01: a steward's ``non_personal`` tag on one ``table.column``. It is
+#: not a proposal kind: no compile, import or model draft can carry one (``KINDS``
+#: filters them). Only ``store_tag`` writes it, approved, after the tag-time PII check
+#: (amendment 2026-12-03g), so no approve door can serve an unchecked tag.
+TAG_KIND = "non_personal"
+STORED_KINDS = (*KINDS, TAG_KIND)
 STATUSES = ("proposed", "approved", "revoked")
+SCOPE_FLAG = "DMS_ONTO_SPACE_SCOPE"
+#: FEAT-SEMANTIC-IMPORT-01. A file import uses ``import:<format>`` and the
+#: existing kinds. It does not add a kind.
+IMPORT_FORMATS = ("snowflake", "osi", "genie", "dbt", "wren")
 
 _LOCK = threading.Lock()
 #: Same default as ``Settings.dms_tenant_id``. Used only when the flag is on.
 _DEFAULT_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-_CONNECT_TIMEOUT_S = 3
+#: Same knob as ``cortex_client.compute.insights_timeout_s``. Core cannot import
+#: that module. Unset is 8s. Above 60 clamps to 60. Not a fixed 3s connect.
+_INSIGHTS_TIMEOUT_ENV = "DMS_INSIGHTS_TIMEOUT_S"
+_INSIGHTS_TIMEOUT_DEFAULT_S = 8.0
+_INSIGHTS_TIMEOUT_CEILING_S = 60.0
 
 _ITEM_COLUMNS = (
     "id::text, tenant_id::text, version_id::text, kind, payload, status, "
     "source, provenance, created_by::text, approved_by, approval_ref, ts"
 )
 
-#: ONTO-PROFILE-01: items measured from a file Space. They belong to the Space
-#: their version names and are never part of the tenant-wide approved read.
-PROFILE_SOURCE = "profile"
-_PROFILE_KINDS = ("object", "link")
-#: FDE-ONBOARD-01: items an onboarding run proposes for one Space. Proposals
-#: only. An approved onboard item changes no answer in that ticket, so no
-#: approved read returns it (applying one is a follow-up).
-ONBOARD_SOURCE = "fde_onboard"
-ONBOARD_KINDS = ("object", "link", "column_type", "value_map", "verified_query")
-_PROFILE_ITEM_COLUMNS = (
-    "i.id::text, i.tenant_id::text, i.version_id::text, i.kind, i.payload, i.status, "
-    "i.source, i.provenance, i.created_by::text, i.approved_by, i.approval_ref, i.ts"
-)
-_UNSERVED_SOURCES = (PROFILE_SOURCE, ONBOARD_SOURCE)
-#: ONTO-SCOPE-01: approved items by the Space their version names. ``IS NOT
-#: DISTINCT FROM`` also matches a version that names no Space (NULL).
-_APPROVED_ITEMS_OF_SPACE = f"""
-    SELECT {_PROFILE_ITEM_COLUMNS}
-      FROM dms.ontology_items i
-      JOIN dms.ontology_versions v ON v.id = i.version_id
-     WHERE v.space_id IS NOT DISTINCT FROM %s::uuid
-       AND i.status = 'approved'
-       AND i.source <> '{PROFILE_SOURCE}'
-       AND i.source <> '{ONBOARD_SOURCE}'
-     ORDER BY i.ts, i.id
-"""
-_ONBOARD_ITEMS_OF_SPACE = f"""
-    SELECT {_PROFILE_ITEM_COLUMNS}
-      FROM dms.ontology_items i
-      JOIN dms.ontology_versions v ON v.id = i.version_id
-     WHERE v.space_id = %s
-       AND i.source = '{ONBOARD_SOURCE}'
-     ORDER BY i.ts, i.id
-"""
-_PROFILE_ITEMS_OF_SPACE = f"""
-    SELECT {_PROFILE_ITEM_COLUMNS}
-      FROM dms.ontology_items i
-      JOIN dms.ontology_versions v ON v.id = i.version_id
-     WHERE v.space_id = %s
-       AND i.source = '{PROFILE_SOURCE}'
-"""
 
+def store_connect_timeout_s(env: Mapping[str, str] | None = None) -> int:
+    """Seconds for a Postgres connect. ``DMS_INSIGHTS_TIMEOUT_S``, whole seconds.
 
-class ItemRevoked(Exception):
-    """A revoked item was approved again.
-
-    No un-revoke path is defined (FDE track finding on #514/#515): a revoked
-    item stays revoked. A new proposal is the way back.
+    A down or slow database raises. The ontology page names that
+    ``store_unreadable`` instead of an empty ontology.
     """
-
-    def __init__(self, item_id: str) -> None:
-        super().__init__(item_id)
-        self.item_id = item_id
-
-
-class ProfileKeyConflict(Exception):
-    """A second profile key for one table would be approved (ONTO-PROFILE-01).
-
-    ``Ontology.add_object`` overwrites by name, so two approved keys for one
-    table would silently become the last one. ``approved_item_id`` is None
-    when the conflict is between two proposed items of one version.
-    """
-
-    def __init__(self, *, relation: str, approved_item_id: str | None) -> None:
-        self.relation = relation
-        self.approved_item_id = approved_item_id
-        super().__init__(f"key_already_approved: {relation}")
+    src = os.environ if env is None else env
+    raw = str(src.get(_INSIGHTS_TIMEOUT_ENV) or "").strip()
+    if not raw:
+        seconds = _INSIGHTS_TIMEOUT_DEFAULT_S
+    else:
+        try:
+            val = float(raw)
+        except ValueError:
+            val = math.nan
+        if not math.isfinite(val) or val <= 0:
+            seconds = _INSIGHTS_TIMEOUT_DEFAULT_S
+        elif val > _INSIGHTS_TIMEOUT_CEILING_S:
+            seconds = _INSIGHTS_TIMEOUT_CEILING_S
+        else:
+            seconds = val
+    return max(1, math.ceil(seconds))
 
 
 def _now() -> str:
@@ -125,6 +94,18 @@ def _now() -> str:
 
 def _canon(payload: Mapping[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, default=str)
+
+
+def _ident_name(value: Any) -> str | None:
+    """One identifier, or None. A mechanical link name is used when this is None."""
+    if not isinstance(value, str) or not value:
+        return None
+    first = value[0]
+    if not first.isascii() or not (first.isalpha() or first == "_"):
+        return None
+    if all(ch.isascii() and (ch.isalnum() or ch == "_") for ch in value):
+        return value
+    return None
 
 
 def item_identity(kind: str, payload: Mapping[str, Any]) -> str:
@@ -147,123 +128,26 @@ def _link_payload(
         src_c = str(row.get("source_column") or "")
         dst_t = str(row.get("target_table") or "")
         dst_c = str(row.get("target_column") or "")
-    return {
-        "name": f"{origin}:{src_t}.{src_c}->{dst_t}.{dst_c}",
+    explicit = _ident_name(row.get("name"))
+    payload = {
+        "name": explicit or f"{origin}:{src_t}.{src_c}->{dst_t}.{dst_c}",
         "from_object": by_table.get(src_t, src_t),
         "from_columns": [src_c] if src_c else [],
         "to_object": by_table.get(dst_t, dst_t),
         "to_columns": [dst_c] if dst_c else [],
         "one_to_one": bool(row.get("one_to_one")),
     }
-
-
-def profile_items(
-    profile: Mapping[str, Any],
-) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
-    """Map an ``onto_profile.profile_space`` result onto ``(kind, payload, evidence)``.
-
-    Objects and links only: a profile never proposes a measure, grain or pii
-    item. A link is never proposed one-to-one, so one whose child column is
-    the child's own key stays unverified (``Ontology.verify``).
-    """
-    rows: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-    for key in profile.get("keys") or []:
-        table = str(key.get("table") or "")
-        columns = [str(c) for c in key.get("columns") or []]
-        if table and columns:
-            rows.append(
-                (
-                    "object",
-                    {"name": table, "relation": table, "key": columns},
-                    dict(key.get("evidence") or {}),
-                )
-            )
-    for link in profile.get("links") or []:
-        src_t = str(link.get("child_table") or "")
-        dst_t = str(link.get("parent_table") or "")
-        src_c = [str(c) for c in link.get("child_columns") or []]
-        dst_c = [str(c) for c in link.get("parent_columns") or []]
-        if src_t and dst_t and src_c and dst_c:
-            rows.append(
-                (
-                    "link",
-                    {
-                        "name": (
-                            f"{PROFILE_SOURCE}:{src_t}.{'+'.join(src_c)}"
-                            f"->{dst_t}.{'+'.join(dst_c)}"
-                        ),
-                        "from_object": src_t,
-                        "from_columns": src_c,
-                        "to_object": dst_t,
-                        "to_columns": dst_c,
-                        "one_to_one": False,
-                    },
-                    dict(link.get("evidence") or {}),
-                )
-            )
-    return [row for row in rows if row[0] in _PROFILE_KINDS]
-
-
-def _profile_identity(kind: str, payload: Mapping[str, Any]) -> str:
-    """One table can hold several candidate keys, so the name is not enough."""
-    return f"{kind}:{_canon(payload)}"
-
-
-def _profile_provenance(
-    profile: Mapping[str, Any], evidence: Mapping[str, Any], measured_at: str
-) -> dict[str, Any]:
-    return {
-        "profiler": str(profile.get("profiler") or ""),
-        "measured_at": measured_at,
-        "evidence": dict(evidence),
-    }
-
-
-def _profile_relation(row: ItemRow) -> str | None:
-    """The table a profile key item identifies, or None for any other item."""
-    if row.source != PROFILE_SOURCE or row.kind != "object":
-        return None
-    relation = row.payload.get("relation")
-    return relation if isinstance(relation, str) and relation else None
-
-
-def _check_onboard(
-    items: Sequence[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
-) -> None:
-    """Refuse an unknown kind before anything is written."""
-    for kind, _payload, _evidence in items:
-        if kind not in ONBOARD_KINDS:
-            raise ValueError(f"unknown onboard item kind: {kind!r}")
-
-
-def _onboard_provenance(run: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, Any]:
-    return {"run": dict(run), "evidence": dict(evidence)}
-
-
-def _onboard_response(
-    space: str, version_id: str | None, items: list[dict[str, Any]]
-) -> dict[str, Any]:
-    return {
-        "status": "proposed",
-        "served": False,
-        "space_id": space,
-        "version_id": version_id,
-        "items": items,
-    }
-
-
-def _profile_response(
-    space: str, version_id: str | None, items: list[dict[str, Any]], stale: list[str]
-) -> dict[str, Any]:
-    return {
-        "status": "proposed",
-        "served": False,
-        "space_id": space,
-        "version_id": version_id,
-        "items": items,
-        # Items the Space holds that this run did not measure again.
-        "not_remeasured": stale,
-    }
+    if row.get("status") == "unverified":
+        payload["status"] = "unverified"
+    space = row.get("space_id")
+    if isinstance(space, str) and space:
+        payload["space_id"] = space
+    for key in ("coverage", "fanout"):
+        val = row.get(key)
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            continue
+        payload[key] = val
+    return payload
 
 
 def items_from_proposal(body: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -319,7 +203,24 @@ def items_from_proposal(body: Mapping[str, Any]) -> list[tuple[str, dict[str, An
             for row in raw:
                 if isinstance(row, dict):
                     rows.append((kind, dict(row)))
+    extra = body.get("import_items")
+    if isinstance(extra, list):
+        for item in extra:
+            if not isinstance(item, dict):
+                continue
+            item_kind = item.get("kind")
+            payload = item.get("payload")
+            if item_kind in KINDS and isinstance(payload, dict):
+                rows.append((str(item_kind), dict(payload)))
     return rows
+
+
+def import_source(fmt: str) -> str:
+    """``import:<format>`` for a semantic-model file. Other sources stay put."""
+    name = str(fmt or "").strip().lower()
+    if name not in IMPORT_FORMATS:
+        raise ValueError("import_format")
+    return f"import:{name}"
 
 
 @dataclass
@@ -375,13 +276,7 @@ def _diff_rows(
         version_id = max(versions.values(), key=lambda row: (row.ts, row.id)).id
     if version_id is not None:
         proposed = [row for row in proposed if row.version_id == version_id]
-    # FDE-ONBOARD-01: an approved onboard item is served nowhere, so it must not make a
-    # new proposal of the same name look already approved.
-    approved = [
-        row
-        for row in items.values()
-        if row.status == "approved" and row.source != ONBOARD_SOURCE
-    ]
+    approved = [row for row in items.values() if row.status == "approved"]
     approved_by_id = {item_identity(row.kind, row.payload): row for row in approved}
     proposed_ids: set[str] = set()
     proposed_only: list[dict[str, Any]] = []
@@ -452,6 +347,195 @@ def _approval_provenance(ref: str, actor: str) -> dict[str, str]:
     return {"approval_ref": ref, "approved_by": actor}
 
 
+def onto_space_scope_enabled() -> bool:
+    """True only when ``DMS_ONTO_SPACE_SCOPE`` is the digit 1. Unset is off."""
+    return os.environ.get(SCOPE_FLAG, "0").strip() == "1"
+
+
+def _space_key(value: str | None) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    return _uuid_text(raw) or raw
+
+
+def _tenant_wide_version(version: VersionRow | None) -> bool:
+    """Null ``space_id`` counts only when a steward set ``tenant_wide`` true."""
+    if version is None or _space_key(version.space_id) is not None:
+        return False
+    return version.provenance.get("tenant_wide") is True
+
+
+def _in_ask_space(version: VersionRow | None, space_id: str | None) -> bool:
+    if _tenant_wide_version(version):
+        return True
+    key = _space_key(space_id)
+    if version is None or key is None:
+        return False
+    return _space_key(version.space_id) == key
+
+
+def _kept_in_scope(kind: str, version: VersionRow | None, space_id: str | None) -> bool:
+    """Space scoping for an approved item. A ``pii`` mark is never scoped away.
+
+    A pii mark names a physical ``relation.column``: it describes the data, not
+    one Space's view of it. Dropping Space B's mark when Space A asks would let
+    A's answers show a column a steward marked personal. Keeping every mark in
+    the tenant can only over-mask, which fails closed (F-TBD-56, dms#523).
+    """
+    return kind == "pii" or _in_ask_space(version, space_id)
+
+
+def _scope_maps(
+    versions: Mapping[str, VersionRow],
+    items: Mapping[str, ItemRow],
+    space_id: str | None,
+) -> tuple[dict[str, VersionRow], dict[str, ItemRow]]:
+    kept_versions = {vid: ver for vid, ver in versions.items() if _in_ask_space(ver, space_id)}
+    kept_items = {iid: row for iid, row in items.items() if row.version_id in kept_versions}
+    return kept_versions, kept_items
+
+
+def _version_provenance(
+    body: Mapping[str, Any], *, tenant_wide: bool, space_id: str | None
+) -> dict[str, Any]:
+    """Version provenance. ``tenant_wide`` is set only with no Space id."""
+    prov = proposal_provenance(body, version=True)
+    if tenant_wide and _space_key(space_id) is None:
+        prov["tenant_wide"] = True
+    return prov
+
+
+_ASK_SPACE: ContextVar[str | None] = ContextVar("dms_onto_ask_space", default=None)
+
+
+def bind_ask_space(space_id: str | None) -> Token[str | None]:
+    """Remember the Space this ask is for. The caller resets the token."""
+    return _ASK_SPACE.set(_space_key(space_id))
+
+
+def reset_ask_space(token: Token[str | None]) -> None:
+    _ASK_SPACE.reset(token)
+
+
+def ask_space_id() -> str | None:
+    return _ASK_SPACE.get()
+
+
+@contextmanager
+def use_ask_space(space_id: str | None) -> Iterator[None]:
+    """Bind ``space_id`` while the flag is on. Flag off does not touch the ask.
+
+    None leaves a Space an outer ask already bound. The ask entry binds
+    None itself so the next ask does not keep the previous Space.
+    """
+    if not onto_space_scope_enabled() or space_id is None:
+        yield
+        return
+    token = bind_ask_space(space_id)
+    try:
+        yield
+    finally:
+        reset_ask_space(token)
+
+
+_PROVENANCE_SKIP = frozenset({"question", "text", "rows", "samples", "sql"})
+
+
+def _json_safe(value: Any) -> bool:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return True
+    if isinstance(value, list):
+        return all(_json_safe(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _json_safe(item) for key, item in value.items())
+    return False
+
+
+def proposal_source(body: Mapping[str, Any]) -> str:
+    """``ao-vendor`` unless the body names another source. Existing compiles omit it."""
+    raw = body.get("source")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return "ao-vendor"
+
+
+def proposal_provenance(body: Mapping[str, Any], *, version: bool) -> dict[str, Any]:
+    """Vendor sha, plus any JSON-safe ``provenance`` object on the body.
+
+    Question text, row values, and samples are not copied. A version row
+    always records ``served`` false.
+    """
+    out: dict[str, Any] = {"vendor_sha": str(body.get("vendor_sha") or "")}
+    extra = body.get("provenance")
+    if isinstance(extra, dict):
+        for key, value in extra.items():
+            if not isinstance(key, str) or key in _PROVENANCE_SKIP or key == "served":
+                continue
+            if _json_safe(value):
+                out[key] = value
+    if version:
+        out["served"] = False
+    return out
+
+
+TAG_SOURCE = "steward:tag"
+
+
+def tag_payload(table: str, column: str, *, source: str, field: str) -> dict[str, str]:
+    """The stored ``non_personal`` entry: what ``schema_context._ontology_tags`` reads.
+
+    ``name`` is ``table.column``, so a second tag on the same column has the same
+    identity. ``source`` and ``field`` are the steward's evidence (both non-empty).
+    """
+    table = str(table or "").strip()
+    column = str(column or "").strip()
+    source = str(source or "").strip()
+    field = str(field or "").strip()
+    if not (table and column and source and field):
+        raise ValueError("a non_personal tag needs a table, column, source and field")
+    return {
+        "name": f"{table}.{column}",
+        "table": table,
+        "column": column,
+        "source": source,
+        "field": field,
+    }
+
+
+def _tag_rows(
+    payload: Mapping[str, Any], *, actor: str, space_id: str | None, tenant_id: str, ts: str
+) -> tuple[VersionRow, ItemRow]:
+    """One version holding one approved ``non_personal`` item, written by a steward."""
+    ref = str(uuid4())
+    version = VersionRow(
+        id=str(uuid4()),
+        tenant_id=tenant_id,
+        space_id=space_id,
+        source=TAG_SOURCE,
+        provenance={"served": False, "tag": TAG_KIND},
+        created_by=actor,
+        ts=ts,
+    )
+    item = ItemRow(
+        id=str(uuid4()),
+        tenant_id=tenant_id,
+        version_id=version.id,
+        kind=TAG_KIND,
+        payload=dict(payload),
+        status="approved",
+        source=TAG_SOURCE,
+        provenance=_approval_provenance(ref, actor),
+        created_by=actor,
+        approved_by=actor,
+        ts=ts,
+        approval_ref=ref,
+    )
+    return version, item
+
+
 def ensure_tenant_row(conn: psycopg.Connection, tenant_id: str) -> str:
     """Insert ``dms.tenants`` when this uuid is missing. Return the uuid.
 
@@ -494,26 +578,27 @@ class OntologyDataStore:
         created_by: str,
         space_id: str | None = None,
         tenant_id: str = "",
+        tenant_wide: bool = False,
     ) -> dict[str, Any]:
         if body.get("served"):
             raise ValueError("an ontology proposal is never served")
         status = str(body.get("status") or "")
-        if status != "proposed":
-            return {
-                "status": status or "off",
-                "served": False,
-                "version_id": None,
-                "items": [],
-            }
+        if status not in {"proposed", "partial"}:
+            return _attach_gaps(
+                {
+                    "status": status or "off",
+                    "served": False,
+                    "version_id": None,
+                    "items": [],
+                },
+                body,
+            )
         version = VersionRow(
             id=str(uuid4()),
             tenant_id=tenant_id,
             space_id=space_id,
-            source="ao-vendor",
-            provenance={
-                "vendor_sha": str(body.get("vendor_sha") or ""),
-                "served": False,
-            },
+            source=proposal_source(body),
+            provenance=_version_provenance(body, tenant_wide=tenant_wide, space_id=space_id),
             created_by=created_by,
             ts=_now(),
         )
@@ -529,239 +614,63 @@ class OntologyDataStore:
                 kind=kind,
                 payload=dict(payload),
                 status="proposed",
-                source="ao-vendor",
-                provenance={"vendor_sha": str(body.get("vendor_sha") or "")},
+                source=proposal_source(body),
+                provenance=proposal_provenance(body, version=False),
                 created_by=created_by,
                 approved_by=None,
                 ts=_now(),
             )
             self._items[row.id] = row
             stored.append(_public_item(row))
-        return {
-            "status": "proposed",
-            "served": False,
-            "version_id": version.id,
-            "items": stored,
-        }
-
-    def _profile_rows(self, space_id: str) -> list[ItemRow]:
-        rows = []
-        for row in self._items.values():
-            if row.source != PROFILE_SOURCE:
-                continue
-            version = self._versions.get(row.version_id)
-            if version is not None and version.space_id == space_id:
-                rows.append(row)
-        rows.sort(key=lambda row: (row.ts, row.id))
-        return rows
-
-    def store_profile(
-        self,
-        profile: Mapping[str, Any],
-        *,
-        created_by: str,
-        space_id: str,
-        tenant_id: str = "",
-    ) -> dict[str, Any]:
-        """Store measured keys and links of one Space as proposed. Never served.
-
-        An item the Space already holds is not stored again: it keeps its id
-        and status (a revoked item stays revoked) and takes the fresh counts.
-        """
-        space = str(space_id or "").strip()
-        if not space:
-            raise ValueError("a profile proposal belongs to a Space")
-        held = {_profile_identity(row.kind, row.payload): row for row in self._profile_rows(space)}
-        now = _now()
-        version: VersionRow | None = None
-        touched: list[ItemRow] = []
-        for kind, payload, evidence in profile_items(profile):
-            provenance = _profile_provenance(profile, evidence, now)
-            row = held.get(_profile_identity(kind, payload))
-            if row is None:
-                if version is None:
-                    version = VersionRow(
-                        id=str(uuid4()),
-                        tenant_id=tenant_id,
-                        space_id=space,
-                        source=PROFILE_SOURCE,
-                        provenance={
-                            "profiler": str(profile.get("profiler") or ""),
-                            "served": False,
-                        },
-                        created_by=created_by,
-                        ts=now,
-                    )
-                    self._versions[version.id] = version
-                row = ItemRow(
-                    id=str(uuid4()),
-                    tenant_id=tenant_id,
-                    version_id=version.id,
-                    kind=kind,
-                    payload=dict(payload),
-                    status="proposed",
-                    source=PROFILE_SOURCE,
-                    provenance=provenance,
-                    created_by=created_by,
-                    approved_by=None,
-                    ts=now,
-                )
-                self._items[row.id] = row
-            else:
-                row.provenance = {**row.provenance, **provenance}
-            touched.append(row)
-        seen = {row.id for row in touched}
-        stale = [row.id for row in held.values() if row.id not in seen]
-        version_id = version.id if version is not None else None
-        if version_id is None and held:
-            version_id = max(held.values(), key=lambda row: (row.ts, row.id)).version_id
-        return _profile_response(space, version_id, [_public_item(r) for r in touched], stale)
-
-    def space_profile_items(
-        self, space_id: str, status: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Profile items of one Space, optionally one status. No other Space's."""
-        rows = self._profile_rows(str(space_id or "").strip())
-        return [_public_item(row) for row in rows if status is None or row.status == status]
-
-    def approved_items_of_space(self, space_id: str | None) -> list[dict[str, Any]]:
-        """Approved items whose version names ``space_id``. Never a profile or onboard item.
-
-        An approved onboard item changes no answer in FDE-ONBOARD-01, so it is
-        read only through ``space_onboard_items``.
-
-        ``None`` reads the items whose version names no Space. An item whose
-        version is unknown belongs to no Space and to no named Space either.
-        """
-        want = None if space_id is None else str(space_id).strip()
-        if want == "":
-            return []
-        rows = []
-        for row in self._items.values():
-            if row.status != "approved" or row.source in _UNSERVED_SOURCES:
-                continue
-            version = self._versions.get(row.version_id)
-            named = None if version is None else version.space_id
-            if (named or None) == want:
-                rows.append(row)
-        rows.sort(key=lambda row: (row.ts, row.id))
-        return [_public_item(row) for row in rows]
-
-    def store_onboard(
-        self,
-        items: Sequence[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
-        *,
-        created_by: str,
-        space_id: str,
-        tenant_id: str = "",
-        run: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        """Store onboarding proposals of one Space. Always ``proposed``, never served.
-
-        A ``status`` or ``approved`` key in a payload is data, not a command.
-        """
-        space = str(space_id or "").strip()
-        if not space:
-            raise ValueError("an onboard proposal belongs to a Space")
-        _check_onboard(items)
-        if not items:
-            return _onboard_response(space, None, [])
-        now = _now()
-        held = {
-            item_identity(row.kind, row.payload): row
-            for row in self._items.values()
-            if row.source == ONBOARD_SOURCE
-            and (v := self._versions.get(row.version_id)) is not None
-            and v.space_id == space
-        }
-        version: VersionRow | None = None
-        stored: list[dict[str, Any]] = []
-        kept: list[str] = []
-        for kind, payload, evidence in items:
-            prior = held.get(item_identity(kind, payload))
-            if prior is not None and prior.kind == kind:
-                # A re-run never resurrects a revoked item or re-proposes an approved
-                # one: the steward's status stands. Only the run provenance is added.
-                prior.provenance = {**prior.provenance, "last_run": dict(run)}
-                kept.append(prior.id)
-                stored.append(_public_item(prior))
-                continue
-            if version is None:
-                version = VersionRow(
-                    id=str(uuid4()),
-                    tenant_id=tenant_id,
-                    space_id=space,
-                    source=ONBOARD_SOURCE,
-                    provenance={"served": False, "run": dict(run)},
-                    created_by=created_by,
-                    ts=now,
-                )
-                self._versions[version.id] = version
-            row = ItemRow(
-                id=str(uuid4()),
-                tenant_id=tenant_id,
-                version_id=version.id,
-                kind=kind,
-                payload=dict(payload),
-                status="proposed",
-                source=ONBOARD_SOURCE,
-                provenance=_onboard_provenance(run, evidence),
-                created_by=created_by,
-                approved_by=None,
-                ts=now,
-            )
-            self._items[row.id] = row
-            held[item_identity(kind, payload)] = row
-            stored.append(_public_item(row))
-        out = _onboard_response(space, version.id if version else None, stored)
-        out["held"] = kept
-        return out
-
-    def space_onboard_items(
-        self, space_id: str, status: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Onboard items of one Space, optionally one status. No other Space's."""
-        want = str(space_id or "").strip()
-        rows = []
-        for row in self._items.values():
-            if row.source != ONBOARD_SOURCE:
-                continue
-            version = self._versions.get(row.version_id)
-            if version is not None and version.space_id == want:
-                rows.append(row)
-        rows.sort(key=lambda row: (row.ts, row.id))
-        return [_public_item(row) for row in rows if status is None or row.status == status]
-
-    def _refuse_second_profile_key(self, rows: list[ItemRow]) -> None:
-        """Raise before any change when ``rows`` would approve a second key."""
-        claimed: dict[tuple[str | None, str], str] = {}
-        for row in rows:
-            relation = _profile_relation(row)
-            if relation is None:
-                continue
-            version = self._versions.get(row.version_id)
-            space = version.space_id if version is not None else None
-            if (space, relation) in claimed:
-                raise ProfileKeyConflict(relation=relation, approved_item_id=None)
-            claimed[(space, relation)] = row.id
-            for other in self._profile_rows(space or ""):
-                if (
-                    other.id != row.id
-                    and other.status == "approved"
-                    and _profile_relation(other) == relation
-                ):
-                    raise ProfileKeyConflict(relation=relation, approved_item_id=other.id)
+        return _attach_gaps(
+            {
+                "status": status,
+                "served": False,
+                "version_id": version.id,
+                "items": stored,
+            },
+            body,
+        )
 
     def get_item(self, item_id: str) -> ItemRow | None:
         return self._items.get(item_id)
 
-    def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
+    def store_tag(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor: str,
+        space_id: str | None = None,
+        tenant_id: str = "",
+    ) -> ItemRow:
+        """Write one approved ``non_personal`` tag. The caller ran the PII check."""
+        version, item = _tag_rows(
+            payload, actor=actor, space_id=space_id, tenant_id=tenant_id, ts=_now()
+        )
+        self._versions[version.id] = version
+        self._items[item.id] = item
+        return item
+
+    def space_items(self, space_id: str | None, status: str) -> list[dict[str, Any]]:
+        """One Space's items in one status, oldest first. Scoped whatever the flag says."""
+        rows = [
+            row
+            for row in self._items.values()
+            if row.status == status
+            and _kept_in_scope(row.kind, self._versions.get(row.version_id), space_id)
+        ]
+        rows.sort(key=lambda row: (row.ts, row.id))
+        return [_public_item(row) for row in rows]
+
+    def approve(
+        self, item_id: str, *, actor: str, payload: Mapping[str, Any] | None = None
+    ) -> ItemRow | None:
+        """Confirm one item. ``payload`` is the steward's corrected wording of it."""
         row = self._items.get(item_id)
         if row is None:
             return None
-        if row.status == "revoked":
-            raise ItemRevoked(item_id)
-        self._refuse_second_profile_key([row])
+        if payload is not None:
+            row.payload = dict(payload)
         row.status = "approved"
         row.approved_by = actor
         row.approval_ref = str(uuid4())
@@ -780,13 +689,6 @@ class OntologyDataStore:
         """
         if version_id not in self._versions:
             raise KeyError(version_id)
-        self._refuse_second_profile_key(
-            [
-                row
-                for row in self._items.values()
-                if row.version_id == version_id and row.status == "proposed"
-            ]
-        )
         ref = _approval_ref(approval_ref)
         now = _now()
         stamp = _approval_provenance(ref, actor)
@@ -810,31 +712,36 @@ class OntologyDataStore:
         row.ts = _now()
         return row
 
-    def approved_items(self) -> list[dict[str, Any]]:
-        """Tenant-wide approved items. A profile item belongs to one Space and
-        is read only through ``space_profile_items``. An onboard item is read
-        only through ``space_onboard_items``: even approved, it changes no
-        answer in FDE-ONBOARD-01."""
-        rows = [
-            row
-            for row in self._items.values()
-            if row.status == "approved" and row.source not in _UNSERVED_SOURCES
-        ]
+    def approved_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
+        rows = [row for row in self._items.values() if row.status == "approved"]
+        if onto_space_scope_enabled():
+            rows = [
+                row
+                for row in rows
+                if _kept_in_scope(row.kind, self._versions.get(row.version_id), space_id)
+            ]
         rows.sort(key=lambda row: (row.ts, row.id))
         return [_public_item(row) for row in rows]
 
-    def revoked_items(self) -> list[dict[str, Any]]:
-        """Revoked items. An onboard item is read only through ``space_onboard_items``."""
-        rows = [
-            row
-            for row in self._items.values()
-            if row.status == "revoked" and row.source != ONBOARD_SOURCE
-        ]
+    def revoked_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
+        rows = [row for row in self._items.values() if row.status == "revoked"]
+        if onto_space_scope_enabled():
+            rows = [
+                row
+                for row in rows
+                if _kept_in_scope(row.kind, self._versions.get(row.version_id), space_id)
+            ]
         rows.sort(key=lambda row: (row.ts, row.id))
         return [_public_item(row) for row in rows]
 
-    def diff(self, version_id: str | None = None) -> dict[str, Any]:
-        return _diff_rows(self._versions, self._items, version_id)
+    def diff(
+        self, version_id: str | None = None, *, space_id: str | None = None
+    ) -> dict[str, Any]:
+        versions: Mapping[str, VersionRow] = self._versions
+        items: Mapping[str, ItemRow] = self._items
+        if onto_space_scope_enabled():
+            versions, items = _scope_maps(versions, items, space_id)
+        return _diff_rows(versions, items, version_id)
 
 
 class PostgresOntologyDataStore:
@@ -861,16 +768,10 @@ class PostgresOntologyDataStore:
         return actor_id not in self._denied
 
     def _connect(self) -> psycopg.Connection:
-        return psycopg.connect(self._conninfo, connect_timeout=_CONNECT_TIMEOUT_S)
+        return psycopg.connect(self._conninfo, connect_timeout=store_connect_timeout_s())
 
     def _tenant(self, tenant_id: str | None) -> str:
         return _uuid_text(tenant_id) or self._tenant_id
-
-    def _bound_tenant(self, tenant_id: str | None, what: str) -> str:
-        """The bound tenant. A different non-empty ``tenant_id`` is refused."""
-        if (tenant_id or "").strip() and _uuid_text(tenant_id) != self._tenant_id:
-            raise ValueError(f"tenant_mismatch: {what} is stored in the bound tenant")
-        return self._tenant_id
 
     def store_proposal(
         self,
@@ -879,18 +780,22 @@ class PostgresOntologyDataStore:
         created_by: str,
         space_id: str | None = None,
         tenant_id: str = "",
+        tenant_wide: bool = False,
     ) -> dict[str, Any]:
         if body.get("served"):
             raise ValueError("an ontology proposal is never served")
         status = str(body.get("status") or "")
-        if status != "proposed":
-            return {
-                "status": status or "off",
-                "served": False,
-                "version_id": None,
-                "items": [],
-            }
-        tenant = self._bound_tenant(tenant_id, "an ontology proposal")
+        if status not in {"proposed", "partial"}:
+            return _attach_gaps(
+                {
+                    "status": status or "off",
+                    "served": False,
+                    "version_id": None,
+                    "items": [],
+                },
+                body,
+            )
+        tenant = self._tenant(tenant_id)
         created = _uuid_text(created_by)
         space = _uuid_text(space_id)
         now = datetime.now(UTC)
@@ -899,11 +804,8 @@ class PostgresOntologyDataStore:
             id=str(uuid4()),
             tenant_id=tenant,
             space_id=space,
-            source="ao-vendor",
-            provenance={
-                "vendor_sha": str(body.get("vendor_sha") or ""),
-                "served": False,
-            },
+            source=proposal_source(body),
+            provenance=_version_provenance(body, tenant_wide=tenant_wide, space_id=space),
             created_by=created_by,
             ts=ts,
         )
@@ -919,8 +821,8 @@ class PostgresOntologyDataStore:
                     kind=kind,
                     payload=dict(payload),
                     status="proposed",
-                    source="ao-vendor",
-                    provenance={"vendor_sha": str(body.get("vendor_sha") or "")},
+                    source=proposal_source(body),
+                    provenance=proposal_provenance(body, version=False),
                     created_by=created_by,
                     approved_by=None,
                     ts=ts,
@@ -975,14 +877,92 @@ class PostgresOntologyDataStore:
             raise
         finally:
             conn.close()
-        return {
-            "status": "proposed",
-            "served": False,
-            "version_id": version.id,
-            "items": [_public_item(row) for row in rows],
-        }
+        return _attach_gaps(
+            {
+                "status": status,
+                "served": False,
+                "version_id": version.id,
+                "items": [_public_item(row) for row in rows],
+            },
+            body,
+        )
 
-    def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
+    def store_tag(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor: str,
+        space_id: str | None = None,
+        tenant_id: str = "",
+    ) -> ItemRow:
+        """Write one approved ``non_personal`` tag. The caller ran the PII check."""
+        tenant = self._tenant(tenant_id)
+        created = _uuid_text(actor)
+        space = _uuid_text(space_id)
+        now = datetime.now(UTC)
+        version, item = _tag_rows(
+            payload, actor=actor, space_id=space, tenant_id=tenant, ts=_iso(now)
+        )
+        conn = self._connect()
+        try:
+            ensure_tenant_row(conn, tenant)
+            set_tenant_context(conn, tenant, role="steward")
+            conn.execute(
+                """
+                INSERT INTO dms.ontology_versions (
+                  id, tenant_id, space_id, source, provenance, created_by, ts
+                ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)
+                """,
+                (
+                    version.id,
+                    tenant,
+                    space,
+                    version.source,
+                    json.dumps(version.provenance),
+                    created,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO dms.ontology_items (
+                  id, tenant_id, version_id, kind, payload, status, source,
+                  provenance, created_by, approved_by, approval_ref, ts
+                ) VALUES (
+                  %s, %s, %s, %s, %s::jsonb, 'approved', %s,
+                  %s::jsonb, %s, %s, %s, %s
+                )
+                """,
+                (
+                    item.id,
+                    tenant,
+                    item.version_id,
+                    item.kind,
+                    json.dumps(item.payload),
+                    item.source,
+                    json.dumps(item.provenance),
+                    created,
+                    actor,
+                    item.approval_ref,
+                    now,
+                ),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return item
+
+    def space_items(self, space_id: str | None, status: str) -> list[dict[str, Any]]:
+        """One Space's items in one status, oldest first. Scoped whatever the flag says."""
+        return [_public_item(row) for row in self._scoped(status, space_id)]
+
+    def approve(
+        self, item_id: str, *, actor: str, payload: Mapping[str, Any] | None = None
+    ) -> ItemRow | None:
+        """Confirm one item. ``payload`` is the steward's corrected wording of it."""
         item = _uuid_text(item_id)
         if item is None:
             return None
@@ -992,23 +972,18 @@ class PostgresOntologyDataStore:
         conn = self._connect()
         try:
             set_tenant_context(conn, tenant, role="steward")
-            state = conn.execute(
-                "SELECT status FROM dms.ontology_items WHERE id = %s", (item,)
-            ).fetchone()
-            if state is not None and state[0] == "revoked":
-                raise ItemRevoked(item_id)
-            self._refuse_second_profile_key(conn, "i.id = %s", (item,))
             fetched = conn.execute(
                 f"""
                 UPDATE dms.ontology_items
                    SET status = 'approved',
                        approved_by = %s,
                        approval_ref = %s,
+                       payload = COALESCE(%s::jsonb, payload),
                        ts = %s
-                 WHERE id = %s AND status <> 'revoked'
+                 WHERE id = %s
                 RETURNING {_ITEM_COLUMNS}
                 """,
-                (actor, ref, now, item),
+                (actor, ref, None if payload is None else json.dumps(dict(payload)), now, item),
             ).fetchone()
             conn.commit()
         except Exception:
@@ -1052,9 +1027,6 @@ class PostgresOntologyDataStore:
             ).fetchone()
             if found is None:
                 raise KeyError(version_id)
-            self._refuse_second_profile_key(
-                conn, "i.version_id = %s AND i.status = 'proposed'", (version,)
-            )
             updated = conn.execute(
                 """
                 UPDATE dms.ontology_items
@@ -1121,387 +1093,19 @@ class PostgresOntologyDataStore:
             return None
         return _item_from_db(fetched)
 
-    def approved_items(self) -> list[dict[str, Any]]:
-        """Tenant-wide approved items. A profile item belongs to one Space and
-        is read only through ``space_profile_items``. An onboard item is read
-        only through ``space_onboard_items``: even approved, it changes no
-        answer in FDE-ONBOARD-01."""
-        return [
-            _public_item(row)
-            for row in self._items_by_status("approved")
-            if row.source not in _UNSERVED_SOURCES
-        ]
+    def approved_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
+        if not onto_space_scope_enabled():
+            return [_public_item(row) for row in self._items_by_status("approved")]
+        return [_public_item(row) for row in self._scoped("approved", space_id)]
 
-    def store_onboard(
-        self,
-        items: Sequence[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
-        *,
-        created_by: str,
-        space_id: str,
-        tenant_id: str = "",
-        run: Mapping[str, Any],
+    def revoked_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
+        if not onto_space_scope_enabled():
+            return [_public_item(row) for row in self._items_by_status("revoked")]
+        return [_public_item(row) for row in self._scoped("revoked", space_id)]
+
+    def diff(
+        self, version_id: str | None = None, *, space_id: str | None = None
     ) -> dict[str, Any]:
-        """Store onboarding proposals of one Space in one transaction. Never served.
-
-        Only into the tenant this store is bound to: a different ``tenant_id`` is refused,
-        because the Space foreign key does not see RLS. A re-run keeps a held item (same
-        kind and name in this Space) with its id and status: a revoked item stays revoked.
-        """
-        space = _uuid_text(space_id)
-        if space is None:
-            raise ValueError("an onboard proposal belongs to a Space")
-        _check_onboard(items)
-        if not items:
-            return _onboard_response(space, None, [])
-        if (tenant_id or "").strip() and _uuid_text(tenant_id) != self._tenant_id:
-            raise ValueError("tenant_mismatch: an onboard proposal is stored in the bound tenant")
-        tenant = self._tenant_id
-        created = _uuid_text(created_by)
-        now = datetime.now(UTC)
-        ts = _iso(now)
-        version_id = str(uuid4())
-        conn = self._connect()
-        try:
-            ensure_tenant_row(conn, tenant)
-            set_tenant_context(conn, tenant, role="steward")
-            held = {
-                item_identity(r.kind, r.payload): r
-                for r in (
-                    _item_from_db(record)
-                    for record in conn.execute(_ONBOARD_ITEMS_OF_SPACE, (space,)).fetchall()
-                )
-            }
-            out_rows: list[ItemRow] = []
-            new_rows: list[ItemRow] = []
-            kept: list[str] = []
-            for kind, payload, evidence in items:
-                prior = held.get(item_identity(kind, payload))
-                if prior is not None and prior.kind == kind:
-                    prior.provenance = {**prior.provenance, "last_run": dict(run)}
-                    conn.execute(
-                        "UPDATE dms.ontology_items SET provenance = %s::jsonb WHERE id = %s",
-                        (json.dumps(prior.provenance, default=str), prior.id),
-                    )
-                    kept.append(prior.id)
-                    out_rows.append(prior)
-                    continue
-                row = ItemRow(
-                    id=str(uuid4()),
-                    tenant_id=tenant,
-                    version_id=version_id,
-                    kind=kind,
-                    payload=dict(payload),
-                    status="proposed",
-                    source=ONBOARD_SOURCE,
-                    provenance=_onboard_provenance(run, evidence),
-                    created_by=created_by,
-                    approved_by=None,
-                    ts=ts,
-                )
-                held[item_identity(kind, payload)] = row
-                new_rows.append(row)
-                out_rows.append(row)
-            if new_rows:
-                conn.execute(
-                    """
-                    INSERT INTO dms.ontology_versions (
-                      id, tenant_id, space_id, source, provenance, created_by, ts
-                    ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)
-                    """,
-                    (
-                        version_id,
-                        tenant,
-                        space,
-                        ONBOARD_SOURCE,
-                        json.dumps({"served": False, "run": dict(run)}),
-                        created,
-                        now,
-                    ),
-                )
-            for row in new_rows:
-                conn.execute(
-                    """
-                    INSERT INTO dms.ontology_items (
-                      id, tenant_id, version_id, kind, payload, status, source,
-                      provenance, created_by, approved_by, approval_ref, ts
-                    ) VALUES (
-                      %s, %s, %s, %s, %s::jsonb, 'proposed', %s,
-                      %s::jsonb, %s, NULL, NULL, %s
-                    )
-                    """,
-                    (
-                        row.id,
-                        tenant,
-                        version_id,
-                        row.kind,
-                        json.dumps(row.payload, default=str),
-                        row.source,
-                        json.dumps(row.provenance, default=str),
-                        created,
-                        now,
-                    ),
-                )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        out = _onboard_response(
-            space, version_id if new_rows else None, [_public_item(r) for r in out_rows]
-        )
-        out["held"] = kept
-        return out
-
-    def space_onboard_items(
-        self, space_id: str, status: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Onboard items of one Space, optionally one status. No other Space's."""
-        space = _uuid_text(space_id)
-        if space is None:
-            return []
-        tenant = self._tenant(None)
-        conn = self._connect()
-        try:
-            set_tenant_context(conn, tenant, role="steward")
-            fetched = conn.execute(_ONBOARD_ITEMS_OF_SPACE, (space,)).fetchall()
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        rows = [_item_from_db(record) for record in fetched]
-        return [_public_item(row) for row in rows if status is None or row.status == status]
-
-    def store_profile(
-        self,
-        profile: Mapping[str, Any],
-        *,
-        created_by: str,
-        space_id: str,
-        tenant_id: str = "",
-    ) -> dict[str, Any]:
-        """Store measured keys and links of one Space as proposed. Never served.
-
-        One transaction, serialised per Space, so two profile runs cannot both
-        insert the same item. An item the Space already holds keeps its id and
-        status and takes the fresh counts.
-        """
-        space = _uuid_text(space_id)
-        if space is None:
-            raise ValueError("a profile proposal belongs to a Space")
-        tenant = self._bound_tenant(tenant_id, "a profile proposal")
-        created = _uuid_text(created_by)
-        now = datetime.now(UTC)
-        ts = _iso(now)
-        version_id: str | None = None
-        touched: list[ItemRow] = []
-        conn = self._connect()
-        try:
-            ensure_tenant_row(conn, tenant)
-            set_tenant_context(conn, tenant, role="steward")
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                (f"onto_profile:{space}",),
-            )
-            held = {
-                _profile_identity(row.kind, row.payload): row
-                for row in (
-                    _item_from_db(record)
-                    for record in conn.execute(_PROFILE_ITEMS_OF_SPACE, (space,)).fetchall()
-                )
-            }
-            for kind, payload, evidence in profile_items(profile):
-                provenance = _profile_provenance(profile, evidence, ts)
-                row = held.get(_profile_identity(kind, payload))
-                if row is not None:
-                    row.provenance = {**row.provenance, **provenance}
-                    conn.execute(
-                        "UPDATE dms.ontology_items SET provenance = %s::jsonb WHERE id = %s",
-                        (json.dumps(row.provenance), row.id),
-                    )
-                    touched.append(row)
-                    continue
-                if version_id is None:
-                    version_id = str(uuid4())
-                    conn.execute(
-                        """
-                        INSERT INTO dms.ontology_versions (
-                          id, tenant_id, space_id, source, provenance, created_by, ts
-                        ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)
-                        """,
-                        (
-                            version_id,
-                            tenant,
-                            space,
-                            PROFILE_SOURCE,
-                            json.dumps(
-                                {
-                                    "profiler": str(profile.get("profiler") or ""),
-                                    "served": False,
-                                }
-                            ),
-                            created,
-                            now,
-                        ),
-                    )
-                row = ItemRow(
-                    id=str(uuid4()),
-                    tenant_id=tenant,
-                    version_id=version_id,
-                    kind=kind,
-                    payload=dict(payload),
-                    status="proposed",
-                    source=PROFILE_SOURCE,
-                    provenance=provenance,
-                    created_by=created_by,
-                    approved_by=None,
-                    ts=ts,
-                )
-                conn.execute(
-                    """
-                    INSERT INTO dms.ontology_items (
-                      id, tenant_id, version_id, kind, payload, status, source,
-                      provenance, created_by, approved_by, approval_ref, ts
-                    ) VALUES (
-                      %s, %s, %s, %s, %s::jsonb, 'proposed', %s,
-                      %s::jsonb, %s, NULL, NULL, %s
-                    )
-                    """,
-                    (
-                        row.id,
-                        tenant,
-                        row.version_id,
-                        row.kind,
-                        json.dumps(row.payload),
-                        row.source,
-                        json.dumps(row.provenance),
-                        created,
-                        now,
-                    ),
-                )
-                touched.append(row)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        seen = {row.id for row in touched}
-        stale = [row.id for row in held.values() if row.id not in seen]
-        if version_id is None and held:
-            version_id = max(held.values(), key=lambda row: (row.ts, row.id)).version_id
-        return _profile_response(space, version_id, [_public_item(r) for r in touched], stale)
-
-    def space_profile_items(
-        self, space_id: str, status: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Profile items of one Space, optionally one status. No other Space's."""
-        space = _uuid_text(space_id)
-        if space is None:
-            return []
-        tenant = self._tenant(None)
-        conn = self._connect()
-        try:
-            set_tenant_context(conn, tenant, role="steward")
-            fetched = conn.execute(
-                _PROFILE_ITEMS_OF_SPACE + " ORDER BY i.ts, i.id", (space,)
-            ).fetchall()
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        rows = [_item_from_db(record) for record in fetched]
-        return [_public_item(row) for row in rows if status is None or row.status == status]
-
-    def approved_items_of_space(self, space_id: str | None) -> list[dict[str, Any]]:
-        """Approved items whose version names ``space_id``. Never a profile or onboard item.
-
-        An approved onboard item changes no answer in FDE-ONBOARD-01, so it is
-        read only through ``space_onboard_items``.
-
-        ``None`` reads the items whose version names no Space. An id that is
-        not a UUID names no stored Space, so it reads nothing (never the
-        no-Space items).
-        """
-        space = None if space_id is None else _uuid_text(space_id)
-        if space_id is not None and space is None:
-            return []
-        tenant = self._tenant(None)
-        conn = self._connect()
-        try:
-            set_tenant_context(conn, tenant, role="steward")
-            fetched = conn.execute(_APPROVED_ITEMS_OF_SPACE, (space,)).fetchall()
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        return [_public_item(_item_from_db(record)) for record in fetched]
-
-    def _refuse_second_profile_key(
-        self, conn: psycopg.Connection, where: str, params: tuple[Any, ...]
-    ) -> None:
-        """Raise before any change when the selected items would approve a second key.
-
-        ``where`` is one of two fixed clauses written in this class. The lock
-        is per Space and table, so two approvals of different keys for one
-        table cannot both pass the check.
-        """
-        targets = conn.execute(
-            f"""
-            SELECT i.id::text, v.space_id::text, i.payload->>'relation'
-              FROM dms.ontology_items i
-              JOIN dms.ontology_versions v ON v.id = i.version_id
-             WHERE {where}
-               AND i.source = '{PROFILE_SOURCE}'
-               AND i.kind = 'object'
-             ORDER BY 2, 3, 1
-            """,
-            params,
-        ).fetchall()
-        claimed: set[tuple[str, str]] = set()
-        for item_id, space, relation in targets:
-            if not space or not relation:
-                continue
-            if (space, relation) in claimed:
-                raise ProfileKeyConflict(relation=relation, approved_item_id=None)
-            claimed.add((space, relation))
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                (f"onto_profile_key:{space}:{relation}",),
-            )
-            other = conn.execute(
-                f"""
-                SELECT i.id::text
-                  FROM dms.ontology_items i
-                  JOIN dms.ontology_versions v ON v.id = i.version_id
-                 WHERE v.space_id = %s
-                   AND i.source = '{PROFILE_SOURCE}'
-                   AND i.kind = 'object'
-                   AND i.status = 'approved'
-                   AND i.payload->>'relation' = %s
-                   AND i.id <> %s
-                 LIMIT 1
-                """,
-                (space, relation, item_id),
-            ).fetchone()
-            if other is not None:
-                raise ProfileKeyConflict(relation=relation, approved_item_id=str(other[0]))
-
-    def revoked_items(self) -> list[dict[str, Any]]:
-        """Revoked items. An onboard item is read only through ``space_onboard_items``."""
-        return [
-            _public_item(row)
-            for row in self._items_by_status("revoked")
-            if row.source != ONBOARD_SOURCE
-        ]
-
-    def diff(self, version_id: str | None = None) -> dict[str, Any]:
         tenant = self._tenant(None)
         conn = self._connect()
         try:
@@ -1534,7 +1138,48 @@ class PostgresOntologyDataStore:
             raise
         finally:
             conn.close()
+        if onto_space_scope_enabled():
+            versions, items = _scope_maps(versions, items, space_id)
         return _diff_rows(versions, items, version_id)
+
+    def _scoped(self, status: str, space_id: str | None) -> list[ItemRow]:
+        """Rows of ``status`` for one Space, plus steward-marked tenant-wide rows."""
+        tenant = self._tenant(None)
+        space = _uuid_text(space_id)
+        wide = (
+            "v.space_id IS NULL AND COALESCE(v.provenance, '{}'::jsonb) "
+            "@> '{\"tenant_wide\": true}'::jsonb"
+        )
+        # A pii mark is kept from every Space in the tenant (``_kept_in_scope``).
+        if space is None:
+            where = f"(i.kind = 'pii' OR ({wide}))"
+            params: tuple[Any, ...] = (status,)
+        else:
+            where = f"(i.kind = 'pii' OR v.space_id = %s::uuid OR ({wide}))"
+            params = (status, space)
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, tenant, role="steward")
+            fetched = conn.execute(
+                f"""
+                SELECT i.id::text, i.tenant_id::text, i.version_id::text, i.kind,
+                       i.payload, i.status, i.source, i.provenance,
+                       i.created_by::text, i.approved_by, i.approval_ref, i.ts
+                  FROM dms.ontology_items i
+                  JOIN dms.ontology_versions v ON v.id = i.version_id
+                 WHERE i.status = %s
+                   AND ({where})
+                 ORDER BY i.ts, i.id
+                """,
+                params,
+            ).fetchall()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return [_item_from_db(record) for record in fetched]
 
     def _items_by_status(self, status: str) -> list[ItemRow]:
         tenant = self._tenant(None)
@@ -1618,6 +1263,15 @@ def ontology_data_store() -> OntologyDataStore | PostgresOntologyDataStore:
     return _PG
 
 
+def _attach_gaps(result: dict[str, Any], body: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy a typed gap list onto the response. A proposal with no gaps is unchanged."""
+    gaps = body.get("gaps")
+    if not isinstance(gaps, list) or not gaps:
+        return result
+    result["gaps"] = [dict(item) for item in gaps if isinstance(item, dict)]
+    return result
+
+
 def reset_ontology_data_store() -> None:
     global _MEMORY, _PG, _PG_KEY
     with _LOCK:
@@ -1626,12 +1280,55 @@ def reset_ontology_data_store() -> None:
         _PG_KEY = None
 
 
-def approved_items() -> list[dict[str, Any]]:
-    return ontology_data_store().approved_items()
+def approved_items(space_id: str | None = None) -> list[dict[str, Any]]:
+    store = ontology_data_store()
+    if onto_space_scope_enabled():
+        return store.approved_items(space_id)
+    return store.approved_items()
 
 
-def revoked_items() -> list[dict[str, Any]]:
-    return ontology_data_store().revoked_items()
+#: Structural kinds that make a Space curated for cold-start detection.
+#: PII marks and ``non_personal`` tags describe columns, not an ontology.
+_CURATE_KINDS = frozenset({"object", "link", "measure", "grain"})
+
+
+def has_approved_ontology_for_space(space_id: str | None) -> bool:
+    """True when this Space has a steward-approved structural ontology item.
+
+    Independent of ``DMS_ONTO_SPACE_SCOPE``: another Space's items do not
+    count. A null ``space_id`` version counts only when provenance
+    ``tenant_wide`` is true. Proposed and revoked rows do not count.
+    """
+    sid = (space_id or "").strip()
+    if not sid:
+        return False
+    store = ontology_data_store()
+    items = getattr(store, "_items", None)
+    versions = getattr(store, "_versions", None)
+    if isinstance(items, dict) and isinstance(versions, dict):
+        for row in items.values():
+            if row.status != "approved" or row.kind not in _CURATE_KINDS:
+                continue
+            if _in_ask_space(versions.get(row.version_id), sid):
+                return True
+        return False
+    scoped = getattr(store, "_scoped", None)
+    if callable(scoped):
+        return any(row.kind in _CURATE_KINDS for row in scoped("approved", sid))
+    return False
+
+
+def revoked_items(space_id: str | None = None) -> list[dict[str, Any]]:
+    """Revoked items. Under ``DMS_ONTO_SPACE_SCOPE`` only the asking Space's.
+
+    ``space_id`` None reads the Space the ask bound (``bind_ask_space``). A
+    revoke in Space A must not refuse, or be quoted in, Space B's answer
+    (F-TBD-55, dms#523).
+    """
+    store = ontology_data_store()
+    if onto_space_scope_enabled():
+        return store.revoked_items(space_id if space_id is not None else ask_space_id())
+    return store.revoked_items()
 
 
 def store_proposal(
@@ -1640,27 +1337,12 @@ def store_proposal(
     created_by: str,
     space_id: str | None = None,
     tenant_id: str = "",
+    tenant_wide: bool = False,
 ) -> dict[str, Any]:
     return ontology_data_store().store_proposal(
         body,
         created_by=created_by,
         space_id=space_id,
         tenant_id=tenant_id,
-    )
-
-
-def store_onboard(
-    items: Sequence[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
-    *,
-    created_by: str,
-    space_id: str,
-    tenant_id: str = "",
-    run: Mapping[str, Any],
-) -> dict[str, Any]:
-    return ontology_data_store().store_onboard(
-        items,
-        created_by=created_by,
-        space_id=space_id,
-        tenant_id=tenant_id,
-        run=run,
+        tenant_wide=tenant_wide,
     )

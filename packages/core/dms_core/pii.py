@@ -31,9 +31,12 @@ dms#304's deny file. Upgrade: Cortex #268 NER at the FreeRoute choke.
 
 from __future__ import annotations
 
+import math
 import re
-from collections.abc import Mapping, Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 Kind = str
@@ -95,7 +98,7 @@ _FREE_TEXT_COL = re.compile(r"(?i)(?:text|body|comment|about_?me|title|notes|not
 # _DOB_COL and are not in this set. Free-text cells are not in this set.
 _TYPED_DATE_COL = re.compile(
     r"(?i)(?:^|_)(?:ts|timestamps?|datetimes?|expiry|expires|as_of|months?|quarters?|weeks?)$"
-    r"|(?:_at|_date|_time|_ts|_due)$"
+    r"|(?:_at|_date|_time|_ts|_due|_ending)$"
 )
 _ADDRESS_COL = re.compile(
     r"(?i)(?:^|_)(?:street|streets|mailstreet|mail_street|streetabr|street_abr|"
@@ -138,7 +141,8 @@ _PHONE_FIND = re.compile(
 )
 _ACCOUNT_FIND = re.compile(r"(?<!\d)(\d{3,4}[-\s]\d{3,4}[-\s]\d{4,8})(?!\d)")
 _URL_ACCOUNT = re.compile(r"(?i)[?&][a-z0-9_]+=\d{10,16}(?!\d)")
-_DIGIT_RUN = re.compile(r"(?<!\d)(\d{10,16})(?!\d)")
+# PII-DECIMAL-01: digits on either side of a decimal point are one number, not a card.
+_DIGIT_RUN = re.compile(r"(?<!\d)(?<!\d\.)(\d{10,16})(?!\d)(?!\.\d)")
 _PASSPORT_FIND = re.compile(r"\b[A-Z]{1,2}\d{7,9}\b")
 _ADDRESS_VALUE = re.compile(
     r"\b\d{1,5}\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+"
@@ -175,11 +179,13 @@ _KEEP_KEYS = frozenset(
         "ask_mode",
         "as_of",
         "audit_id",
+        "run_id",
         "space_id",
         "session_id",
         "route",
         "plan_source",
         "drillthrough_token",
+        "confidence",
     }
 )
 
@@ -278,7 +284,7 @@ def _cue_near(text: str, start: int, end: int, cue: re.Pattern[str]) -> bool:
 
 def _cell_is_date(raw: object) -> bool:
     """True for a date, a datetime, or a whole-value date/timestamp string."""
-    if raw is None or isinstance(raw, bool) or isinstance(raw, (int, float)):
+    if raw is None or isinstance(raw, bool) or isinstance(raw, (int, float, Decimal)):
         return False
     if isinstance(raw, date):
         return True
@@ -485,6 +491,14 @@ def _kind_from_one_value(raw: object) -> Kind | None:
     # A date object is a whole value, not prose. Birth cue decides, not the shape.
     if isinstance(raw, date):
         return None
+    if isinstance(raw, Decimal) and raw.is_finite() and int(raw.as_tuple().exponent) < 0:
+        # PII-DECIMAL-02: a scaled DECIMAL cell is a measured number, read as a
+        # float is. The text path strips the point, so 60000000.00 read as the
+        # phone 6000000000. A scale-0 Decimal can be an id or a phone, so it
+        # keeps the text rules below.
+        if raw != raw.to_integral_value():
+            return None
+        raw = int(raw)
     if isinstance(raw, (int, float)):
         if isinstance(raw, float) and not raw.is_integer():
             return None
@@ -613,13 +627,119 @@ def column_is_pii(
         return True
 
 
+# FIG-FIDELITY-01 (dms#508). A mask that rewrites a number the answer states is
+# counted, never undone: the answer is withheld (E14), masking never narrows.
+# A numeric literal in text: optional sign, digits or 3-digit comma groups, an
+# optional fraction. Not part of a word, a dotted run (1.2.3, Tel.0355550101)
+# or a longer number.
+NUMBER_LITERAL = re.compile(
+    r"(?<![A-Za-z0-9_.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![A-Za-z0-9_]|\.\d)"
+)
+
+def _number_leaves(obj: Any) -> Iterator[Decimal]:
+    if isinstance(obj, Mapping):
+        for val in obj.values():
+            yield from _number_leaves(val)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _number_leaves(item)
+    elif isinstance(obj, bool):
+        return
+    elif isinstance(obj, int):
+        yield Decimal(obj)
+    elif isinstance(obj, float):
+        if math.isfinite(obj):
+            yield Decimal(repr(obj))
+    elif isinstance(obj, Decimal) and obj.is_finite():
+        yield obj
+
+
+def visible_figures(*parts: Any) -> list[Decimal]:
+    """Every number left readable in already-masked rows and values, sorted."""
+    return sorted(_number_leaves(parts))
+
+
+def _literal_value(literal: str) -> tuple[Decimal, int] | None:
+    raw = literal.replace(",", "").lstrip("+")
+    whole = raw.lstrip("-").partition(".")[0]
+    if len(whole) > 1 and whole.startswith("0"):
+        # 0123456789.5 is how a phone is written. A figure has no leading zero.
+        return None
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return None
+    return value, len(raw.partition(".")[2])
+
+
+def renders_figure(literal: str, figures: Sequence[Decimal]) -> bool:
+    """True when ``literal`` is one of ``figures`` rounded to the literal's own decimals.
+
+    ``1610511.05`` renders 1610511.0500000012. ``5.0123456789`` does not render
+    5.01. ``figures`` is sorted (``visible_figures``).
+    """
+    got = _literal_value(literal)
+    if got is None or not figures:
+        return False
+    value, places = got
+    tol = Decimal(5).scaleb(-(places + 1))
+    at = bisect_left(figures, value - tol)
+    return at < len(figures) and figures[at] <= value + tol
+
+
+def _rewrites_figure(
+    match: re.Match[str],
+    figures: Sequence[Decimal],
+    rx: re.Pattern[str],
+    literals: Sequence[re.Match[str]],
+    ends: Sequence[int],
+) -> bool:
+    """True when masking this digit match rewrites a figure.
+
+    The match touches a decimal number (no phone, IC, account or card is
+    written with one), or it lies inside a literal that renders a readable
+    figure, or it cuts a figure in two, or it ends in a figure it did not need
+    (``0123456789 7``: the phone matches without the 7). The match is still
+    masked: masking never narrows (dms#318). The caller withholds the answer
+    (E14), so a corrupted figure is never served.
+
+    ``literals`` are ``NUMBER_LITERAL`` matches over ``match.string`` and
+    ``ends`` their end offsets, computed once per text so a long text stays
+    linear.
+    """
+    inside: list[re.Match[str]] = []
+    for at in range(bisect_right(ends, match.start()), len(literals)):
+        hit = literals[at]
+        if hit.start() >= match.end():
+            break
+        if "." in hit.group(0):
+            return True
+        if not renders_figure(hit.group(0), figures):
+            continue
+        if hit.start() <= match.start() and match.end() <= hit.end():
+            return True
+        if not (match.start() <= hit.start() and hit.end() <= match.end()):
+            return True
+        inside.append(hit)
+    for hit in inside:
+        if hit.end() != match.end() or not match.string[hit.start() - 1].isspace():
+            continue
+        if rx.fullmatch(match.string[match.start() : hit.start()].rstrip()):
+            return True
+    return False
+
+
 class Masker:
     """Stable tokens within one payload. Already-masked tokens pass through."""
 
     def __init__(self) -> None:
         self._seen: dict[tuple[str, str], str] = {}
         self._n: dict[str, int] = {}
+        # Token -> the first raw spelling. Unmask reads this and nothing else.
+        self._raw_by_token: dict[str, str] = {}
         self.untraced: set[str] = set()
+        # FIG-FIDELITY-01: masks that rewrote a figure the payload leaves readable.
+        self.figure_hits = 0
 
     def note_untraced(self, column: str) -> None:
         self.untraced.add(str(column or "").casefold())
@@ -636,7 +756,20 @@ class Masker:
         self._n[use] = self._n.get(use, 0) + 1
         token = f"DMSMASK_{use}_{self._n[use]:02d}"
         self._seen[key] = token
+        self._raw_by_token[token] = text
         return token
+
+    def unmask(self, text: str) -> str:
+        """Put the original values back. A token maps to one value, so two values cannot swap.
+
+        Replacement runs on the original text only. A value that itself contains
+        a token string is not scanned again.
+        """
+        if not isinstance(text, str) or "DMSMASK_" not in text or not self._raw_by_token:
+            return text
+        tokens = sorted(self._raw_by_token, key=len, reverse=True)
+        pattern = re.compile("|".join(re.escape(token) for token in tokens))
+        return pattern.sub(lambda match: self._raw_by_token[match.group(0)], text)
 
 
 # Popped off the compute catalog before Insights sees it. Not a wire field.
@@ -857,7 +990,12 @@ def _should_mask_cell(
     if kind == "passport" and _code_source_skips_passport(column, value, column_sources):
         kind = None
     if kind:
-        if isinstance(value, (int, float)) and kind == "name":
+        # A number is neither a name nor an email address (F-TBD-135): a count
+        # aliased ``suppliers_without_email`` is a figure, not a contact.
+        if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and kind in (
+            "name",
+            "email",
+        ):
             return None
         return kind
     try:
@@ -881,7 +1019,12 @@ def _apply_map(text: str, pairs: list[tuple[str, str]]) -> str:
     return out
 
 
-def _scan_text(text: str, masker: Masker) -> str:
+def _scan_text(text: str, masker: Masker, figures: Sequence[Decimal] = ()) -> str:
+    """Mask person values in free text.
+
+    ``figures`` are the numbers the same payload leaves readable. A mask that
+    rewrites one of them is counted in ``masker.figure_hits``; it is still made.
+    """
     out = text
 
     def _sub_email(match: re.Match[str]) -> str:
@@ -889,32 +1032,46 @@ def _scan_text(text: str, masker: Masker) -> str:
 
     out = _EMAIL_FIND.sub(_sub_email, out)
 
+    spans: dict[str, Any] = {}
+
+    def _token(kind: str, match: re.Match[str], rx: re.Pattern[str]) -> str:
+        """Mask the match. A mask that rewrites a figure is counted."""
+        if spans.get("text") is not match.string:
+            literals = list(NUMBER_LITERAL.finditer(match.string))
+            spans.update(text=match.string, literals=literals, ends=[h.end() for h in literals])
+        if _rewrites_figure(match, figures, rx, spans["literals"], spans["ends"]):
+            masker.figure_hits += 1
+        return masker.token(kind, match.group(0))
+
     def _sub_nric(match: re.Match[str]) -> str:
         if not _valid_yymmdd(match.group(1)):
             return match.group(0)
-        return masker.token("nric", match.group(0))
+        return _token("nric", match, _NRIC_FIND)
 
     out = _NRIC_FIND.sub(_sub_nric, out)
 
     def _sub_phone(match: re.Match[str]) -> str:
         if not _phone_ok(match):
             return match.group(0)
-        return masker.token("phone", match.group(0))
+        return _token("phone", match, _PHONE_FIND)
 
     out = _PHONE_FIND.sub(_sub_phone, out)
 
     def _sub_acct(match: re.Match[str]) -> str:
-        return masker.token("account", match.group(0))
+        return _token("account", match, _ACCOUNT_FIND)
 
     out = _ACCOUNT_FIND.sub(_sub_acct, out)
 
     def _sub_run(match: re.Match[str]) -> str:
         digits = match.group(1)
+        kind = None
         if len(digits) == 12 and _valid_yymmdd(digits[:6]):
-            return masker.token("nric", match.group(0))
-        if _luhn_ok(digits):
-            return masker.token("account", match.group(0))
-        return match.group(0)
+            kind = "nric"
+        elif _luhn_ok(digits):
+            kind = "account"
+        if kind is None:
+            return match.group(0)
+        return _token(kind, match, _DIGIT_RUN)
 
     out = _DIGIT_RUN.sub(_sub_run, out)
 
@@ -989,6 +1146,7 @@ def mask_payload(
     name_values: Sequence[str] | None = None,
     exempt_values: Sequence[str] | None = None,
     schema_terms: Sequence[str] | None = None,
+    source_kinds: Mapping[str, Kind] | None = None,
 ) -> dict[str, Any]:
     """Mask PII in customer-visible fields. Numeric aggregates stay numbers.
 
@@ -996,6 +1154,8 @@ def mask_payload(
     and no code-column exemption). A dict maps each served column to source
     column names from sqlglot lineage. An empty source set means that column
     could not be traced: a date stays masked, and a passport shape is not exempt.
+    ``source_kinds`` names row columns whose source column is personal or could
+    not be proven: every value there is masked, whatever it looks like.
     """
     global _UNTRACED_DATE_COLUMNS
     row_list = [dict(r) for r in (rows or []) if isinstance(r, dict)]
@@ -1007,6 +1167,9 @@ def mask_payload(
         new_row: dict[str, Any] = {}
         for key, val in row.items():
             kind = _should_mask_cell(str(key), val, kinds, column_sources, masker)
+            forced = (source_kinds or {}).get(str(key))
+            if not kind and forced and val is not None and not isinstance(val, bool):
+                kind = None if is_mask_token(val) else forced
             if kind:
                 token = masker.token(kind, val)
                 new_row[key] = token
@@ -1017,11 +1180,17 @@ def mask_payload(
                 new_row[key] = val
         masked_rows.append(new_row)
 
-    def _mask_str(raw: str) -> str:
+    def _mask_str(raw: str, figures: Sequence[Decimal] = ()) -> str:
         mapped = _apply_map(raw, pairs)
-        return _scan_text(mapped, masker)
+        return _scan_text(mapped, masker, figures)
 
-    masked_text = _mask_str(text or "")
+    # FIG-FIDELITY-01: numbers this payload leaves readable. The dry walk of
+    # values uses its own Masker so token numbering is unchanged.
+    figures = visible_figures(
+        masked_rows, _mask_walk(list(values or []), Masker(), kinds, column_sources)
+    )
+    masked_text = _mask_str(text or "", figures)
+    text_figure_hits = masker.figure_hits
     # Name evidence is model text only. Answer prose and SQL keep the scan
     # above and do not take this walk. ``None`` means the caller is not
     # building text for the model.
@@ -1049,6 +1218,8 @@ def mask_payload(
         "sources": masked_sources,
         "chart": masked_chart,
         "sql_used": masked_sql,
+        # FIG-FIDELITY-01: masks in ``text`` that rewrote a readable figure.
+        "figure_hits": text_figure_hits,
     }
 
 

@@ -1,3 +1,4 @@
+import type { NotConfirmed, OntologyUsed } from "./ontoReview";
 /** Answer envelope — architecture §4.7 */
 
 import type { ConstraintStage } from "./constraintTrace";
@@ -7,7 +8,19 @@ export type BadgeKind =
   | "L1_GOVERNED_METRIC"
   | "L2_VALIDATED"
   | "L2_ANOMALOUS"
+  | "AI_SQL_RAN"
   | "ABSTAIN";
+
+export type ConfidenceLabel = "verified" | "checked" | "unsure";
+
+export type AnswerConfidence = {
+  label: ConfidenceLabel;
+  /** Measured selective accuracy of this label. null when not yet measured. */
+  score: number | null;
+  /** Exact measured count, e.g. "38/40". null when not yet measured. */
+  measured?: string | null;
+  reasons: string[];
+};
 
 export type AnswerValue = {
   id: string;
@@ -59,11 +72,76 @@ export type AuditReceipt = {
   unsure: AuditReceiptPart;
 };
 
+/** One reading the user can run. The text is the envelope's label, not a local phrase. */
+export type ClarifyReading = {
+  reading_id: string;
+  label: string;
+  /** Column or metric this choice uses. Set on an ask-back choice. */
+  uses?: string;
+  /** reading runs stored SQL. connect and define keep the plan and do not recompute. */
+  kind?: "reading" | "connect" | "define";
+};
+
+/** R1-CLARIFY-01 block. Absent on every envelope the server does not ask back. */
+export type ClarifyBlock = {
+  clarify_id: string;
+  question: string;
+  readings: ClarifyReading[];
+};
+
+export type GrantedSpace = {
+  id: string;
+  name: string;
+};
+
+/** UX-GRANT-DATA-01. One ranked reading on a grant ask-back. Never a result row. */
+export type AccessCandidate = {
+  id: string;
+  kind: "column" | "measure";
+  name: string;
+  table: string;
+  column: string;
+  source: string;
+  /** Already granted to this Space: a pick re-asks narrowed to this table. */
+  granted: boolean;
+  /** Ungranted and listed by a connected source: a steward may allow it. */
+  can_grant: boolean;
+};
+
+/**
+ * R2-GRANT-POLICY-01. can_request is true only when the access route exists.
+ * UX-GRANT-DATA-01 (DMS_GRANT_ASKBACK=1) adds the optional fields below. With a
+ * token and 1 to 3 candidates, granted_in_spaces may be empty.
+ */
+export type AccessNeeded = {
+  table: string;
+  granted_in_spaces: GrantedSpace[];
+  can_request: boolean;
+  /** "grant": the table is not shared. "define": shared, no measure declared. */
+  kind?: "grant" | "define";
+  column?: string;
+  source?: string;
+  /** What the question needs, in words. */
+  measure?: string;
+  /** Proposed, never run. */
+  formula?: string;
+  /** Proposed, never run. */
+  sql_preview?: string;
+  candidates?: AccessCandidate[];
+  token?: string;
+};
+
 export type AnswerEnvelope = {
   answer_id: string;
+  /** DMS_ONTO_ASK. What a confirmed answer rests on, or what the question still needs. */
+  ontology_used?: OntologyUsed | null;
+  not_confirmed?: NotConfirmed | null;
+  plan_origin?: string | null;
   text: string;
   values: AnswerValue[];
   badge: BadgeKind;
+  /** DMS-CALIB-01. verified / checked / unsure, with reasons. */
+  confidence?: AnswerConfidence;
   /** Phase 0 — must lockstep with badge===ABSTAIN */
   abstained?: boolean;
   sql_used?: string;
@@ -101,6 +179,15 @@ export type AnswerEnvelope = {
     token: string;
     definition?: string;
   } | null;
+  /** Present only when DMS asks the user to pick a reading. */
+  clarify?: ClarifyBlock | null;
+  /** Present only when the table is not shared with this Space. */
+  access_needed?: AccessNeeded | null;
+  /** Set only when DMS_SELL_PROFILE is the digit 1. */
+  sell_profile?: boolean;
+  sell_checks?: string[];
+  sell_row_cap?: number;
+  chart_spec?: unknown;
 };
 
 export type SpaceSummary = {
@@ -113,7 +200,9 @@ export type SpaceSummary = {
 export type AppRole = "viewer" | "steward" | "admin";
 
 export type NavId =
+  | "business"
   | "chat"
+  | "context"
   | "spaces"
   | "library"
   | "studio"
@@ -131,12 +220,16 @@ export type OntologyProperty = {
   type: string;
   /** false = withheld from the agent (was semantic_layer sensitive_columns) */
   agent_visible: boolean;
+  /** The stored column behind the property (124c: the tag target). */
+  column?: string;
 };
 
 export type OntologyObject = {
   id: string;
   description: string;
   primary_key: string;
+  /** The stored relation the object reads, when known (124c: the tag target). */
+  relation?: string | null;
   properties: OntologyProperty[];
   property_count: number;
   sensitive_count: number;
@@ -213,11 +306,13 @@ export type OntologyGraphEdge = {
   cardinality: string;
 };
 
-/** Every ontology read degrades to `ok: false` + hint when Cortex is down. */
-export type Degradable = { ok: boolean; error?: string; hint?: string };
+/** An ontology read with no store rows is `ok: false` plus a named reason. */
+export type Degradable = { ok: boolean; error?: string; hint?: string; reason?: string };
 
 export type OntologySummary = Degradable & {
   pack?: string;
+  space_id?: string;
+  source?: string;
   counts?: OntologyCounts;
   objects_without_metrics?: string[];
 };
@@ -230,6 +325,52 @@ export type OntologyBundle = {
   functions: OntologyFunction[];
   metrics: OntologyMetric[];
   graph: { nodes: OntologyGraphNode[]; edges: OntologyGraphEdge[] };
+};
+
+/* ── A Space's derived ontology — the shape space_ontology.ontology_view builds ── */
+
+export type SpaceOntologyViolation = { check: string; subject: string; detail: string };
+
+export type SpaceOntologyObject = {
+  name: string;
+  source_table: string;
+  key: string[];
+  attributes: { name: string; type: string }[];
+  status: "verified" | "unverified";
+  violations: SpaceOntologyViolation[];
+};
+
+export type SpaceOntologyLink = {
+  name: string;
+  from: string;
+  from_columns: string[];
+  to: string;
+  to_columns: string[];
+  cardinality: string | null;
+  max_fanout: number | null;
+  status: "verified" | "unverified";
+  violations: SpaceOntologyViolation[];
+};
+
+export type SpaceOntologyView = {
+  version_id: string;
+  version_status: string;
+  /** false for a proposed version: it is shown, but it does not answer yet. */
+  answers_asks: boolean;
+  source: { kind: string; host: string; database: string; schema: string };
+  measured_at: string;
+  verified: boolean;
+  objects: SpaceOntologyObject[];
+  links: SpaceOntologyLink[];
+  measures: unknown[];
+  measures_note: string;
+};
+
+export type SpaceOntologyBody = {
+  space_id: string;
+  derived: boolean;
+  ontologies?: SpaceOntologyView[];
+  reason?: string;
 };
 
 /* ── Trust — the evidence behind the badges ── */
@@ -304,6 +445,9 @@ export type TrustSummary = Degradable & {
   runs?: Record<string, TrustRun>;
   claim: TrustClaim;
   ask_path?: AskPathScore[];
+  empty?: boolean;
+  empty_title?: string;
+  how_to_run?: string;
 };
 
 export type TrustRunDetailItem = {
@@ -322,13 +466,16 @@ export type TrustRunDetailItem = {
 
 export type RunRecord = {
   id: string;
-  kind: "ingest" | "query";
+  kind: "ingest" | "query" | "pipeline_failure";
   status: string;
   created_at: string | null;
   space_name: string | null;
   detail: string;
   ledger_seq?: number | null;
   reasons: { file: string; reason: string; fix: string }[];
+  question?: string;
+  stage?: string;
+  reason?: string;
 };
 
 export type RunsBody = {

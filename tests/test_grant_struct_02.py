@@ -108,6 +108,11 @@ SERVE = (
     "WITH c AS (WITH d AS (SELECT * FROM orders) SELECT * FROM d) SELECT * FROM c",
     "SELECT * FROM (SELECT note FROM orders) s",
     "SELECT o.note FROM orders o",
+)
+#: Granted, but two reads of ``orders`` with no declared link. DEMO-JOIN-RULE-01
+#: runs rule 16 on the demo Spaces, so the grant gate passes these and the join
+#: rule names the refusal (a self-join repeats rows). Served before it.
+GRANTED_JOINS = (
     "SELECT a.note FROM orders a JOIN orders b ON a.note = b.note",
     "SELECT * FROM orders WHERE EXISTS (SELECT 1 FROM orders o2 WHERE o2.note = orders.note)",
     "SELECT note FROM orders UNION SELECT note FROM orders",
@@ -382,6 +387,32 @@ def _grant_orders(monkeypatch: pytest.MonkeyPatch) -> None:
         return base
 
     monkeypatch.setattr(pkg.Executor, "grantable_tables", _grants)
+
+
+@pytest.mark.parametrize("sql", GRANTED_JOINS)
+def test_granted_unlinked_joins_pass_the_grant_and_meet_the_join_rule(
+    sql: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "orders.duckdb"
+    ensure_demo_warehouse(db)
+    con = duckdb.connect(str(db))
+    try:
+        con.execute("CREATE TABLE orders (note VARCHAR)")
+        con.execute("INSERT INTO orders VALUES ('a;b')")
+    finally:
+        con.close()
+    _grant_orders(monkeypatch)
+    model = _Gen(sql)
+    exe = Executor(cortex=model, minter=_minter(monkeypatch), warehouse_path=db)  # type: ignore[arg-type]
+    env = exe.live_ask(Q, space_id=OPS, session_id="ses_g2_join")
+    assert_envelope_valid(env)
+    assert env["abstained"] is True, sql
+    assert env["rows"] == [] and env["values"] == [], sql
+    assert _sql_submits(model.submits) == [], sql
+    why = _reason(env)
+    assert "unverified_join" in why, (sql, why)
+    for grant_code in ("sql_relation_not_granted", "hostile_sql", "ungranted"):
+        assert grant_code not in why, (sql, why)
 
 
 @pytest.mark.parametrize("sql", SERVE)
@@ -1452,9 +1483,6 @@ _CTE_SCOPE_HOLES = (
 
 # The CTE does cover these reads, so no base ``suppliers`` is read and they serve.
 _CTE_IN_SCOPE = (
-    "WITH suppliers AS (SELECT 1 AS a) SELECT COUNT(*) AS n FROM inventory, suppliers",
-    "SELECT COUNT(*) AS n FROM inventory g, "
-    "(WITH suppliers AS (SELECT 1 AS a) SELECT a FROM suppliers) x",
     "WITH suppliers AS (SELECT 1 AS a) "
     "SELECT COUNT(*) AS n FROM inventory WHERE 1 IN (SELECT a FROM suppliers)",
     "WITH s AS (SELECT * FROM inventory), suppliers AS (SELECT COUNT(*) AS c FROM s) "
@@ -2175,8 +2203,6 @@ def test_duckdb_parse_alone_refuses_what_sqlglot_cannot_see() -> None:
 # not by form (cb84d84 refused the TABLE form: sqlglot saw no table in it).
 _ROUND3_SERVE = (
     "SELECT COUNT(*) AS n FROM inventory",
-    "SELECT COUNT(*) AS n FROM inventory i, LATERAL (SELECT 1 AS one) s",
-    "SELECT COUNT(*) AS n FROM inventory i CROSS JOIN LATERAL (SELECT i.sku) s",
     "WITH c AS (TABLE inventory) SELECT COUNT(*) AS n FROM c",
     "SELECT (SELECT COUNT(*) FROM inventory) AS n",
 )
@@ -2213,6 +2239,45 @@ def test_granted_reads_still_serve_exact_rows(
     assert env["rows"] == [{"n": 7}], sql
     assert env["text"] == "Found 1 row(s).\n  - n=7", sql
     assert _sql_submits(plant.submits), sql
+    assert str(_SECRET) not in json.dumps(env), sql
+
+
+#: Granted reads the grant rule passes and TOTAL-GUARD-01's proof (dms#531 class
+#: change after verifier round 8) does not: a comma join to a one-row CTE and a
+#: one-row LATERAL. Correct (7 rows counted once) and served on the parent; they
+#: abstain now, named. Not widened back without the parent's ruling.
+_PROOF_ABSTAINS = (
+    "WITH suppliers AS (SELECT 1 AS a) SELECT COUNT(*) AS n FROM inventory, suppliers",
+    "SELECT COUNT(*) AS n FROM inventory g, "
+    "(WITH suppliers AS (SELECT 1 AS a) SELECT a FROM suppliers) x",
+    "SELECT COUNT(*) AS n FROM inventory i, LATERAL (SELECT 1 AS one) s",
+    "SELECT COUNT(*) AS n FROM inventory i CROSS JOIN LATERAL (SELECT i.sku) s",
+)
+
+
+@pytest.mark.parametrize("sql", _PROOF_ABSTAINS)
+def test_granted_one_row_joins_abstain_on_the_proof_named(
+    sql: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    db = _secret_warehouse(tmp_path / "proof.duckdb")
+    grants = set(Executor(warehouse_path=db).grantable_tables(space_id=OPS))
+    assert serve_gap(sql, grantable=grants, dialect="duckdb") is None, sql
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        assert con.execute(sql).fetchall() == [(7,)], sql  # correct on the table
+    finally:
+        con.close()
+    copy = tmp_path / "proof_plant.duckdb"
+    shutil.copy(db, copy)
+    env, plant = _http_ask(sql, db, copy, monkeypatch)
+    assert_envelope_valid(env)
+    assert env["abstained"] is True, sql
+    assert env["badge"] == "ABSTAIN", sql
+    assert env["rows"] == [] and env["values"] == [], sql
+    assert "repeated_input:unproven_single_read" in _reason(env), (sql, _reason(env))
+    assert not _sql_submits(plant.submits), sql
     assert str(_SECRET) not in json.dumps(env), sql
 
 

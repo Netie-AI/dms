@@ -38,7 +38,7 @@ export function PageHeader({
 export function Page({ children }: { children: ReactNode }) {
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl px-8 py-8">{children}</div>
+      <div className="mx-auto max-w-6xl px-4 py-5 lg:px-8 lg:py-8">{children}</div>
     </div>
   );
 }
@@ -107,6 +107,31 @@ export function Section({
   );
 }
 
+function LoadingCopy() {
+  return (
+    <p className="border border-[var(--color-line)] bg-[var(--color-surface)]/50 px-3 py-6 text-sm text-[var(--color-ink-muted)]">
+      Loading…
+    </p>
+  );
+}
+
+function ErrorCopy({ error, onRetry }: { error: string; onRetry?: () => void }) {
+  return (
+    <div className="border border-[var(--color-danger)]/40 bg-[var(--color-surface)] px-3 py-4">
+      <p className="text-sm text-[var(--color-danger)]">{error}</p>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-2 border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+        >
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Loading / error / empty in one place so no page invents its own vocabulary. */
 export function AsyncBoundary({
   loading,
@@ -114,46 +139,45 @@ export function AsyncBoundary({
   empty,
   emptyMessage,
   onRetry,
+  keepLast = false,
   children,
 }: {
   loading: boolean;
   error: string | null;
   empty?: boolean;
-  emptyMessage?: string;
+  emptyMessage?: ReactNode;
   onRetry?: () => void;
+  /** When true, a reload keeps children on screen instead of replacing them with Loading… An error still replaces children. */
+  keepLast?: boolean;
   children: ReactNode;
 }) {
-  if (loading) {
-    return (
-      <p className="border border-[var(--color-line)] bg-[var(--color-surface)]/50 px-3 py-6 text-sm text-[var(--color-ink-muted)]">
-        Loading…
-      </p>
-    );
+  if (loading && !keepLast) {
+    return <LoadingCopy />;
   }
   if (error) {
-    return (
-      <div className="border border-[var(--color-danger)]/40 bg-[var(--color-surface)] px-3 py-4">
-        <p className="text-sm text-[var(--color-danger)]">{error}</p>
-        {onRetry && (
-          <button
-            type="button"
-            onClick={onRetry}
-            className="mt-2 border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
-          >
-            Try again
-          </button>
-        )}
-      </div>
-    );
+    // An error is the current state. Last rows stay in memory for a retry overlay,
+    // but they are not shown as the live list under the banner.
+    return <ErrorCopy error={error} onRetry={onRetry} />;
   }
-  if (empty) {
+  if (empty && !loading) {
     return (
       <p className="border border-[var(--color-line)] bg-[var(--color-surface)]/50 px-3 py-6 text-sm text-[var(--color-ink-muted)]">
         {emptyMessage ?? "Nothing here yet."}
       </p>
     );
   }
-  return <>{children}</>;
+  return (
+    <div
+      className={loading ? "opacity-70" : undefined}
+      aria-busy={loading || undefined}
+      data-refreshing={loading && keepLast ? "true" : undefined}
+    >
+      {loading && keepLast ? (
+        <p className="mb-2 text-xs text-[var(--color-ink-muted)]">Refreshing…</p>
+      ) : null}
+      {children}
+    </div>
+  );
 }
 
 /**

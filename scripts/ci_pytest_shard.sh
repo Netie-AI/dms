@@ -7,9 +7,12 @@
 #                                  each id once
 #
 # pytest is the only source of the file list: the files are the ones
-# `pytest tests/ --collect-only` reports, in its own order, and shard K takes
-# every Nth. A file pytest cannot collect makes --collect-only exit non-zero,
-# and with pipefail that fails the caller: it is not silently left out.
+# `pytest tests/ --collect-only` reports, in its own order. They are split by
+# measured duration (scripts/ci_pytest_balance.py, F-TBD-98): longest first,
+# each to the shard with the least time so far; a file with no measurement
+# weighs the median. Each shard runs its files in pytest's order. A file pytest
+# cannot collect makes --collect-only exit non-zero, and with pipefail that
+# fails the caller: it is not silently left out.
 # Run from the repo root with the same PYTHONPATH and env as the test step.
 set -euo pipefail
 # bash drops -e inside $(...) unless told otherwise. Without this line a
@@ -32,7 +35,7 @@ shard_files() { # K N
   local out
   out=$(collect tests/)
   printf '%s\n' "$out" | grep '::' | sed 's/::.*//' | awk '!seen[$0]++' \
-    | awk -v k="$1" -v n="$2" '(NR - 1) % n == k - 1'
+    | python scripts/ci_pytest_balance.py "$1" "$2"
 }
 
 case "${1:-}" in

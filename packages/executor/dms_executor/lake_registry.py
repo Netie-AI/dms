@@ -8,9 +8,15 @@ only after every read cursor has been returned and the read-only parent has
 been closed. DuckDB refuses a read-only connect beside an open read-write
 one (and the reverse), which is the HTTP 503 this registry exists to stop.
 
-Callers get a cursor (``conn.cursor()``). Cursors from the read-only parent
-run concurrently. The parent closes when the last lease returns, so the other
-mode, or a later ``duckdb.connect`` in a test, can open the file.
+Callers get a cursor (``conn.cursor()``). Cursors from one parent run
+concurrently while their leases overlap, then the parent closes, which is
+what lets another process open the file. ``DMS_SCALE_LAKE`` (digit 1 only)
+keeps that read parent up, pools idle cursors, and sets ``memory_limit``
+and ``threads``. Off, those three stay as they were: no memory cap, no
+thread cap, and the file is not held after the last lease. A writer still
+closes an idle read parent before it opens the file read-write. An
+external ``duckdb.connect`` in this process does that too, and only when
+the flag is on. ``close_lakes`` drops both.
 
 ponytail: readers share one read-only parent. Once a writer is waiting, new
 reads wait behind it and in-flight reads finish, then that writer holds one
@@ -25,11 +31,14 @@ from __future__ import annotations
 import contextvars
 import math
 import os
+import re
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import duckdb
 
@@ -81,6 +90,20 @@ _LEASE_QUEUE_ENV = "DMS_LAKE_SERVING_LEASE_QUEUE_MAX"
 _LEASE_RESERVE_ENV = "DMS_LAKE_SERVING_LEASE_RESERVE_S"
 _DEADLINE_DELIVER_ENV = "DMS_LAKE_SERVING_DEADLINE_DELIVER_S"
 _SERVING_DEADLINE_ENV = "DMS_SERVING_DEADLINE_S"
+#: Serving parent memory cap. ``DMS_LAKE_MEMORY_LIMIT``. One parent, so every
+#: serving cursor on that file shares it. Invalid text falls back to 1GB.
+_MEMORY_ENV = "DMS_LAKE_MEMORY_LIMIT"
+DEFAULT_LAKE_MEMORY_LIMIT = "1GB"
+#: Serving parent thread cap. ``DMS_LAKE_THREADS``. Shared by cursors on that
+#: parent. Outside 1..32, or not a whole number, falls back to 4.
+_THREADS_ENV = "DMS_LAKE_THREADS"
+DEFAULT_LAKE_THREADS = 4
+_LAKE_THREADS_MAX = 32
+_MEMORY_LIMIT_RE = re.compile(
+    r"^[0-9]+(?:\.[0-9]+)?(?:[KMGT]I?B|B)$", re.IGNORECASE
+)
+#: Idle serving cursors kept on the read parent. A broken cursor is closed.
+_IDLE_CURSORS = 32
 _serving_block: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "dms_serving_lease_block",
     default=None,
@@ -107,6 +130,24 @@ class IngestWaitTimeout(Exception):
     def __init__(self, waited_s: float) -> None:
         self.waited_s = waited_s
         super().__init__(f"ingest_wait_timeout after {waited_s:.3f}s")
+
+
+class WarehouseBusy(IngestWaitTimeout):
+    """Another process holds the lake file and did not let go within the wait.
+
+    Cortex serves reads from its own read-only instance of the shared file,
+    and DuckDB lets no process open the file read-write beside it. That hold
+    is short (one ask). This is the named refusal when it was not. It is an
+    ``IngestWaitTimeout``, so ``ingest_after_readers`` retries it with backoff
+    and the API then answers 409 ``warehouse_busy`` with a plain message.
+    Nothing was written by the open that failed.
+    """
+
+    code = "warehouse_busy"
+
+    def __init__(self, waited_s: float) -> None:
+        super().__init__(waited_s)
+        self.args = (f"warehouse_busy after {waited_s:.3f}s",)
 
 
 class ServingLeaseCap(Exception):
@@ -169,6 +210,34 @@ def ingest_wait_s() -> float:
     return _env_float(_INGEST_WAIT_ENV, DEFAULT_INGEST_WAIT_S)
 
 
+_T = TypeVar("_T")
+INGEST_BUSY_ATTEMPTS = 4
+
+
+def ingest_after_readers(run: Callable[[], _T], *, attempts: int = INGEST_BUSY_ATTEMPTS) -> _T:
+    """Run ingest after readers drain. Retries ``IngestWaitTimeout`` with backoff.
+
+    One acquire already waits ``DMS_LAKE_INGEST_WAIT_S``. A leaked or in-flight
+    serving read can still hold the file past that bound; backoff lets it go
+    before the HTTP layer names the lake busy. Callers that still see
+    ``IngestWaitTimeout`` must not turn it into HTTP 500.
+    """
+    delay = 0.5
+    last: IngestWaitTimeout | None = None
+    rounds = max(1, int(attempts))
+    for i in range(rounds):
+        try:
+            return run()
+        except IngestWaitTimeout as exc:
+            last = exc
+            if i + 1 >= rounds:
+                break
+            time.sleep(delay)
+            delay = min(delay * 2, 8.0)
+    assert last is not None
+    raise last
+
+
 def serving_lease_cap() -> int:
     return _env_int(_LEASE_CAP_ENV, DEFAULT_SERVING_LEASE_CAP)
 
@@ -220,6 +289,43 @@ def serving_deadline_s() -> float:
     return value
 
 
+SCALE_LAKE_ENV = "DMS_SCALE_LAKE"
+
+
+def scale_lake_enabled() -> bool:
+    """True only when ``DMS_SCALE_LAKE`` is the digit 1. Unset is off.
+
+    Off, a serving parent closes with its last cursor, and it does not set
+    ``memory_limit`` or ``threads``. On, the parent stays open for the next
+    ask, idle cursors are pooled, and those two settings apply.
+    """
+    return os.environ.get(SCALE_LAKE_ENV, "0").strip() == "1"
+
+
+def lake_memory_limit() -> str:
+    """``DMS_LAKE_MEMORY_LIMIT``. Unset or not a size uses ``1GB``."""
+    raw = os.environ.get(_MEMORY_ENV, "").strip().replace(" ", "")
+    if _MEMORY_LIMIT_RE.match(raw):
+        return raw.upper()
+    return DEFAULT_LAKE_MEMORY_LIMIT
+
+
+def lake_threads() -> int:
+    """``DMS_LAKE_THREADS``. Unset or out of range uses 4. Ceiling 32."""
+    raw = os.environ.get(_THREADS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_LAKE_THREADS
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_LAKE_THREADS
+    if value < 1:
+        return DEFAULT_LAKE_THREADS
+    if value > _LAKE_THREADS_MAX:
+        return _LAKE_THREADS_MAX
+    return value
+
+
 def serving_deadline_deliver_s() -> float:
     """Interrupt a running query this long before the ask deadline.
 
@@ -230,6 +336,13 @@ def serving_deadline_deliver_s() -> float:
     return _env_float(_DEADLINE_DELIVER_ENV, DEFAULT_SERVING_DEADLINE_DELIVER_S)
 
 
+def _adaptive_on() -> bool:
+    """True when ``DMS_DEADLINE_ADAPTIVE`` is on. The fixed reserve does not stop."""
+    from cortex_client.ask_clock import deadline_adaptive_enabled
+
+    return deadline_adaptive_enabled()
+
+
 def serving_lease_wait_s() -> float:
     """How long this acquire may block.
 
@@ -238,8 +351,12 @@ def serving_lease_wait_s() -> float:
     before that ask times out, minus ``DMS_LAKE_SERVING_LEASE_RESERVE_S``.
     If that budget is already gone, the wait is 0 and the acquire abstains
     with ``serving_deadline_reserve`` without taking a slot.
+    ``DMS_DEADLINE_ADAPTIVE`` keeps the configured wait. The clock does not
+    shrink it, and a late ask is not ``serving_deadline_reserve``.
     """
     configured = _env_float(_LEASE_WAIT_ENV, DEFAULT_SERVING_LEASE_WAIT_S)
+    if _adaptive_on():
+        return configured
     deadline = _ask_deadline.get()
     if deadline is None:
         return configured
@@ -269,8 +386,21 @@ def note_serving_lease_granted() -> None:
     _leases_this_ask.set(_leases_this_ask.get() + 1)
 
 
+def serving_time_left_s() -> float | None:
+    """Seconds until this ask's deadline. None when no deadline is bound."""
+    deadline = _ask_deadline.get()
+    if deadline is None:
+        return None
+    return deadline - time.monotonic()
+
+
 def serving_deadline_missed() -> bool:
-    """True when this ask took a lease and is now past its deadline."""
+    """True when this ask took a lease and is now past its deadline.
+
+    ``DMS_DEADLINE_ADAPTIVE`` does not end the ask on that clock.
+    """
+    if _adaptive_on():
+        return False
     deadline = _ask_deadline.get()
     if deadline is None or _leases_this_ask.get() < 1:
         return False
@@ -332,6 +462,8 @@ class AskControl:
     def _interrupt_due(self) -> bool:
         if self.disconnected.is_set():
             return True
+        if _adaptive_on():
+            return False
         deadline = self.deadline
         if deadline is None:
             return False
@@ -576,6 +708,12 @@ class _Lake:
         self.max_waiters = 0
         self._next_ticket = 0
         self.cancelled: set[int] = set()
+        self.idle: deque[duckdb.DuckDBPyConnection] = deque()
+        self.opens = 0
+        # Leases kept by a page or an ask between its queries (``hold_lake_reads``),
+        # and how many writers want the file. Both under ``mu``.
+        self.kept: list[_Kept] = []
+        self.writers_wanted = 0
 
 
 class _Lease:
@@ -586,11 +724,22 @@ class _Lease:
     way out, including when the body raises, so serving is not left blocked.
     """
 
-    def __init__(self, lake: _Lake, cur: duckdb.DuckDBPyConnection, *, mode: str) -> None:
+    def __init__(
+        self,
+        lake: _Lake,
+        cur: duckdb.DuckDBPyConnection,
+        *,
+        mode: str,
+        key: str | None = None,
+        kept: _Kept | None = None,
+    ) -> None:
+        self._kept = kept
         self._lake = lake
+        self._key = key
         self._cur = cur
         self._mode = mode
         self._closed = False
+        self._broken = False
 
     def execute(self, *args: Any, **kwargs: Any) -> Any:
         return self._run(self._cur.execute, *args, **kwargs)
@@ -610,10 +759,13 @@ class _Lease:
         try:
             result = fn(*args, **kwargs)
         except ServingWaitCancelled:
+            self._broken = True
             raise
         except ServingDeadlineExceeded:
+            self._broken = True
             raise
         except Exception as exc:
+            self._broken = True
             if ask_disconnected():
                 raise ServingWaitCancelled() from exc
             interrupted = type(exc).__name__ == "InterruptException"
@@ -632,10 +784,15 @@ class _Lease:
         if self._closed:
             return
         self._closed = True
+        if self._kept is not None:
+            _return_to_keeper(self._lake, self._kept, self._cur)
+            return
         try:
-            _give_back(self._lake, self._cur)
+            _give_back(self._lake, self._cur, reuse=not self._broken)
         finally:
             if self._mode == "write":
+                if self._key is not None:
+                    _bump_write_generation(self._key)
                 self._lake.rw.release_write()
             elif self._mode == "read":
                 self._lake.rw.release_read(True)
@@ -657,6 +814,25 @@ class _Lease:
 
 _GUARD = threading.Lock()
 _LAKES: dict[str, _Lake] = {}
+#: ONTO-VERIFY-MEMO-01: bumped when an ``open_lake(write=True)`` lease is taken and
+#: when it is given back. Part of the key a kept ontology verdict is replayed under.
+#: A write through a bare ``duckdb.connect`` is caught by the file and WAL state.
+_WRITE_GEN: dict[str, int] = {}
+
+
+def _bump_write_generation(key: str) -> None:
+    with _GUARD:
+        _WRITE_GEN[key] = _WRITE_GEN.get(key, 0) + 1
+
+
+def lake_write_generation(path: Path | str) -> int:
+    """How many write leases on ``path`` this process has taken and given back."""
+    try:
+        key = _key(path)
+    except ValueError:
+        return 0
+    with _GUARD:
+        return _WRITE_GEN.get(key, 0)
 
 
 def _key(path: Path | str) -> str:
@@ -675,31 +851,118 @@ def _lake_for(key: str) -> _Lake:
         return lake
 
 
+_OPENING = threading.local()
+
+
 def _open_parent(key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
+    # The connect wrapper below releases an idle read parent. Skip that
+    # while this function is the one opening, or it deadlocks on lake.mu.
+    _OPENING.on = True
+    try:
+        return _open_parent_raw(key, write=write)
+    finally:
+        _OPENING.on = False
+
+
+#: Pause between tries while another process holds the file.
+_FOREIGN_LOCK_STEP_S = 0.1
+
+
+def _is_foreign_lock(exc: BaseException) -> bool:
+    """DuckDB's refusal when another process holds the file's lock."""
+    if not isinstance(exc, duckdb.IOException):
+        return False
+    text = str(exc).lower()
+    return "could not set lock" in text or "conflicting lock" in text
+
+
+def _connect_write_waiting(key: str) -> duckdb.DuckDBPyConnection:
+    """Read-write open that waits out another process's hold, bounded.
+
+    The shared serving file is also open read-only in the Cortex process while
+    it answers. That hold ends with the ask, so a short bounded retry turns a
+    temporary lock into a delay. Past ``DMS_LAKE_INGEST_WAIT_S`` it is
+    ``WarehouseBusy``, never a bare driver error. Other errors pass through.
+    """
+    wait = ingest_wait_s()
+    started = time.monotonic()
+    while True:
+        try:
+            return duckdb.connect(key)
+        except duckdb.IOException as exc:
+            if not _is_foreign_lock(exc):
+                raise
+            waited = time.monotonic() - started
+            if waited >= wait:
+                raise WarehouseBusy(waited) from None
+        time.sleep(min(_FOREIGN_LOCK_STEP_S, max(0.0, wait - (time.monotonic() - started))))
+
+
+def _open_parent_raw(key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
     if write:
         # Ingest path. Not the connection chat, schema, or value reads use.
-        return duckdb.connect(key)
-    # Serving instance. External access is off, then the config is locked so a
-    # later SET on this parent cannot turn it back on. Cursors inherit both.
-    # The lock is this connection only: after it closes, ingest may open the
-    # file read-write and read a CSV. The two opens are never at the same time.
+        return _connect_write_waiting(key)
+    # Serving instance. Memory and threads are set before the config lock so
+    # a later SET cannot raise them. External access is off, then the config
+    # is locked. Cursors inherit all of it. The lock is this connection only:
+    # after it closes, ingest may open the file read-write and read a CSV.
+    # The two opens are never at the same time.
     con = duckdb.connect(key, read_only=True)
+    # Off: no memory or thread cap, same as the connection main opens.
+    # On, both are set before the config lock so a later SET cannot raise them.
+    if scale_lake_enabled():
+        con.execute(f"SET memory_limit='{lake_memory_limit()}'")
+        con.execute(f"SET threads={lake_threads()}")
     con.execute("SET enable_external_access=false")
     con.execute("SET lock_configuration=true")
     return con
 
 
-def _borrow(lake: _Lake, key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
+def _shutdown_locked(lake: _Lake) -> None:
+    """Close idle cursors and the parent. Caller holds ``lake.mu``."""
+    while lake.idle:
+        cur = lake.idle.popleft()
+        try:
+            cur.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if lake.conn is not None:
+        try:
+            lake.conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        lake.conn = None
+    lake.mode = None
+
+
+def _ensure_locked(lake: _Lake, key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
+    """Cursor for ``key``. Caller holds ``lake.mu``.
+
+    A read parent stays up while idle. A write closes that parent first.
+    ponytail: one read-only parent per file, idle cursors capped at
+    ``_IDLE_CURSORS``. Ceiling: a writer still waits out in-flight reads.
+    Upgrade: a snapshot file if that wait is too long.
+    """
     want = "write" if write else "read"
-    with lake.mu:
-        if lake.conn is None:
-            lake.conn = _open_parent(key, write=write)
-            lake.mode = want
-        elif lake.mode != want:
+    if lake.conn is not None and lake.mode != want:
+        if lake.refs != 0:
             raise RuntimeError(f"lake is open {lake.mode}, refused {want}")
+        _shutdown_locked(lake)
+    if lake.conn is None:
+        lake.conn = _open_parent(key, write=write)
+        lake.mode = want
+        lake.opens += 1
+    if want == "read" and lake.idle:
+        cur = lake.idle.popleft()
+    else:
         cur = lake.conn.cursor()
-        lake.refs += 1
-        return cur
+    lake.refs += 1
+    return cur
+
+
+def _borrow(lake: _Lake, key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
+    with lake.mu:
+        return _ensure_locked(lake, key, write=write)
 
 
 def _leave_queue(lake: _Lake, ticket: int) -> None:
@@ -758,15 +1021,11 @@ def _acquire_serving(lake: _Lake, key: str) -> duckdb.DuckDBPyConnection:
                 if lake.rw.note_serving_wait(ticket):
                     saw_writer = True
                 head = bool(lake.queue) and lake.queue[0] == ticket
+                if head and lake.refs >= cap:
+                    _drop_idle_holds(lake)  # a page that is not reading gives up its place
                 if head and lake.refs < cap and lake.rw.try_acquire_read(ticket):
                     try:
-                        if lake.conn is not None and lake.mode != "read":
-                            raise RuntimeError(f"lake is open {lake.mode}, refused read")
-                        if lake.conn is None:
-                            lake.conn = _open_parent(key, write=False)
-                            lake.mode = "read"
-                        cur = lake.conn.cursor()
-                        lake.refs += 1
+                        cur = _ensure_locked(lake, key, write=False)
                     except BaseException:
                         lake.rw.release_read(True)
                         raise
@@ -786,25 +1045,230 @@ def _acquire_serving(lake: _Lake, key: str) -> duckdb.DuckDBPyConnection:
             lake.rw.unmark_serving(ticket)
 
 
-def _give_back(lake: _Lake, cur: duckdb.DuckDBPyConnection) -> None:
+def _give_back(
+    lake: _Lake, cur: duckdb.DuckDBPyConnection, *, reuse: bool = True
+) -> None:
     with lake.mu:
+        _give_back_locked(lake, cur, reuse=reuse)
+
+
+def _give_back_locked(
+    lake: _Lake, cur: duckdb.DuckDBPyConnection, *, reuse: bool = True
+) -> None:
+    """Caller holds ``lake.mu``."""
+    keep = (
+        scale_lake_enabled()
+        and reuse
+        and lake.conn is not None
+        and lake.mode == "read"
+        and len(lake.idle) < _IDLE_CURSORS
+    )
+    if keep:
+        lake.idle.append(cur)
+    else:
         try:
             cur.close()
         except Exception:  # noqa: BLE001 - parent may already be shut down
             pass
-        if lake.conn is None:
-            lake.mu.notify_all()
-            return
-        if lake.refs > 0:
-            lake.refs -= 1
-        if lake.refs == 0:
-            try:
-                lake.conn.close()
-            except Exception:  # noqa: BLE001
-                pass
-            lake.conn = None
-            lake.mode = None
+    if lake.conn is None:
         lake.mu.notify_all()
+        return
+    if lake.refs > 0:
+        lake.refs -= 1
+    # A write parent always closes with its last cursor. A read parent
+    # closes too, unless DMS_SCALE_LAKE is on: then it stays up so the
+    # next ask does not open the file again. That hold blocks another
+    # process from opening the file read-write until close_lakes.
+    if lake.refs == 0 and (lake.mode == "write" or not scale_lake_enabled()):
+        _shutdown_locked(lake)
+    lake.mu.notify_all()
+
+
+def connect_readonly_file(path: Path | str) -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB file read-only outside the warehouse serving pool.
+
+    QUERY-IN-PLACE uses this for a customer-attached ``.duckdb`` source. It is
+    not a lake parent: no serving memory limit, no config lock, no registry lease.
+    """
+    key = _key(path)
+    return duckdb.connect(key, read_only=True)
+
+
+def connect_job_file(
+    path: Path | str,
+    *,
+    memory_limit: str,
+    threads: int,
+    temp_directory: Path | str,
+) -> duckdb.DuckDBPyConnection:
+    """Open the lake read-only inside a query-job child process (DMS-JOBS-01).
+
+    The child is its own process, so it cannot borrow this process's serving
+    parent; the API process holds a serving lease from ``open_lake`` for the
+    job's whole run, which is what keeps ingest waiting. The child needs its
+    own ``memory_limit``, ``threads`` and ``temp_directory`` (the job's spill
+    directory) set at connect, before it turns progress on and locks the
+    config. Read-only: DuckDB rejects every write statement on it.
+    """
+    key = _key(path)
+    return duckdb.connect(
+        key,
+        read_only=True,
+        config={
+            "memory_limit": str(memory_limit),
+            "threads": int(threads),
+            "temp_directory": str(temp_directory),
+        },
+    )
+
+
+#: How long a page or an ask keeps the file open with no query running. A model may
+#: think for a minute between two queries, and another process may want the file.
+HOLD_IDLE_S = 1.0
+
+
+class _Kept:
+    """The one reading lease of a hold. ``out`` counts cursors handed out from it."""
+
+    def __init__(self, cur: duckdb.DuckDBPyConnection, conn: Any) -> None:
+        self.cur = cur
+        self.conn = conn
+        self.out = 0
+        self.live = True
+        self.timer: threading.Timer | None = None
+
+
+class _Hold:
+    def __init__(self) -> None:
+        self.kept: dict[str, tuple[_Lake, _Kept]] = {}
+
+
+_hold: contextvars.ContextVar[_Hold | None] = contextvars.ContextVar(
+    "dms_lake_hold", default=None
+)
+
+
+@contextmanager
+def hold_lake_reads() -> Iterator[None]:
+    """Keep one reading lease for a whole page or ask, so the file is opened once.
+
+    Without it every query opened the file, ran, and closed it: 0.44 s each time on
+    the live box, 16 times for one business page. Inside, the first read takes a
+    lease as before and the later ones take a cursor from it.
+
+    It is not a lock on writers. A lease with no query running is given up at once
+    when a writer, or a reader that found no free slot, asks for the file, and after
+    ``HOLD_IDLE_S`` in any case. The next read then takes a new one, behind the
+    writer, exactly as it did before there was a hold. A hold inside a hold is the
+    same hold.
+    """
+    if _hold.get() is not None:
+        yield
+        return
+    mine = _Hold()
+    token = _hold.set(mine)
+    try:
+        yield
+    finally:
+        _hold.reset(token)
+        for lake, kept in list(mine.kept.values()):
+            with lake.mu:
+                _let_go(lake, kept)
+
+
+#: An ask keeps its lease between queries. Off until the digit 1: the ask path is
+#: ``tier:full``. The business page does it always.
+ASK_HOLD_ENV = "DMS_ASK_LAKE_HOLD"
+
+
+def ask_lake_hold() -> AbstractContextManager[None]:
+    """``hold_lake_reads`` for a whole ask when ``DMS_ASK_LAKE_HOLD`` is 1."""
+    on = os.environ.get(ASK_HOLD_ENV, "").strip() == "1"
+    return hold_lake_reads() if on else nullcontext()
+
+
+def _let_go(lake: _Lake, kept: _Kept) -> None:
+    """Give up a kept lease. Caller holds ``lake.mu`` and no cursor is out, or the
+    hold has ended and the last cursor to come back does this."""
+    if not kept.live:
+        return
+    if kept.out:
+        kept.conn = None  # ended with a cursor out: ``_return_to_keeper`` finishes it
+        return
+    kept.live = False
+    if kept.timer is not None:
+        kept.timer.cancel()
+    if kept in lake.kept:
+        lake.kept.remove(kept)
+    _give_back_locked(lake, kept.cur)
+    lake.rw.release_read(True)
+    lake.mu.notify_all()
+
+
+def _drop_idle_holds(lake: _Lake) -> None:
+    """Caller holds ``lake.mu``."""
+    for kept in list(lake.kept):
+        if kept.out == 0:
+            _let_go(lake, kept)
+
+
+def _return_to_keeper(lake: _Lake, kept: _Kept, cur: duckdb.DuckDBPyConnection) -> None:
+    try:
+        cur.close()
+    except Exception:  # noqa: BLE001 - parent may already be shut down
+        pass
+    with lake.mu:
+        kept.out -= 1
+        if kept.out:
+            return
+        if lake.writers_wanted or kept.conn is None or kept.conn is not lake.conn:
+            _let_go(lake, kept)
+            return
+
+        def _tired() -> None:
+            with lake.mu:
+                if kept.out == 0 and kept.timer is timer:
+                    _let_go(lake, kept)
+
+        timer = threading.Timer(HOLD_IDLE_S, _tired)
+        timer.daemon = True
+        kept.timer = timer
+        timer.start()
+
+
+def _from_keeper(lake: _Lake, kept: _Kept) -> _Lease:
+    """A cursor from a lease this hold already has. Caller holds ``lake.mu``.
+
+    No slot and no queue: the reader that comes back already has its place, and
+    making it wait behind a writer that waits for it would stop both.
+    """
+    if kept.timer is not None:
+        kept.timer.cancel()
+        kept.timer = None
+    cur = lake.conn.cursor()  # type: ignore[union-attr]
+    kept.out += 1
+    return _Lease(lake, cur, mode="kept", kept=kept)
+
+
+def _open_held(hold: _Hold, lake: _Lake, key: str) -> _Lease:
+    raise_if_ask_stopped()
+    with lake.mu:
+        had = hold.kept.get(key)
+        if had is not None and had[1].live and had[1].conn is lake.conn is not None:
+            return _from_keeper(lake, had[1])
+    cur = _acquire_serving(lake, key)
+    with lake.mu:
+        had = hold.kept.get(key)
+        if had is not None and had[1].live and had[1].conn is lake.conn is not None:
+            # Another thread of this page got here first. One lease is enough.
+            _give_back_locked(lake, cur)
+            lake.rw.release_read(True)
+            lake.mu.notify_all()
+            return _from_keeper(lake, had[1])
+        kept = _Kept(cur, lake.conn)
+        hold.kept[key] = (lake, kept)
+        lake.kept.append(kept)
+        return _from_keeper(lake, kept)
 
 
 def open_lake(path: Path | str, *, write: bool = False) -> _Lease:
@@ -812,14 +1276,23 @@ def open_lake(path: Path | str, *, write: bool = False) -> _Lease:
 
     ``write=False`` is the serving connection: DuckDB opened it read-only.
     ``write=True`` is ingest. It waits, bounded by ``DMS_LAKE_INGEST_WAIT_S``,
-    until in-flight serving cursors are back and the read-only parent is
-    closed, then opens a read-write connection. Once that wait has started,
+    until in-flight serving cursors are back, then closes the idle read-only
+    parent and opens a read-write connection. Once that wait has started,
     new serving reads wait behind it. The two parents are never open together.
     """
     key = _key(path)
     lake = _lake_for(key)
     if write:
-        lake.rw.acquire_write(ingest_wait_s())
+        with lake.mu:
+            # Said before the wait: a page between two queries lets go now, and one with
+            # a query running lets go when it ends.
+            lake.writers_wanted += 1
+            _drop_idle_holds(lake)
+        try:
+            lake.rw.acquire_write(ingest_wait_s())
+        finally:
+            with lake.mu:
+                lake.writers_wanted -= 1
         try:
             cur = _borrow(lake, key, write=True)
         except BaseException:
@@ -827,7 +1300,13 @@ def open_lake(path: Path | str, *, write: bool = False) -> _Lease:
             with lake.mu:
                 lake.mu.notify_all()
             raise
-        return _Lease(lake, cur, mode="write")
+        _bump_write_generation(key)
+        return _Lease(lake, cur, mode="write", key=key)
+    hold = _hold.get()
+    if hold is not None:
+        lease = _open_held(hold, lake, key)
+        note_serving_lease_granted()
+        return lease
     cur = _acquire_serving(lake, key)
     note_serving_lease_granted()
     return _Lease(lake, cur, mode="read")
@@ -904,23 +1383,86 @@ def serving_read_holds(path: Path | str) -> int:
         return lake.rw._readers
 
 
+def parent_open_count(path: Path | str) -> int:
+    """How many times this process has opened ``path``. Zero if never."""
+    lake = _lake_if(path)
+    if lake is None:
+        return 0
+    return lake.opens
+
+
+def release_idle_parent(path: Path | str) -> None:
+    """Close a read parent nobody is using, so a read-write connect can open the file.
+
+    DuckDB refuses a read-write connect while this process still holds the
+    read-only parent. A serving cursor that is still out is left alone.
+    """
+    text = str(path)
+    if text in {":memory:", ""}:
+        return
+    lake = _lake_if(path)
+    if lake is None:
+        return
+    with lake.mu:
+        if lake.refs == 0 and lake.mode == "read":
+            _shutdown_locked(lake)
+
+
 def close_lakes() -> None:
     """Drop every parent connection. In-flight leases release their own holds.
 
-    Process shutdown (``Executor.close``). A replaced lake file is picked up
-    on the next ``open_lake`` after the last lease has closed, because the
-    parent is not kept once ``refs`` hits 0.
+    Process shutdown (``Executor.close``). The read parent is kept between
+    asks, so this is what releases the file for a replaced lake.
     """
     with _GUARD:
         lakes = list(_LAKES.values())
     for lake in lakes:
         with lake.mu:
-            if lake.conn is not None:
-                try:
-                    lake.conn.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                lake.conn = None
-            lake.mode = None
+            _shutdown_locked(lake)
             lake.refs = 0
             lake.mu.notify_all()
+
+
+def forget_lake(path: Path | str) -> None:
+    """Close and evict a temporary staging lake from ``_LAKES``."""
+    text = str(path)
+    if text in {":memory:", ""}:
+        return
+    key = _key(path)
+    with _GUARD:
+        lake = _LAKES.pop(key, None)
+    if lake is None:
+        return
+    with lake.mu:
+        _shutdown_locked(lake)
+        lake.refs = 0
+        lake.mu.notify_all()
+
+
+def _let_go_of(path: Path | str) -> None:
+    """A direct connect to a file a page is keeping open. The page takes it again."""
+    lake = _lake_if(path) if _LAKES else None
+    if lake is None:
+        return
+    with lake.mu:
+        _drop_idle_holds(lake)
+
+
+_REAL_CONNECT = duckdb.connect
+
+
+def _connect_releasing_idle_parent(*args: Any, **kwargs: Any) -> Any:
+    """``duckdb.connect`` that drops an idle read parent on the same file first."""
+    if not getattr(_OPENING, "on", False):
+        database = args[0] if args else kwargs.get("database", ":memory:")
+        if isinstance(database, (str, Path)) and str(database) not in {":memory:", ""}:
+            try:
+                _let_go_of(database)
+                if scale_lake_enabled():
+                    release_idle_parent(database)
+            except Exception:  # noqa: BLE001 - a bad path still reaches DuckDB
+                pass
+    return _REAL_CONNECT(*args, **kwargs)
+
+
+duckdb.connect = _connect_releasing_idle_parent  # type: ignore[method-assign]

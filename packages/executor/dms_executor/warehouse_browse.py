@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import duckdb
+
 from dms_executor.bronze import list_bronze_tables
 from dms_executor.demo_warehouse import (
     DEMO_TABLES,
@@ -20,6 +22,51 @@ _ALLOWED = frozenset(DEMO_TABLES)
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def _engine_lake(path: Path | None) -> Path | None:
+    """LIBRARY-WH-LAKE-01 (F-TBD-112): the ask's file when it is not the DMS file.
+
+    The Library shows the file a Space's answers come from: the ask's resolver,
+    ``ask_lake_default()`` (#848 uses the same one). None keeps the DMS file
+    and its old seed-and-read path: an explicit ``path``, the engine lake flag
+    off, or a one-file host. The engine file is opened read-only and never
+    seeded: ``ensure_demo_warehouse`` would DROP its demo-named tables.
+    """
+    if path is not None:
+        return None
+    from dms_executor.generative_ask import ask_lake_default
+
+    lake = ask_lake_default()
+    try:
+        if lake.resolve() == warehouse_path().resolve():
+            return None
+    except OSError:
+        return None
+    return lake
+
+
+def _space_tables(space_id: str | None) -> frozenset[str]:
+    """Demo warehouse tables this scope may list.
+
+    A seeded Space: its DR-0002 grant. The company default: its ACL. Any other
+    Space: only the demo tables its own grant names (normally none), never the
+    company-scoped reference tables its ask does not grant.
+    """
+    from dms_executor.demo_grants import (
+        DEMO_SPACE_GRANTS,
+        canonical_space_id,
+        company_default_tables,
+        granted_tables,
+    )
+
+    if not space_id:
+        return frozenset(company_default_tables())
+    sid = canonical_space_id(space_id)
+    entry = DEMO_SPACE_GRANTS.get(sid)
+    if entry:
+        return frozenset(entry[1])
+    return frozenset(t for t in granted_tables(sid) if t in _ALLOWED)
+
+
 def list_warehouse_tables(
     *,
     path: Path | None = None,
@@ -31,24 +78,13 @@ def list_warehouse_tables(
     to allowlist every table in ``DEMO_TABLES``, which included ``alerts`` - a table no
     Space grants and every named Space refuses. See ``company_default_tables``.
     """
-    ensure_demo_warehouse(path)
-    from dms_executor.demo_grants import (
-        COMPANY_SCOPED,
-        DEMO_SPACE_GRANTS,
-        canonical_space_id,
-        company_default_tables,
-    )
-
-    if space_id:
-        entry = DEMO_SPACE_GRANTS.get(canonical_space_id(space_id))
-        if entry:
-            allowed = frozenset(entry[1])
-        else:
-            # Unknown Space: company-scoped reference tables only (no other Space's facts).
-            allowed = frozenset(COMPANY_SCOPED)
+    allowed = _space_tables(space_id)
+    engine = _engine_lake(path)
+    if engine is None:
+        ensure_demo_warehouse(path)
+        con = connect_readonly(path)
     else:
-        allowed = frozenset(company_default_tables())
-    con = connect_readonly(path)
+        con = connect_serving(engine)
     out: list[dict[str, Any]] = []
     try:
         for table in DEMO_TABLES:
@@ -56,8 +92,8 @@ def list_warehouse_tables(
                 continue
             try:
                 n = scalar_int(con.execute(f"SELECT COUNT(*) FROM {table}").fetchone())
-            except Exception:  # noqa: BLE001
-                n = 0
+            except Exception:  # noqa: BLE001 - not in this file: omitted, never counted 0
+                continue
             out.append({"table": table, "row_count": n, "kind": "demo_warehouse"})
     finally:
         con.close()
@@ -122,10 +158,18 @@ def preview_warehouse_table(
         raise ValueError(f"Unknown or disallowed table: {table!r}")
     lim = max(1, min(int(limit), 500))
     off = max(0, min(int(offset), 100_000))
-    ensure_demo_warehouse(path)
-    con = connect_readonly(path)
+    engine = _engine_lake(path)
+    if engine is None:
+        ensure_demo_warehouse(path)
+        con = connect_readonly(path)
+    else:
+        con = connect_serving(engine)
     try:
-        total = scalar_int(con.execute(f"SELECT COUNT(*) FROM {name}").fetchone())
+        try:
+            total = scalar_int(con.execute(f"SELECT COUNT(*) FROM {name}").fetchone())
+        except duckdb.CatalogException as exc:
+            # Listed, then gone from the file: the route's 404, not a 500.
+            raise ValueError(f"Table not in this warehouse: {table!r}") from exc
         rel = con.execute(f"SELECT * FROM {name} LIMIT {lim} OFFSET {off}")
         cols = [d[0] for d in rel.description]
         rows = [dict(zip(cols, row, strict=True)) for row in rel.fetchall()]

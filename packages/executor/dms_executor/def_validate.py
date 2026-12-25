@@ -105,26 +105,10 @@ def _verdict(
 ) -> DefVerdict | None:
     if not def_validate_enabled():
         return None
-    from dms_executor.onto_scope import space_item_ontology
+    from dms_core.control_plane.onto_data import use_ask_space
 
-    # ONTO-SCOPE-01: the asking Space's items, plus every pii item. A store
-    # that cannot be read is a named ABSTAIN: passing the SQL unchecked would
-    # drop every pii protection the store holds.
-    try:
-        onto = space_item_ontology(space_id)
-    except Exception:  # noqa: BLE001
-        return _stop(
-            "abstain",
-            "ontology_store_unavailable",
-            _abstain_env(
-                "ontology_store_unavailable",
-                question=question,
-                space_id=space_id,
-                session_id=session_id,
-                provenance=_provenance([]),
-            ),
-            _provenance([]),
-        )
+    with use_ask_space(space_id):
+        onto = Ontology.from_store()
     meta = _meta(onto)
     provenance = _provenance(meta)
     parsed = _parse(sql)
@@ -227,7 +211,7 @@ def _verdict(
                     session_id=session_id,
                     cited=_cited_objects(meta, tables),
                 )
-    measure = _measure_verdict(tree, meta, onto)
+    measure = _measure_verdict(tree, meta, onto, space_id=space_id)
     derived: list[str] = []
     if isinstance(measure, tuple):
         code, definition, cited = measure
@@ -543,10 +527,12 @@ def _approved_measures(meta: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return _measure_index([row for row in meta if row.get("kind") == "measure"])
 
 
-def _revoked_measures() -> dict[str, dict[str, Any]]:
+def _revoked_measures(space_id: str | None = None) -> dict[str, dict[str, Any]]:
+    """Revoked measures of the asking Space. None reads the Space the ask bound."""
     from dms_core.control_plane.onto_data import revoked_items
 
-    return _measure_index([row for row in revoked_items() if row.get("kind") == "measure"])
+    rows = revoked_items(space_id)
+    return _measure_index([row for row in rows if row.get("kind") == "measure"])
 
 
 def _payload(row: dict[str, Any]) -> dict[str, Any]:
@@ -943,7 +929,11 @@ def _revoked_tuple(
 
 
 def _measure_verdict(
-    tree: exp.Expression, meta: list[dict[str, Any]], onto: Ontology
+    tree: exp.Expression,
+    meta: list[dict[str, Any]],
+    onto: Ontology,
+    *,
+    space_id: str | None = None,
 ) -> tuple[str, str, list[dict[str, Any]]] | list[str] | None:
     """None when every aggregate is an approved measure expression.
 
@@ -957,7 +947,7 @@ def _measure_verdict(
         if redefined:
             return _drift_tuple(redefined, approved, meta)
         return None
-    revoked = _revoked_measures()
+    revoked = _revoked_measures(space_id)
     declared = _declared_columns(onto)
     parents = _parent_map(onto)
     ctes = _cte_names(tree)

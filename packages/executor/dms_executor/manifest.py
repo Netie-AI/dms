@@ -6,17 +6,25 @@ Signing key material is held in memory only. Never log or put keys in exceptions
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import hmac
+import json
 import logging
 import os
 import re
+import stat
+import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 from cortex_contract.execution import Manifest, canonical_manifest_bytes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from dms_core.control_plane.connect_secrets import ConnectCredentialError, key_id_for_ref
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +52,7 @@ class SecurityEvent(ManifestMintError):
 OV_SERVICE_ID = "dms"
 #: Current ``dms`` service Bearer for OpenVault. Wins over the file.
 SERVICE_TOKEN_ENV = "DMS_OV_SERVICE_TOKEN"
-#: Path of the secret file holding that Bearer. A first mint writes it 0600.
+#: Path of the secret file holding that Bearer. A first mint renames a 0600 file onto it.
 SERVICE_TOKEN_FILE_ENV = "DMS_OV_SERVICE_TOKEN_FILE"
 
 OV_TOKEN_MISSING = "ov_service_token_missing"
@@ -92,6 +100,75 @@ def _load_service_token() -> str:
     if path is not None and path.is_file():
         return path.read_text(encoding="utf-8").strip()
     return ""
+
+
+def match_service_bearer(presented: str) -> str | None:
+    """Short id of the configured service bearer when ``presented`` matches.
+
+    Same token ``_load_service_token`` already sends to OpenVault. No new mint.
+    The return value is a hash prefix. The token is not returned or logged.
+    """
+    from dms_core.harness_sec import demo_key_denied
+
+    if demo_key_denied(presented):
+        return None
+    expected = _load_service_token()
+    if not expected or not presented:
+        return None
+    if not hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8")):
+        return None
+    return hashlib.sha256(expected.encode("utf-8")).hexdigest()[:12]
+
+
+def _install_token_file(tmp: str, path: Path, token: str) -> None:
+    """Put an issued token at ``path``. Runs only after OV has returned it.
+
+    A rename is atomic and replaces a link instead of following it. Some
+    targets cannot be renamed over (a bind-mounted single file). OV will not
+    issue this token twice, so those are written in place, and said so.
+    """
+    try:
+        os.replace(tmp, path)
+    except OSError as rename_exc:
+        try:
+            # O_NONBLOCK: a FIFO at the path must refuse, not wait for a reader.
+            flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(path, flags)
+            with os.fdopen(fd, "wb", buffering=0) as fh:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError("token path is not a regular file")
+                os.chmod(fd if os.chmod in os.supports_fd else path, 0o600)
+                os.ftruncate(fd, 0)
+                data = token.encode("utf-8")
+                try:
+                    if fh.write(data) != len(data):
+                        raise OSError("short write")
+                    os.fsync(fd)
+                except BaseException:
+                    # Part of a token is a Bearer the next boot would send.
+                    with contextlib.suppress(OSError):
+                        os.ftruncate(fd, 0)
+                    raise
+        except OSError as exc:
+            raise OpenVaultTokenError(
+                OV_MINT_FAILED,
+                "register succeeded but the token was not stored: "
+                f"rename {type(rename_exc).__name__}, write {type(exc).__name__}. "
+                "An OpenVault admin rotate is needed",
+            ) from exc
+        logger.warning(
+            "OV service token written in place, not atomic: rename refused (%s)",
+            type(rename_exc).__name__,
+        )
+        return
+    if os.name == "posix":
+        # Make the rename itself durable. Best effort: the token is in place.
+        with contextlib.suppress(OSError):
+            dir_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
 
 
 @dataclass
@@ -196,6 +273,67 @@ class ManifestMinter:
         self._notify_cortex_jwks_refresh()
         return self._key
 
+    def resolve_credential(self, ref: str) -> str:
+        """Reveal one vault secret for a connect. Plaintext stays with the caller.
+
+        Uses the same HTTP client and the reveal header ``_first_mint`` already
+        sends. A bare id or ``service/kid`` both hit the existing
+        ``GET /api/keys/{key_id}/secret`` (the kid, when the ref has a slash).
+        Failures raise ``ConnectCredentialError`` and do not include the secret
+        or the vault body.
+        """
+        key_id = key_id_for_ref(ref)
+        if key_id is None:
+            raise ConnectCredentialError()
+        token = self._token or _load_service_token()
+        headers = {"X-OpenVault-Reveal": "intentional"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            res = self._http.get(
+                f"{self.openvault_url}/api/keys/{key_id}/secret",
+                headers=headers,
+            )
+        except httpx.HTTPError:
+            raise ConnectCredentialError() from None
+        if res.status_code >= 400:
+            raise ConnectCredentialError() from None
+        try:
+            body = res.json()
+        except ValueError:
+            raise ConnectCredentialError() from None
+        secret = body.get("secret") if isinstance(body, dict) else None
+        if not isinstance(secret, str) or secret == "":
+            raise ConnectCredentialError() from None
+        return secret
+
+    def store_credential(self, label: str, secret: str) -> str:
+        """Put one source login in the vault. Returns its reference, never the secret.
+
+        ``custody`` is ``tenant``: OpenVault keeps it and never offers it to a model
+        route. The label names no person and no host, because labels are listed.
+        """
+        token = self._token or _load_service_token()
+        try:
+            res = self._http.post(
+                f"{self.openvault_url}/api/keys",
+                json={
+                    "label": label,
+                    "provider": "custom",
+                    "role": "backup",
+                    "custody": "tenant",
+                    "secret": secret,
+                },
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+            body = res.json() if res.status_code < 400 else None
+        except (httpx.HTTPError, ValueError):
+            raise ConnectCredentialError() from None
+        key_id = body.get("id") if isinstance(body, dict) else None
+        if not isinstance(key_id, str) or key_id_for_ref(key_id) is None:
+            raise ConnectCredentialError()
+        return key_id
+
     def _post_intermediate(self, token: str, ttl_s: int) -> httpx.Response:
         try:
             return self._http.post(
@@ -213,48 +351,97 @@ class ManifestMinter:
             ) from exc
 
     def _first_mint(self) -> str:
-        """POST /keys/services once, when no token exists, and persist the result."""
+        """POST /keys/services once, when no token exists, and persist the result.
+
+        Nothing a later boot reads is created, truncated or replaced before OV
+        has returned a token (OV-MINT-TOKEN-ATOMIC-01). The token goes to a
+        0600 temp file beside the token file and is renamed over it.
+        """
         path = _token_file()
         if path is None:
             raise OpenVaultTokenError(
                 OV_TOKEN_MISSING, f"set {SERVICE_TOKEN_ENV} or {SERVICE_TOKEN_FILE_ENV}"
             )
-        # Open the file before OV issues the token: an unwritable path must not
-        # cost the only copy of a token that cannot be re-fetched.
+        # Make the temp file before OV issues the token: a directory DMS cannot
+        # write must not cost the only copy of a token that cannot be re-fetched.
+        # mkstemp creates it 0600 and exclusively, so it never follows a link.
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            os.chmod(path, 0o600)
+            if path.is_dir():
+                raise IsADirectoryError("token path is a directory")
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         except OSError as exc:
             raise OpenVaultTokenError(
                 OV_TOKEN_MISSING, f"token file not writable: {type(exc).__name__}"
             ) from exc
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        try:
+            # Raw and unbuffered: a buffered text handle re-flushes at close(), and a
+            # full disk then raises a second, raw OSError over the named one.
+            fh = os.fdopen(fd, "wb", buffering=0)
             try:
-                reg = self._http.post(
-                    f"{self.openvault_url}/keys/services",
-                    json={"service_id": OV_SERVICE_ID},
-                    headers={"X-OpenVault-Reveal": "intentional"},
-                )
-            except httpx.HTTPError as exc:
-                raise OpenVaultTokenError(
-                    OV_MINT_FAILED, f"register: {type(exc).__name__}"
-                ) from exc
-            if reg.status_code == 401:
-                # Already registered on OV. Rotation needs the current Bearer
-                # or admin, and DMS holds neither.
-                raise OpenVaultTokenError(
-                    OV_TOKEN_MISSING, "first mint refused: service already registered (HTTP 401)"
-                )
-            if reg.status_code >= 400:
-                raise OpenVaultTokenError(OV_MINT_FAILED, f"register: HTTP {reg.status_code}")
+                token = self._register()
+                data = token.encode("utf-8")
+                try:
+                    if fh.write(data) != len(data):
+                        raise OSError("short write")
+                    # Best effort: the bytes are written, and a filesystem that refuses
+                    # fsync (some bind mounts) must not cost the only copy of the token.
+                    with contextlib.suppress(OSError):
+                        os.fsync(fh.fileno())
+                    fh.close()  # a quota can bite here (NFS): still a named failure
+                except OSError as exc:
+                    # OV has issued the token and will not issue it twice. Callers
+                    # catch OpenVaultTokenError only, so this is a named abstain.
+                    raise OpenVaultTokenError(
+                        OV_MINT_FAILED,
+                        "register succeeded but the token was not stored: "
+                        f"write {type(exc).__name__}. An OpenVault admin rotate is needed",
+                    ) from exc
+            finally:
+                # Releases the descriptor on every path, a failed register included.
+                with contextlib.suppress(OSError):
+                    fh.close()
+            _install_token_file(tmp, path, token)
+        finally:
+            # After a rename the temp name is gone. On any failure it must go.
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        return token
+
+    def _register(self) -> str:
+        """The register call. Returns a token or raises; it writes nothing."""
+        try:
+            reg = self._http.post(
+                f"{self.openvault_url}/keys/services",
+                json={"service_id": OV_SERVICE_ID},
+                headers={"X-OpenVault-Reveal": "intentional"},
+            )
+        except httpx.HTTPError as exc:
+            raise OpenVaultTokenError(OV_MINT_FAILED, f"register: {type(exc).__name__}") from exc
+        if reg.status_code == 401:
+            # Already registered on OV. Rotation needs the current Bearer
+            # or admin, and DMS holds neither.
+            raise OpenVaultTokenError(
+                OV_TOKEN_MISSING, "first mint refused: service already registered (HTTP 401)"
+            )
+        if reg.status_code >= 400:
+            raise OpenVaultTokenError(OV_MINT_FAILED, f"register: HTTP {reg.status_code}")
+        try:
             body = reg.json()
-            if body.get("service_id") != OV_SERVICE_ID:
-                raise OpenVaultTokenError(OV_MINT_FAILED, "register: service_id mismatch")
-            token = str(body.get("token") or "").strip()
-            if not token:
-                raise OpenVaultTokenError(OV_MINT_FAILED, "register: no token in response")
-            fh.write(token)
+        except ValueError:
+            # No ``from``: the decode error carries the body, which may hold a token.
+            raise OpenVaultTokenError(OV_MINT_FAILED, "register: body is not JSON") from None
+        if not isinstance(body, dict):
+            raise OpenVaultTokenError(OV_MINT_FAILED, "register: body is not an object")
+        if body.get("service_id") != OV_SERVICE_ID:
+            raise OpenVaultTokenError(OV_MINT_FAILED, "register: service_id mismatch")
+        raw = body.get("token")
+        token = raw.strip() if isinstance(raw, str) else ""
+        if not token:
+            raise OpenVaultTokenError(OV_MINT_FAILED, "register: no token in response")
+        # The file is read back with strip() and sent as one header value.
+        if not token.isprintable() or any(ch.isspace() for ch in token):
+            raise OpenVaultTokenError(OV_MINT_FAILED, "register: token is not one printable word")
         return token
 
     def _notify_cortex_jwks_refresh(self) -> None:
@@ -314,6 +501,21 @@ class ManifestMinter:
         self._cache[acl.session_id] = _CacheEntry(manifest=manifest, expires_at=expires)
         return manifest
 
+    def sign_space_catalog(
+        self,
+        catalog: Mapping[str, Any],
+        *,
+        space_id: str,
+        session_id: str,
+    ) -> str:
+        """Sign a Space catalog with the intermediate key that signs manifests."""
+        return sign_space_catalog_bytes(
+            self._ensure_key().private_key,
+            catalog,
+            space_id=space_id,
+            session_id=session_id,
+        )
+
 
 def _assert_minting_invariant(acl: SessionAcl) -> None:
     """Never grant both a raw path and a row predicate over the same data."""
@@ -339,6 +541,27 @@ def sign_manifest_bytes(private_key: Ed25519PrivateKey, manifest: Manifest) -> s
     return base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
 
 
+def sign_space_catalog_bytes(
+    private_key: Ed25519PrivateKey,
+    catalog: Mapping[str, Any],
+    *,
+    space_id: str,
+    session_id: str,
+) -> str:
+    """Ed25519 over the 1.12 catalog bytes. Same key and encoding as the manifest.
+
+    The private key is the manifest issuer key already held by the minter.
+    It is not logged, and this does not open a second vault.
+    """
+    from dms_executor.space_catalog_manifest import canonical_space_catalog_bytes
+
+    signed = canonical_space_catalog_bytes(
+        catalog, space_id=space_id, session_id=session_id
+    )
+    sig = private_key.sign(signed)
+    return base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+
+
 # ── submit error branching ──────────────────────────────────────────────────
 
 
@@ -346,17 +569,51 @@ def sign_manifest_bytes(private_key: Ed25519PrivateKey, manifest: Manifest) -> s
 class SubmitError(Exception):
     code: str
     detail: str = ""
+    #: Cortex's HTTP status when the refusal came over HTTP, else None.
+    status: int | None = None
 
     def __str__(self) -> str:
         return f"{self.code}: {self.detail}" if self.detail else self.code
 
 
+def _cortex_refusal(content: bytes | str) -> tuple[str, str]:
+    """``(code, message)`` from a Cortex error body ``{"detail": {"code", "message"}}``."""
+    try:
+        raw = content.decode("utf-8", "ignore") if isinstance(content, bytes) else content
+        body = json.loads(raw)
+    except (ValueError, TypeError):
+        return "", ""
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, dict):
+        code = detail.get("code")
+        message = detail.get("message")
+        return (
+            code if isinstance(code, str) else "",
+            message if isinstance(message, str) else "",
+        )
+    return "", ""
+
+
 def classify_submit_error(exc: BaseException) -> SubmitError:
-    """Map Cortex refusals to stable codes for DMS branching."""
+    """Map Cortex refusals to stable codes for DMS branching.
+
+    SUBMIT-STATUS-01: a non-2xx submit raises the generated client's
+    ``UnexpectedStatus`` (``status_code``, ``content``). Its body names the
+    refusal (``{"detail": {"code", "message"}}``): Cortex maps
+    ``sql_gate_abstain`` and every other unlisted status to 403. That code and
+    status are kept, not flattened to ``submit_failed``.
+    """
     text = str(exc)
     code = getattr(exc, "code", None)
     if isinstance(code, str):
         return SubmitError(code=code, detail=text)
+    status = getattr(exc, "status_code", None)
+    content = getattr(exc, "content", None)
+    if isinstance(status, int) and isinstance(content, (bytes, str)):
+        named, message = _cortex_refusal(content)
+        if named:
+            return SubmitError(code=named, detail=message or text, status=status)
+    http = status if isinstance(status, int) else None
     for known in (
         "manifest_expired",
         "manifest_not_yet_valid",
@@ -376,8 +633,8 @@ def classify_submit_error(exc: BaseException) -> SubmitError:
         "sql_required",
     ):
         if known in text:
-            return SubmitError(code=known, detail=text)
-    return SubmitError(code="submit_failed", detail=text)
+            return SubmitError(code=known, detail=text, status=http)
+    return SubmitError(code="submit_failed", detail=text, status=http)
 
 
 def should_rement(code: str) -> bool:
@@ -435,8 +692,12 @@ def reject_hostile_chat_sql(sql: str) -> None:
         logger.error("%s hostile_sql unnest_shadow", _SECURITY)
         raise SecurityEvent("sql_not_analyzable", "unnest name-shadowing")
     # Only allow SELECT / WITH for chat SQL
-    head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
-    if head and head not in {"SELECT", "WITH", "("}:
+    # A leading paren opens a parenthesised SELECT or set operation, so the
+    # head word is the first word past the parens: "(SELECT ..) UNION ALL (..)"
+    # reads "(SELECT" otherwise and was refused. "(DELETE ..)" still is.
+    body = sql.lstrip().lstrip("(").lstrip()
+    head = body.split(None, 1)[0].upper() if body else ""
+    if head and head not in {"SELECT", "WITH"}:
         logger.error("%s hostile_sql non_select head=%s", _SECURITY, head)
         raise SecurityEvent("statement_not_allowed", f"non-select head {head}")
 

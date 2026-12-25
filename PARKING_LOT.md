@@ -1,7 +1,52 @@
 # PARKING_LOT.md — DMS
 
 **Deferred until condition is met.**
+
+## DMS-GOV-01: OpenVault has no per-user cap write
+
+`GET /api/usage` and `GET /api/keys/quota` are read-only. `PUT /api/ship/budget` is one install cap, not a person. DMS stores the assignment and reads usage back. A USD-only budget stops the request when those events have no `est_cost_usd`.
+
+**Unlock:** OpenVault ships a per-user or per-key cap write API. Call that, and stop keeping a second cap in DMS.
+
+## DMS-ML-01 leftover: reinforcement learning
+
+`register_task` stores a note. `fit_frame` refuses `reinforcement` and any name outside forecast, classification, regression, and clustering. Nothing is trained.
+
+**Unlock:** a runner that returns held-out metrics and a baseline, passes the leakage, split, row, and time gates, and has a synthetic test where it beats that baseline. Do not train on the future. Do not report a training-set score.
+
+## READY-02 leftover: SAML 2.0 and SCIM (#634)
+
+`DMS_SSO` (default off, digit 1 only) covers password login, roles, and OIDC for Google, Microsoft Entra, and a generic Okta issuer. SAML 2.0 and SCIM group sync, including IdP deprovision, are not in that change.
+
+**Unlock:** a buyer names the SAML identity provider or asks for SCIM deprovision, and the founder GO for auth is still in force. Do not store an IdP secret in the repo. Use an OpenVault `cred_ref`.
+
 **Ledger updated:** 2026-08-05 afternoon — F29 NEEDS-YOU closed **A** (thin EPIC-023 deferred SURFACE; B/H6 rejected; P-DMS-30 stays parked). Accuracy RUN NOW = residual EPIC-017/018 completeness (#33/#35), then EPIC-019. EPIC-023 not ticketed.
+
+## WORD-RULES-OUT-01 - keyword measure locks behind DMS_NO_WORD_RULES
+
+The keyword branches live in `keyword_routes.py`. `DMS_NO_WORD_RULES` defaults to 0 and still calls them, so the prompt, envelope, and route stay the same. On, measure linking ranks the ontology name, description, and steward synonyms (`rank_texts`, floor 0.5, top 3). A tie or a score that does not clear the floor reconfirms `measure_tie` or `measure_unranked`.
+
+**Unlock to delete `keyword_routes.py`:** armed grade52, `DMS_NO_WORD_RULES` on vs off, same SHA, the 52 and pack H, 2 runs each. WRONG stays 0 and correct does not drop beyond run-to-run noise. Do not replace the module with a new word list.
+
+## R1-RULES-OUT-01 - delete the question-word lanes after the armed A/B
+
+`DMS_RULES_OFF` (default off) makes the demo regex router, the predictive regex, the exact-match trap list, and the bronze sheet lane return None or False. It implies `DMS_NO_WORD_RULES`. The code stays until the armed run.
+
+**Unlock to delete those lanes:** two clean armed A/B runs, `DMS_RULES_OFF` on vs off, same SHA, the 52 and pack H, with `DMS_AI_ARBITER`, `DMS_SHAPE_CHECK`, and `DMS_AI_CLARIFY` on. WRONG stays 0 and correct does not drop by more than 1. Then archive the lanes. Do not add a phrase list in their place.
+
+## HARNESS-SEC-01 leftovers (#663)
+
+Demo bearers: with `DMS_HARNESS_SEC` off, `dms-demo-` bearers still authenticate. Founder decision 2026-11-30: no friction for local dev until a customer deploy. With the flag on they always fail closed, and no second variable reopens them.
+
+**Unlock:** the first customer deploy. That deploy sets `DMS_HARNESS_SEC=1`. Then decide whether demo refusal becomes the flag-off default.
+
+Direct Cursor: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY` and calls Cursor from DMS. That is model routing outside OpenVault. It stays an explicit opt-in, and `DMS_HARNESS_SEC=1` refuses it with `cursor_direct_refused` before the key is read.
+
+**Unlock:** OpenVault serves a Cursor agents route. Then Create calls that route and the direct path and its key are deleted.
+
+Artifact helpers: `seal_artifact`, `artifact_headers`, `wrap_data`, `accept_tool`, and `note_secret` in `dms_core/harness_sec.py` are not called by Create. Generated apps are not sealed by them yet.
+
+**Unlock:** Create's served app HTML goes through `seal_artifact` with `artifact_headers`, and a test asserts on the served bytes.
 
 ---
 
@@ -116,6 +161,8 @@ Editable classify, join keys, connectors, folder watches.
 ## P-DMS-15 — FreeRoute provider quality
 
 Add working Claude/OpenAI/DeepSeek/Groq in OpenVault; re-run bake-off.
+
+**Condition:** for measurement, the F-TBD-105 S1 DeepSeek arm report is posted on #638. For any serving use, the founder gives the F-TBD-105 S3 words that reopen the 2026-08-22 DeepSeek exclusion for serving.
 
 ## P-DMS-16 — Snowflake / Databricks exceed (north star)
 
@@ -302,6 +349,47 @@ The 1.9.0 client carries both fields. DMS's contract ask sends neither, and does
 not send `dms_payload` yet, so Cortex's plan+SQL path is not armed from DMS.
 **Unlock:** WIRE-01b (#452) merges `dms_payload` on the ask; then `masked` comes
 from the PII column classification, fail closed (absent is masked).
+
+## F-TBD-119 JOIN-KEY-VARIANT-01 - offer the trimmed join (#896)
+
+A padded join key (`'WH-A '`) fails `fk_intact`, so the link is unverified and the
+generative door abstains (red team D-032). That is safe, but a dead end. When every
+orphan child key matches exactly one parent key under F-TBD-116's shared key, the
+abstain could become an ask-back: "match keys ignoring case and spacing" (L2 only if
+`verify()` passes on the folded join) or "exact keys only" (amber, with a line).
+P1. Owner when unlocked: lane C (unstaffed); A1 reviews.
+**Unlock (all three):** #890 merged; F-TBD-116 (#893) merged; an A2 count of at least
+one padded-key orphan on a non-demo Space (an `fk_intact` violation whose orphans all
+match under the shared key).
+
+## General value synonyms (`KL` vs `Kuala Lumpur`) - #38 item 4, later rung
+
+No fold finds a synonym, and founder law forbids word rules, so nothing detects it.
+**Residual risk, stated plainly:** a synonym literal that matches some rows
+(`city = 'KL'` where `Kuala Lumpur` is also stored) serves a green figure today with
+no hint. On a miss, F-TBD-110 lists the stored values; under `DMS_QUALIFIER_AI=1`,
+STATED-VALUE-01 leaves a note for the judge. Flag columns (`N`, `No`, `false`, `0`)
+are not this entry: F-TBD-120 (#897) builds those. P1.
+**Unlock (both):** a per-column synonym store under #38 item 4 whose entries a steward
+confirms (ONTO-CONFIRM-UX-01), and an A2 count of synonym splits on a real or bench
+Space. Then a confirmed synonym joins the value's class as an equivalence, ask-back
+only.
+
+## PII-MASK-02 (#318) - close the dms#303 three-path FAILs
+
+dms#303's three-path table (PR #309, `cdd3ae2a`) shows 116 FAIL of 285 cells on
+the generate context, the export and the payload bound for Cortex: name-shaped
+values, Malaysian landlines in free text, passports, addresses and locations, and
+account numbers in URLs. Parked by the north star's staffing call (option B,
+2026-12-03). The BIRD block and dms#284's live block on customer tables stay in
+force. F-TBD-124's side gaps (`manager_name` matches no name pattern; address-shaped
+values get no PII kind) wait here with it. P1 once unlocked.
+**Unlock:** the first customer Space on the new connectors, or with steward
+`non_personal` tags armed, serves an answer. The ServerOne deploy (#851, Mon 7 Dec)
+could trip it: its day-1 checklist serves no answer (the test call is connect-auth
+401, no `POST /v1/chat/ask`, no live model without founder GO item 7), and customer
+databases are connected through RUNBOOK.md, not on day 1. A founder GO for a live
+ask on a connected Space trips it.
 
 ## Move out of parking lot
 

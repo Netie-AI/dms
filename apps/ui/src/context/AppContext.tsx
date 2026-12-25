@@ -3,23 +3,36 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { fetchHealth, fetchLibrarySources, fetchSpaces, postAsk } from "@/lib/api";
+import {
+  fetchFeatures,
+  fetchHealth,
+  fetchLibrarySources,
+  fetchSpaces,
+  postAsk,
+  type SpacesListBody,
+} from "@/lib/api";
+import { applyFetchedSpaces, insertCreatedSpace } from "@/lib/spaceList";
+import { publishFeatures } from "@/lib/features";
+import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages";
 import { sourcesForPanel } from "@/lib/sourcePanel";
 import { FIXTURE_SPACES, SUGGESTED_QUESTIONS } from "@/lib/fixtures";
 import { storedProductMode, type ProductMode } from "@/lib/productMode";
 import {
   LG_MIN_WIDTH_PX,
-  isLgViewport,
   navStartsCollapsed,
   shouldExpandSourcesDock,
-  sourcesStartOpen,
+  isLgNow,
+  useIsLg,
 } from "@/lib/viewport";
 import type { AnswerEnvelope, AppRole, ContributingSource, SpaceSummary } from "@/lib/types";
+
+const DESKTOP_MEDIA = () => ({ matches: true });
 
 export type ChatMessage =
   | { id: string; role: "user"; text: string }
@@ -41,6 +54,7 @@ export type ActivityState = {
 type AppState = {
   apiOnline: boolean | null;
   askMode: "demo" | "live" | null;
+  sellProfile: boolean;
   demoFallbackEnabled: boolean | null;
   databaseConfigured: boolean | null;
   spacesPersisted: boolean | null;
@@ -59,6 +73,10 @@ type AppState = {
   role: AppRole;
   setRole: (r: AppRole) => void;
   setActiveSpaceId: (id: string | null) => void;
+  /** Put a just-created Space in the list now, so no reload is needed to see it. */
+  addSpace: (space: SpaceSummary, persisted?: boolean, hint?: string) => void;
+  /** Replace the session list from the server. The only way a poll-like fetch inserts rows. */
+  refreshSpaces: () => Promise<void>;
   selectedValueId: string | null;
   selectValue: (id: string | null) => void;
   sessionId: string;
@@ -67,6 +85,8 @@ type AppState = {
   suggestions: string[];
   askError: string | null;
   asking: boolean;
+  askStages: AskStageEvent[];
+  cancelAsk: () => void;
   askQueueDepth: number;
   composerPaused: boolean;
   composerPauseReason: string | null;
@@ -81,9 +101,14 @@ type AppState = {
   focusedSourceId: string | null;
   setFocusedSourceId: (id: string | null) => void;
   contributingSources: ContributingSource[];
-  sourcePanelOpen: boolean;
+  /** The lg dock and the phone sheet. Read the one that applies through useSourcePanelOpen(). */
+  dockOpen: boolean;
+  sheetOpen: boolean;
+  /** Opens or closes the dock at lg and the sheet below it, by the width right now. */
   setSourcePanelOpen: (open: boolean) => void;
-  navCollapsed: boolean;
+  /** The lg rail/dock and the phone drawer. Read the one that applies through useNavCollapsed(). */
+  navLgCollapsed: boolean;
+  navDrawerOpen: boolean;
   toggleNav: () => void;
   closeNavDrawer: () => void;
   productMode: ProductMode;
@@ -95,13 +120,13 @@ const AppContext = createContext<AppState | null>(null);
 function classifyPause(message: string): string | null {
   const m = message.toLowerCase();
   if (m.includes("429") || m.includes("pool_saturated") || m.includes("rate")) {
-    return "Paused — pool busy or rate-limited. Retry shortly.";
+    return "Paused - pool busy or rate-limited. Retry shortly.";
   }
   if (m.includes("manifest_unknown_issuer") || m.includes("unknown_issuer")) {
-    return "Paused — OpenVault JWKS trust. Restart OV with pinned OPENVAULT_HOME, then Cortex JWKS refresh.";
+    return "Paused - sign-in trust is not ready.";
   }
   if (m.includes("submit") && m.includes("404")) {
-    return "Paused — Cortex contract routes missing. Restart Cortex on :8010.";
+    return "Paused - the analysis service is missing its contract routes.";
   }
   return null;
 }
@@ -109,6 +134,7 @@ function classifyPause(message: string): string | null {
 export function AppProvider({ children }: { children: ReactNode }) {
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [askMode, setAskMode] = useState<"demo" | "live" | null>(null);
+  const [sellProfile, setSellProfile] = useState(false);
   const [demoFallbackEnabled, setDemoFallbackEnabled] = useState<boolean | null>(null);
   const [databaseConfigured, setDatabaseConfigured] = useState<boolean | null>(null);
   const [spacesPersisted, setSpacesPersisted] = useState<boolean | null>(null);
@@ -119,7 +145,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [cortexTrustHint, setCortexTrustHint] = useState<string | null>(null);
   const [spaces, setSpaces] = useState<SpaceSummary[]>(FIXTURE_SPACES);
   const [spacesFromApi, setSpacesFromApi] = useState(false);
-  const [scopedSourceCount, setScopedSourceCount] = useState<number | null>(null);
+  const [spacesAdopted, setSpacesAdopted] = useState(false);
+  const [createdSpaceIds, setCreatedSpaceIds] = useState<string[]>([]);
+  const createdSpaceIdsRef = useRef<string[]>([]);
+  createdSpaceIdsRef.current = createdSpaceIds;
+  const spacesAdoptedRef = useRef(false);
+  spacesAdoptedRef.current = spacesAdopted;
+  // Last settled /library/sources count per Space. Null means the fetch has not landed.
+  const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
   const [activeSpaceId, setActiveSpaceIdState] = useState<string | null>(FIXTURE_SPACES[0].id);
   const [role, setRole] = useState<AppRole>("steward");
   const [selectedValueId, setSelectedValueId] = useState<string | null>(null);
@@ -129,27 +162,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [groundedTables, setGroundedTables] = useState<string[]>([]);
   const [groundedLabels, setGroundedLabels] = useState<string[]>([]);
   const [asking, setAsking] = useState(false);
+  const [askStreamId, setAskStreamId] = useState<string | null>(null);
+  const askStages = useAskStages(asking ? askStreamId : null);
+  const askAbort = useRef<AbortController | null>(null);
   const [askQueueDepth, setAskQueueDepth] = useState(0);
   const [composerPaused, setComposerPaused] = useState(false);
   const [composerPauseReason, setComposerPauseReason] = useState<string | null>(null);
   const [activity, setActivity] = useState<ActivityState>(null);
   const [focusedSourceId, setFocusedSourceId] = useState<string | null>(null);
-  const [sourcePanelOpen, setSourcePanelOpen] = useState(() =>
-    sourcesStartOpen(
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? (q) => window.matchMedia(q)
-        : undefined,
-    ),
-  );
+  // Sources is two independent pieces of state, never one value reseeded on a width change:
+  // the lg dock (open until the user collapses it) and the phone sheet (closed until the user opens
+  // it). What is "open" is derived by each reader from the width it renders at (useSourcePanelOpen),
+  // so no commit can pair the phone layout with the desktop dock state. Crossing lg therefore never
+  // opens the sheet, and coming back restores the dock exactly as the user left it.
+  const [dockOpen, setDockOpen] = useState(true);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const isLg = useIsLg();
+  // The sheet is closed whenever the page is at lg, so a sheet left open and then widened past lg
+  // does not come back open on the next narrowing.
+  useLayoutEffect(() => {
+    if (isLg) setSheetOpen(false);
+  }, [isLg]);
+  const setSourcePanelOpen = useCallback((open: boolean) => {
+    (isLgNow() ? setDockOpen : setSheetOpen)(open);
+  }, []);
   const [productMode, setProductModeState] = useState<ProductMode>(storedProductMode);
-  const [navCollapsed, setNavCollapsed] = useState(() =>
-    navStartsCollapsed(
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? (q) => window.matchMedia(q)
-        : undefined,
-      storedProductMode(),
-    ),
+  // The nav follows the same rule as Sources: the lg rail/dock and the phone drawer are separate
+  // states, and each reader derives which one applies from its own width (useNavCollapsed).
+  const [navLgCollapsed, setNavLgCollapsed] = useState(() =>
+    navStartsCollapsed(DESKTOP_MEDIA, storedProductMode()),
   );
+  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (isLg) setNavDrawerOpen(false);
+  }, [isLg]);
   const queueRef = useRef<string[]>([]);
   const drainingRef = useRef(false);
   const groundedTablesRef = useRef(groundedTables);
@@ -168,36 +214,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setActiveSpaceIdState(id);
   }, []);
 
+  const addSpace = useCallback(
+    (space: SpaceSummary, persisted: boolean = true, hint?: string) => {
+      setCreatedSpaceIds((prev) => (prev.includes(space.id) ? prev : [...prev, space.id]));
+      setSpaces((prev) => insertCreatedSpace(prev, space));
+      if (persisted === false) {
+        setSpacesPersisted(false);
+        if (hint) setSpacesStorageHint(hint);
+      }
+    },
+    [],
+  );
+
   const setProductMode = useCallback((mode: ProductMode) => {
     setProductModeState(mode);
-    setNavCollapsed(
-      navStartsCollapsed(
-        typeof window !== "undefined" && typeof window.matchMedia === "function"
-          ? (q) => window.matchMedia(q)
-          : undefined,
-        mode,
-      ),
-    );
+    setNavLgCollapsed(navStartsCollapsed(DESKTOP_MEDIA, mode));
+    setNavDrawerOpen(false);
   }, []);
 
-  const closeNavDrawer = useCallback(() => {
-    if (typeof window !== "undefined" && !isLgViewport(window.innerWidth)) {
-      setNavCollapsed(true);
-    }
+  // Closes the phone drawer. At lg the nav is a dock, which a link tap must leave as it is.
+  const closeNavDrawer = useCallback(() => setNavDrawerOpen(false), []);
+  const toggleNav = useCallback(() => {
+    (isLgNow() ? setNavLgCollapsed : setNavDrawerOpen)((v) => !v);
   }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = productMode;
     window.localStorage.setItem("dms-theme", productMode);
-  }, [productMode]);
-
-  useEffect(() => {
-    const mq = window.matchMedia(`(min-width: ${LG_MIN_WIDTH_PX}px)`);
-    const onChange = () => {
-      setNavCollapsed(navStartsCollapsed((q) => window.matchMedia(q), productMode));
-    };
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
+    // The browser chrome around the page (Safari's tab bar, an installed app's status area) takes
+    // its colour from this tag. Static in index.html it stayed cream in Operate mode.
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--color-panel").trim());
   }, [productMode]);
 
   useEffect(() => {
@@ -211,6 +259,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (typeof body?.demo_fallback === "boolean") {
             setDemoFallbackEnabled(body.demo_fallback);
           }
+          setSellProfile(body?.sell_profile === true);
           if (typeof body?.database_configured === "boolean") {
             setDatabaseConfigured(body.database_configured);
           }
@@ -241,6 +290,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (err instanceof DOMException && err.name === "AbortError") return;
           setApiOnline(false);
         });
+      void fetchFeatures(ctrl.signal)
+        .then((body) => {
+          if (!ctrl.signal.aborted) publishFeatures(body);
+        })
+        .catch(() => undefined);
     };
     tick();
     const id = window.setInterval(tick, 8000);
@@ -250,28 +304,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const ingestSpaces = useCallback((body: SpacesListBody, replace: boolean) => {
+    const list = body.spaces;
+    if (!list.length && !replace) return;
+    setSpaces((prev) => {
+      const next = applyFetchedSpaces(prev, list, {
+        replace: replace || !spacesAdoptedRef.current,
+        keepIds: new Set(createdSpaceIdsRef.current),
+      });
+      return next;
+    });
+    setSpacesAdopted(true);
+    setSpacesFromApi(true);
+    if (body.persisted === false) {
+      setSpacesPersisted(false);
+    }
+    if (body.hint) setSpacesStorageHint(body.hint);
+    setActiveSpaceIdState((prev) => {
+      // null is Company (default ACL), a real choice. Do not treat it as
+      // uninitialized or the first Space fetch snaps the switcher back.
+      if (prev === null) return prev;
+      if (list.some((s) => s.id === prev) || createdSpaceIdsRef.current.includes(prev)) {
+        return prev;
+      }
+      const next = list[0]?.id ?? prev;
+      activeSpaceIdRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const refreshSpaces = useCallback(async () => {
+    const body = await fetchSpaces();
+    ingestSpaces(body, true);
+  }, [ingestSpaces]);
+
   useEffect(() => {
     const ctrl = new AbortController();
     void fetchSpaces(ctrl.signal)
       .then((body) => {
         if (ctrl.signal.aborted) return;
-        const list = body.spaces;
-        if (!list.length) return;
-        setSpaces(list);
-        setSpacesFromApi(true);
-        if (body.persisted === false) {
-          setSpacesPersisted(false);
-        }
-        if (body.hint) setSpacesStorageHint(body.hint);
-        setActiveSpaceIdState((prev) => {
-          // null is Company (default ACL), a real choice. Do not treat it as
-          // uninitialized or the first Space fetch snaps the switcher back.
-          if (prev === null) return prev;
-          if (list.some((s) => s.id === prev)) return prev;
-          const next = list[0]?.id ?? null;
-          activeSpaceIdRef.current = next;
-          return next;
-        });
+        ingestSpaces(body, false);
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;
@@ -279,7 +351,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setSpacesFromApi(false);
       });
     return () => ctrl.abort();
-  }, []);
+  }, [ingestSpaces]);
 
   const activeSpace = useMemo(
     () => spaces.find((s) => s.id === activeSpaceId) ?? null,
@@ -287,16 +359,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    if (!activeSpaceId) return;
+    const spaceId = activeSpaceId;
     const ctrl = new AbortController();
-    if (!activeSpaceId) {
-      setScopedSourceCount(null);
-      return () => ctrl.abort();
-    }
-    void fetchLibrarySources(activeSpaceId, ctrl.signal)
-      .then((rows) => setScopedSourceCount(rows.length))
-      .catch(() => setScopedSourceCount(activeSpace?.source_count ?? null));
+    void fetchLibrarySources(spaceId, ctrl.signal)
+      .then((rows) => {
+        if (ctrl.signal.aborted) return;
+        setSourceCounts((prev) => ({ ...prev, [spaceId]: rows.length }));
+      })
+      .catch(() => {
+        // Keep the last settled count. Never write 0 because a lookup failed.
+        if (ctrl.signal.aborted) return;
+      });
     return () => ctrl.abort();
-  }, [activeSpaceId, activeSpace?.source_count]);
+  }, [activeSpaceId]);
+
+  const scopedSourceCount = activeSpaceId == null ? null : (sourceCounts[activeSpaceId] ?? null);
 
   const latestAnswer = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -316,10 +394,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSelectedValueId(id);
       if (id && latestAnswer?.contributing_sources[0]) {
         setFocusedSourceId(latestAnswer.contributing_sources[0].ref_id);
-        const width = typeof window === "undefined" ? LG_MIN_WIDTH_PX : window.innerWidth;
-        if (shouldExpandSourcesDock(width)) {
-          setSourcePanelOpen(true);
-        }
+        // Tapping a figure is an explicit ask for its sources, at every width.
+        // (An ask on its own still leaves the phone sheet closed.)
+        setSourcePanelOpen(true);
       }
     },
     [latestAnswer],
@@ -337,13 +414,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setComposerPauseReason(null);
     setSelectedValueId(null);
     setFocusedSourceId(null);
+    const askId = crypto.randomUUID();
+    const ctrl = new AbortController();
+    askAbort.current = ctrl;
+    setAskStreamId(askId);
     try {
-      const envelope = await postAsk({
-        question: trimmed,
-        space_id: activeSpaceIdRef.current,
-        session_id: sessionIdRef.current,
-        grounded_tables: groundedTablesRef.current,
-      });
+      const envelope = await postAsk(
+        {
+          question: trimmed,
+          space_id: activeSpaceIdRef.current,
+          session_id: sessionIdRef.current,
+          grounded_tables: groundedTablesRef.current,
+        },
+        ctrl.signal,
+        askId,
+      );
       setMessages((prev) => [
         ...prev,
         { id: envelope.answer_id || `a_${Date.now()}`, role: "assistant", envelope },
@@ -353,6 +438,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setSourcePanelOpen(true);
       }
     } catch (err) {
+      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        setAskError("Cancelled.");
+        return;
+      }
       const msg = err instanceof Error ? err.message : "ask failed";
       setAskError(msg);
       const pause = classifyPause(msg);
@@ -361,9 +450,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setComposerPauseReason(pause);
       }
     } finally {
+      askAbort.current = null;
       setAsking(false);
       setActivity(null);
     }
+  }, []);
+
+  const cancelAsk = useCallback(() => {
+    askAbort.current?.abort();
   }, []);
 
   const drainQueue = useCallback(async () => {
@@ -415,6 +509,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value: AppState = {
     apiOnline,
     askMode,
+    sellProfile,
     demoFallbackEnabled,
     databaseConfigured,
     spacesPersisted,
@@ -434,6 +529,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     role,
     setRole,
     setActiveSpaceId,
+    addSpace,
+    refreshSpaces,
     selectedValueId,
     selectValue,
     sessionId,
@@ -442,6 +539,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     suggestions,
     askError,
     asking,
+    askStages,
+    cancelAsk,
     askQueueDepth,
     composerPaused,
     composerPauseReason,
@@ -452,10 +551,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     focusedSourceId,
     setFocusedSourceId,
     contributingSources: sourcesForPanel(latestAnswer),
-    sourcePanelOpen,
+    dockOpen,
+    sheetOpen,
     setSourcePanelOpen,
-    navCollapsed,
-    toggleNav: () => setNavCollapsed((c) => !c),
+    navLgCollapsed,
+    navDrawerOpen,
+    toggleNav,
     closeNavDrawer,
     productMode,
     setProductMode,
@@ -468,4 +569,20 @@ export function useApp(): AppState {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error("useApp outside AppProvider");
   return ctx;
+}
+
+/**
+ * Whether Sources is open at the width this component renders at. Every reader derives it from its
+ * own useIsLg(), not from a value the provider computed: a media-query listener in a child can
+ * commit before the provider's does, and a provider-computed value would then be one width behind.
+ */
+export function useSourcePanelOpen(): boolean {
+  const { dockOpen, sheetOpen } = useApp();
+  return useIsLg() ? dockOpen : sheetOpen;
+}
+
+/** Whether the nav is collapsed (the rail at lg, the closed drawer below it) at this component's width. */
+export function useNavCollapsed(): boolean {
+  const { navLgCollapsed, navDrawerOpen } = useApp();
+  return useIsLg() ? navLgCollapsed : !navDrawerOpen;
 }

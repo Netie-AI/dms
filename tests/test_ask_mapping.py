@@ -284,6 +284,43 @@ def test_live_envelope_forwards_drillthrough_token():
     assert_envelope_valid(env)
 
 
+def test_c7_plausibility_abstain_stays_abstain_on_customer_envelope():
+    """C7-03: a confident figure after execute must not map to L2_VALIDATED.
+
+    SQL ran and the stated figure is in those rows, so E9-03 and the figure
+    checks do not abstain. The engine badge is generated (L2 ran) and
+    abstained is False on the constructed object, so AskResponse's
+    needs_clarification validator and E9-03 cannot save the test. Only
+    mapping that route to a refusal does.
+    """
+    reason = "plausibility"
+    resp = AskResponse.model_construct(
+        answer="Revenue was 100.00.",
+        audit_id="aud_c703",
+        receipt_id="aud_c703",
+        route="needs_clarification",
+        badge="generated",
+        assumptions=[reason],
+        sql_used="SELECT SUM(x) FROM t",
+        rows=[{"revenue_myr": 100.0}],
+        abstained=False,
+        values=[],
+        suggestions=[],
+    )
+    env = map_ask_response_to_envelope(resp, space_id="sp_x", session_id="ses_c703")
+    assert env["badge"] == "ABSTAIN"
+    assert env["abstained"] is True
+    assert env["route"] == "needs_clarification"
+    assert env["text"] == "Revenue was 100.00."
+    assert env["rows"] == []
+    assert env["values"] == []
+    assert env["served_route"] == "abstain:cortex_ask"
+    receipt = env["audit_receipt"]["unsure"]
+    assert receipt["status"] == "abstain"
+    assert receipt["why"] == reason
+    assert_envelope_valid(env)
+
+
 def test_unknown_engine_badge_abstains_instead_of_certifying():
     """An engine badge this build does not know must never arrive as confidence.
 

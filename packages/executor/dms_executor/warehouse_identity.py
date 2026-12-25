@@ -84,13 +84,70 @@ def discovered_engine_warehouse() -> Path | None:
 
 
 def explicit_engine_warehouse() -> Path | None:
-    """Serving target only when the operator set it. Tests must not inherit a laptop path."""
-    return _env_path("CORTEX_WAREHOUSE_DB", "DMS_ORACLE_WAREHOUSE")
+    """Serving target only when the operator set it. Tests must not inherit a laptop path.
+
+    F-TBD-121: ``CORTEX_WAREHOUSE_DB`` only. ``DMS_ORACLE_WAREHOUSE`` is a scorer
+    alias Cortex is never started on, so it names nothing here. Discovery and
+    the scorers' own reads keep the alias.
+    """
+    return _env_path("CORTEX_WAREHOUSE_DB")
+
+
+#: F-TBD-118 / F-TBD-121: a certified door could not name the file its SQL runs on.
+ENGINE_LAKE_UNNAMED = "unverified_join:check_unavailable:engine_lake_not_named"
+
+
+def executed_lake(own: Path | None = None) -> Path | None:
+    """The file a certified answer's SQL is executed on, or None when DMS cannot name it.
+
+    F-TBD-118 (pack door), F-TBD-121 (VQ and contract doors): a certified door
+    rechecks its SQL on this file, because a clean DMS seed proves nothing about
+    the file Cortex runs on. ``own`` is an Executor's own warehouse, which it
+    executes on. Otherwise the operator's ``CORTEX_WAREHOUSE_DB`` when that
+    file exists.
+
+    It never reads ``DMS_ASK_ENGINE_LAKE``, never falls back to
+    ``warehouse_path()`` and never uses ``discovered_engine_warehouse()``: a
+    guessed file is not a named one. None is the caller's cue to fail closed
+    with ``ENGINE_LAKE_UNNAMED``.
+    """
+    if own is not None:
+        return Path(own)
+    engine = explicit_engine_warehouse()
+    return engine if engine is not None and engine.is_file() else None
 
 
 def serving_warehouse_path() -> Path:
     """File chat is configured to read. Falls back to the ingest file (single-warehouse)."""
     return discovered_engine_warehouse() or ingest_warehouse_path()
+
+
+def ask_lake(explicit: Path | None = None) -> Path | None:
+    """File the ask checks and the file the query runs on.
+
+    An existing executor file, else the serving file Cortex reads, else the
+    ingest file. A missing file is created only when it is the repo demo
+    fixture. A real lake is never reseeded.
+    """
+    if explicit is not None and Path(explicit).is_file():
+        return Path(explicit)
+    serving = serving_warehouse_path()
+    if serving.is_file():
+        return serving
+    ingest = ingest_warehouse_path()
+    if ingest.is_file():
+        return ingest
+    from dms_executor.demo_warehouse import demo_fixture_path, ensure_demo_warehouse
+
+    fixture = demo_fixture_path()
+    try:
+        same = ingest.resolve() == fixture.resolve()
+    except OSError:
+        same = False
+    if not same:
+        return None
+    created = ensure_demo_warehouse(None)
+    return created if created.is_file() else None
 
 
 def paths_are_same(ingest: Path | None = None, serving: Path | None = None) -> bool:
@@ -364,18 +421,24 @@ def sync_receipt_state(synced: SyncResult | None) -> tuple[str, str]:
 def maybe_sync_bronze_to_serving(ingest: Path | None = None) -> SyncResult | None:
     """Auto-copy after Studio ingest when an explicit serving path is set.
 
-    Skips under pytest so a laptop ``CORTEX_WAREHOUSE_DB`` cannot receive test
-    bronze. Discovery-only paths are not auto-synced — the operator (or the
-    start script) must name the serving file.
+    When no separate engine warehouse exists (single-warehouse mode, where
+    ``serving_warehouse_path`` resolves to the ingest file), verifies the landed
+    bronze tables are readable in that file and reports ``same_file`` so the
+    receipt accurately says chat can see it. Skips cross-file copy under pytest
+    so a laptop ``CORTEX_WAREHOUSE_DB`` cannot receive test bronze.
     """
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return None
     if os.environ.get("DMS_SYNC_BRONZE", "1").strip().lower() in {"0", "false", "no"}:
         return None
+    src = (ingest or ingest_warehouse_path()).resolve()
     dst = explicit_engine_warehouse()
     if dst is None:
+        other = discovered_engine_warehouse()
+        if other is None or other.resolve() == src:
+            if src.is_file() and list_bronze_readonly(src):
+                return SyncResult(status="same_file", ingest=src, serving=src)
         return None
-    src = (ingest or ingest_warehouse_path()).resolve()
     if src == dst.resolve():
         return SyncResult(status="same_file", ingest=src, serving=dst.resolve())
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
     return sync_bronze_to_serving(ingest=src, serving=dst)

@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import tempfile
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
+from dms_api.connect_auth import connect_actor, require_connect_caller
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.gov_guard import guard_feature, guard_upload_path
 from dms_api.wiring import (
+    INGEST_BUSY_RETRY_AFTER_S,
+    IngestBusy,
     batch_ingest,
     bronze_list,
+    ingest_busy_detail,
     list_document_chunks,
     list_verified_queries,
     register_verified_query,
@@ -24,6 +32,36 @@ from dms_api.wiring import (
 )
 
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
+
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _staged_suffix(filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext and len(ext) <= 10 and ext[1:].isalnum():
+        return ext
+    return ".upload"
+
+
+def _busy_ingest(exc: IngestBusy) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=ingest_busy_detail(exc.code),
+        headers={"Retry-After": str(INGEST_BUSY_RETRY_AFTER_S)},
+    )
+
+
+async def _stage_upload(upload: UploadFile, dest: Path) -> None:
+    """Stream ``upload`` to ``dest`` in 1 MiB chunks and close its spool handle."""
+    try:
+        with dest.open("wb") as handle:
+            while True:
+                chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                handle.write(chunk)
+    finally:
+        await upload.close()
 
 
 class ReceiptOut(BaseModel):
@@ -44,6 +82,7 @@ class ReceiptOut(BaseModel):
     serving_sync: str | None = None
     serving_sync_detail: str | None = None
     chat_can_see_it: bool | None = None
+    logical_tables: list[dict[str, Any]] | None = None
 
 
 @router.post("/ingest")
@@ -61,10 +100,17 @@ async def ingest_file(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "create")
 
-    raw = await file.read()
     name = file.filename or "upload.csv"
-    receipt = batch_ingest([(name, raw)], space_id=space_id)
+    with tempfile.TemporaryDirectory(prefix="dms-upload-") as stage_dir:
+        staged = Path(stage_dir) / f"0{_staged_suffix(name)}"
+        await _stage_upload(file, staged)
+        staged = guard_upload_path(settings, filename=name, path=staged)
+        try:
+            receipt = await run_in_threadpool(batch_ingest, [(name, staged)], space_id=space_id)
+        except IngestBusy as exc:
+            raise _busy_ingest(exc) from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
@@ -88,6 +134,7 @@ async def ingest_file(
         serving_sync=receipt.get("serving_sync"),
         serving_sync_detail=receipt.get("serving_sync_detail"),
         chat_can_see_it=receipt.get("chat_can_see_it"),
+        logical_tables=receipt.get("logical_tables"),
     )
 
 
@@ -105,11 +152,25 @@ async def ingest_batch_files(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "create")
 
-    payloads: list[tuple[str, bytes]] = []
-    for f in files:
-        payloads.append((f.filename or "upload.csv", await f.read()))
-    receipt = batch_ingest(payloads, space_id=space_id)
+    with tempfile.TemporaryDirectory(prefix="dms-upload-") as stage_dir:
+        stage_root = Path(stage_dir)
+        payloads: list[tuple[str, Path]] = []
+        try:
+            for idx, f in enumerate(files):
+                name = f.filename or "upload.csv"
+                staged = stage_root / f"{idx}{_staged_suffix(name)}"
+                await _stage_upload(f, staged)
+                staged = guard_upload_path(settings, filename=name, path=staged)
+                payloads.append((name, staged))
+        finally:
+            for remaining in files[len(payloads) :]:
+                await remaining.close()
+        try:
+            receipt = await run_in_threadpool(batch_ingest, payloads, space_id=space_id)
+        except IngestBusy as exc:
+            raise _busy_ingest(exc) from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
@@ -128,6 +189,7 @@ async def ingest_batch_files(
         serving_sync=receipt.get("serving_sync"),
         serving_sync_detail=receipt.get("serving_sync_detail"),
         chat_can_see_it=receipt.get("chat_can_see_it"),
+        logical_tables=receipt.get("logical_tables"),
     )
 
 
@@ -254,7 +316,7 @@ def xlsx_orch_golden_route(
 
 
 class SqlSourceIn(BaseModel):
-    kind: Literal["sqlserver", "mysql", "postgresql"]
+    kind: Literal["sqlserver", "mysql", "postgresql", "sqlite"]
     host: str
     database: str
     user: str
@@ -272,14 +334,18 @@ def sql_source_ingest_route(
     body: SqlSourceIn,
     cortex: CortexDep,
     settings: SettingsDep,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     """Extract a SQL Server, MySQL, or PostgreSQL source into bronze. Credentials are not stored."""
+    # STUDIO-CONNECT-AUTH-01: the server connects to the caller's host. Before the
+    # gate and before any connection, a switched-on deployment needs a caller.
+    require_connect_caller(authorization)
     label = sql_source_describe(
         kind=body.kind, host=body.host, database=body.database, port=body.port
     )
     decision = compliance_gate(
         action="studio.sql_source",
-        actor=settings.dms_actor_user_id,
+        actor=connect_actor(settings),
         metadata={"task_id": "studio.sql_source", "source": label, "kind": body.kind},
         client=cortex,
     )
@@ -352,4 +418,3 @@ def list_verified_queries_route(
     )
     enforce(decision, mutation=False)
     return list_verified_queries(space_id=space_id)
-

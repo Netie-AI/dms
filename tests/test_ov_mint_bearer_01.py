@@ -28,6 +28,7 @@ from cortex_contract.execution import QueryResult
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from dms_api.app import create_app
 from dms_executor import Executor
+from dms_executor.demo_pack import STOCK_BY_CATEGORY_Q
 from dms_executor.demo_warehouse import ensure_demo_warehouse
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import (
@@ -48,7 +49,9 @@ CURRENT = "svc-current-TOKEN-do-not-log"
 MINTED = "svc-minted-TOKEN-do-not-log"
 ADMIN_SENTINEL = "ADMIN-SENTINEL-must-never-leave-dms"
 FINANCE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
-SKU_Q = "How many SKUs do we have in inventory?"
+# GOLD-LEAK-01: the graded SKU question was a pack phrase only because the ask
+# path read the scoring fixture. This is an in-code base metric phrase.
+PACK_Q = STOCK_BY_CATEGORY_Q
 
 
 @dataclass
@@ -298,7 +301,7 @@ def test_first_mint_refused_by_ov_is_missing_and_writes_no_token(
         ov.minter().fetch_intermediate()
     assert ei.value.code == OV_TOKEN_MISSING
     assert ov.paths() == ["/keys/services"]
-    assert secret.read_text(encoding="utf-8") == ""
+    assert not secret.exists(), "OV-MINT-TOKEN-ATOMIC-01: no file, not an empty one"
     ov.assert_no_admin()
 
 
@@ -351,7 +354,7 @@ def test_first_mint_rejects_register_echo_with_wrong_case(
     with pytest.raises(OpenVaultTokenError) as ei:
         ov.minter().fetch_intermediate()
     assert ei.value.code == "ov_mint_failed"
-    assert secret.read_text(encoding="utf-8") == ""
+    assert not secret.exists(), "OV-MINT-TOKEN-ATOMIC-01: no file, not an empty one"
     assert "/keys/intermediate" not in ov.paths()
 
 
@@ -421,7 +424,7 @@ def test_chat_ask_abstains_with_named_ov_reason(
     try:
         resp = TestClient(app).post(
             "/v1/chat/ask",
-            json={"question": SKU_Q, "space_id": FINANCE, "session_id": "ses_ov"},
+            json={"question": PACK_Q, "space_id": FINANCE, "session_id": "ses_ov"},
         )
     finally:
         exe.close()
@@ -466,7 +469,7 @@ def test_n_asks_reuse_one_client_and_one_intermediate_fetch(
     exe = Executor(cortex=cortex, minter=ManifestMinter(openvault_url=OV), warehouse_path=db)  # type: ignore[arg-type]
     try:
         envs = [
-            exe.live_ask(SKU_Q, space_id=FINANCE, session_id=f"ses_n{i}") for i in range(5)
+            exe.live_ask(PACK_Q, space_id=FINANCE, session_id=f"ses_n{i}") for i in range(5)
         ]
     finally:
         exe.close()
