@@ -13,21 +13,20 @@ import re
 import threading
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date
 from decimal import Decimal
 from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 from dms_core.control_plane import onto_data
-from dms_core.pii import fail_closed_mask_payload
+from dms_core.pii import classify_column, fail_closed_mask_payload
 from sqlglot import exp, parse, parse_one
 
 from dms_executor.demo_warehouse import SERVING_DIALECT, connect_serving
 from dms_executor.generative_ask import validate_compiled_sql
 from dms_executor.lake_registry import SERVING_ERRORS
 from dms_executor.onto_propose import _ident, _relation
-from dms_executor.personal_output import Judge, _bare_main
+from dms_executor.personal_output import SAMPLE, UNKNOWN, Judge, _bare_main
 from dms_executor.plain_path import clear_kept_sql
 from dms_executor.space_ontology import PROVENANCE_COLUMNS
 from dms_executor.sql_currency import served_column_sources
@@ -253,7 +252,8 @@ def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
     """The (table, column) pairs a steward marked personal, or None when they cannot be read.
 
     A mark may name ``table.column`` in one string, and a column name may itself hold a dot,
-    so the split is found against ``tables``. A mark that names no table is for any table.
+    so the split is found against ``tables``. A mark with its own table and column that fits
+    none of them is about another table. Any other mark that fits none is for any table.
     """
     known = [_bare_main(table) for table in tables]
     out: set[tuple[str, str]] = set()
@@ -262,24 +262,53 @@ def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
             if row.get("kind") != "pii":
                 continue
             payload = row["payload"]
-            name = str(payload.get("column") or payload.get("name") or "").strip().casefold()
-            table = _bare_main(str(payload.get("table") or "").strip())
+            column = str(payload.get("column") or "").strip().casefold()
+            name = column or str(payload.get("name") or "").strip().casefold()
+            table = str(payload.get("table") or payload.get("relation") or "").strip().casefold()
             if not name:
                 continue
-            full = _bare_main(name)
-            if table and (payload.get("column") or not full.startswith(f"{table}.")):
-                full = f"{table}.{name}"
-            for held in known:
-                parts = held.split(".")
-                for i in range(len(parts)):
-                    head = ".".join(parts[i:]) + "."
-                    if full.startswith(head):
-                        out.add((held, full.removeprefix(head)))
-            if not table:
-                out.add(("", name))
+            plain = ".".join(part.strip(' "') for part in name.split("."))
+            named = {f"{table}.{name}"} if table else set()
+            if not table or "." in name:
+                named |= {name, plain}
+            found = {
+                (held, full.removeprefix(head))
+                for held in known
+                for parts in (held.split("."),)
+                for head in (".".join(parts[i:]) + "." for i in range(len(parts)))
+                for full in map(_bare_main, named)
+                if full.startswith(head)
+            }
+            if not found and not (table and column):
+                tails = plain.split(".")
+                found = {("", ".".join(tails[i:])) for i in range(len(tails))}
+            out |= found
     except Exception:  # noqa: BLE001 - the caller treats every column as personal
         return None
     return out
+
+
+class _Strict(Judge):
+    """The ask path's judge, and whole dates under a name that does not say date.
+
+    The judge calls those birth dates only in a table it knows to be about people, by an
+    English name. Here they are personal in any table, as in the ``pii`` draft DMS makes.
+    """
+
+    def _kind_from_data(self, table: str, column: str) -> str | None:
+        found = super()._kind_from_data(table, column)
+        if found is not None:
+            return found
+        col = _ident(column)
+        try:
+            got = self.run(
+                f"SELECT DISTINCT {col} FROM {_relation(table)} "
+                f"WHERE {col} IS NOT NULL LIMIT {SAMPLE}"
+            )
+            kind = classify_column(column, [row[0] for row in got], table=table)
+        except Exception:  # noqa: BLE001 - an unread column is not known to be clear
+            return UNKNOWN
+        return "dob" if kind == "dob" else None
 
 
 def _judge(con: Any, tables: Sequence[str], space_id: str) -> Judge:
@@ -293,7 +322,7 @@ def _judge(con: Any, tables: Sequence[str], space_id: str) -> Judge:
         except Exception:  # noqa: BLE001 - an unread table is unknown, and so personal
             continue
         columns[table] = {"name": table, "columns": [{"name": str(row[0])} for row in found]}
-    judge = Judge(
+    judge = _Strict(
         columns,
         run=lambda sql: con.execute(sql).fetchall(),
         dialect=SERVING_DIALECT,
@@ -464,13 +493,10 @@ def question_reason(
             return "tie_at_limit", statement, []
         if _bag(rows) != bags[0]:
             return "unstable_result", statement, []
-        # The judge above read every typed date column. The mask reads one date with no
-        # birth in its name as a birth date, so it is shown the other cells only.
-        undated = [{k: None if isinstance(v, date) else v for k, v in row.items()} for row in rows]
         rows = _json_rows(_digits(rows, 15))
         masked = fail_closed_mask_payload(
             text="",
-            rows=_json_rows(_digits(undated, 15)),
+            rows=rows,
             values=[],
             sources=[],
             column_sources=served_column_sources(statement),

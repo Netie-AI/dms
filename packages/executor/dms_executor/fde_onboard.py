@@ -386,9 +386,7 @@ def _questions(
 
 
 def _key(question: str) -> str:
-    from dms_executor.verified_queries import normalize_verified_question
-
-    return normalize_verified_question(question).rstrip(" ?.!")
+    return " ".join(question.split()).rstrip(" ?.!").casefold()
 
 
 def _flat(sql: str) -> str:
@@ -398,13 +396,17 @@ def _flat(sql: str) -> str:
     except SqlglotError:  # an imported example may be in another dialect
         return " ".join(sql.split()).rstrip("; ").casefold()
     if isinstance(root, exp.Select):
-        names = [item.alias.casefold() for item in root.expressions]
+        names = [item.alias_or_name.casefold() for item in root.expressions]
         order = root.args.get("order")
         for key in order.expressions if order else ():
             col = key.this
             if isinstance(col, exp.Column) and not col.table and col.name.casefold() in names:
                 col.replace(exp.Literal.number(names.index(col.name.casefold()) + 1))
-        root.set("expressions", [item.unalias() for item in root.expressions])
+            key.set("desc", key.args.get("desc") or None)
+        given = {i.alias.casefold() for i in root.expressions if i.alias and i.alias != i.this.name}
+        # a name still read elsewhere (HAVING x > y) says which output it means: keep them all
+        if not given & {c.name.casefold() for c in root.find_all(exp.Column) if not c.table}:
+            root.set("expressions", [item.unalias() for item in root.expressions])
     return root.sql(dialect=SERVING_DIALECT, comments=False).casefold()
 
 

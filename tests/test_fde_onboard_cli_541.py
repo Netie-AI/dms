@@ -324,7 +324,7 @@ def test_confirmed_run_posts_each_step_with_the_digest_and_never_ingests(
         "questions.json",
         "values.json",
         "REVIEW.md",
-        "send_manifest.json",
+        f"send_manifest.{digest[:12]}.json",
     }
     for name, sha in files.items():
         assert hashlib.sha256((tmp_path / name).read_bytes()).hexdigest() == sha
@@ -499,7 +499,8 @@ def test_files_of_an_earlier_run_are_marked_and_every_hash_holds(tmp_path: Path)
     args = ("--confirm-pack", digest, "--only", "questions")
     assert _run(_server(questions=none), tmp_path, *args) == 2
     index = _index(tmp_path)
-    assert set(index["files"]) == {"questions.json", "REVIEW.md", "send_manifest.json"}
+    kept = f"send_manifest.{digest[:12]}.json"
+    assert set(index["files"]) == {"questions.json", "REVIEW.md", kept}
     assert set(index["earlier_files"]) == {"proposal.json", "values.json", "measure.json"}
     review = (tmp_path / "REVIEW.md").read_text("utf-8")
     assert "From an earlier run, not this one: measure.json, proposal.json, values.json" in review
@@ -507,7 +508,6 @@ def test_files_of_an_earlier_run_are_marked_and_every_hash_holds(tmp_path: Path)
     # a new manifest does not replace the one that was sent
     changed = _server(ontology=_Res(409, {"detail": "pack_changed"}))
     assert _run(changed, tmp_path, "--confirm-pack", digest) == 2
-    kept = f"send_manifest.{digest[:12]}.json"
     assert (tmp_path / kept).read_bytes() == raw
     assert set(_index(tmp_path)["files"]) == {"questions.json", "REVIEW.md", kept}
 
@@ -515,7 +515,7 @@ def test_files_of_an_earlier_run_are_marked_and_every_hash_holds(tmp_path: Path)
 def test_a_manifest_that_is_not_the_confirmed_one_is_not_listed(tmp_path: Path) -> None:
     (tmp_path / "send_manifest.json").write_bytes(b'{"space_id":"another space"}')
     assert _run(_server(), tmp_path) == 0
-    assert "send_manifest.json" not in _index(tmp_path)["files"]
+    assert not [n for n in _index(tmp_path)["files"] if n.startswith("send_manifest")]
 
 
 def test_the_manifest_prints_on_a_terminal_that_cannot_show_a_name(
@@ -875,13 +875,46 @@ def test_an_invented_total_with_cents_is_still_an_invalid_envelope(tmp_path: Pat
     assert (got["invalid_envelope"], got["agrees"]) == (1, 0)
 
 
-def test_a_damaged_pack_index_keeps_the_manifest_and_a_reply_without_items_ends_named(
-    tmp_path: Path,
+@pytest.mark.parametrize("total", ["32", "32.00", "-7", "6.8E-7", "0E-10"])
+def test_a_decimal_of_any_scale_is_measured(tmp_path: Path, total: str) -> None:
+    gold = [{"region": "North", "revenue": float(total)}]
+    questions = _questions(1)
+    questions["items"][0]["rows"] = gold
+    served = _env([{"region": "North", "revenue": total}], "AI_SQL_RAN")
+    served["values"] = [{"name": "North", "value": float(total)}]
+    client = _server(questions=questions, **{"/v1/chat/ask": [served]})
+    assert _run(client, tmp_path, "--only", "questions", "--measure") == 0
+    assert json.loads((tmp_path / "measure.json").read_text("utf-8"))["agrees"] == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [
+        (TimeoutError("slow"), True),
+        (_Res(504, "<html>"), True),
+        (_Res(503, {"detail": "serving_unavailable"}), True),
+        (_Res(409, {"detail": "pack_changed"}), False),
+        (_Res(403, {"detail": "denied"}), False),
+    ],
+)
+def test_the_confirmed_manifest_outlives_a_lost_answer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], answer: Any, kept: bool
 ) -> None:
-    (tmp_path / "send_manifest.json").write_bytes(b"{}")
-    (tmp_path / "manifest.json").write_text("{bad", encoding="utf-8")
-    onboard._set_aside(tmp_path)
-    assert [p.read_bytes() for p in tmp_path.glob("send_manifest.*.json")] == [b"{}"]
+    raw = b'{"n":1}'
+    digest = hashlib.sha256(raw).hexdigest()
+    (tmp_path / "send_manifest.json").write_bytes(raw)
+    _run(_server(ontology=answer), tmp_path, "--confirm-pack", digest)
+    capsys.readouterr()
+    changed = _server(ontology=_Res(409, {"detail": "pack_changed"}))
+    assert _run(changed, tmp_path, "--confirm-pack", digest) == 2
+    said = capsys.readouterr().out
+    record = tmp_path / f"send_manifest.{digest[:12]}.json"
+    assert record.is_file() is kept
+    assert ("Nothing was sent" in said) is not kept
+    assert (record.name in said) is kept
+
+
+def test_a_reply_without_items_ends_named(tmp_path: Path) -> None:
     client = _server(questions={"status": "refused", "reason": "x"})
     assert _run(client, tmp_path / "q", "--only", "questions") == 2
 

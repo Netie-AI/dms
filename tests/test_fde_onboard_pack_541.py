@@ -619,6 +619,20 @@ def test_the_same_statement_is_told_by_what_it_returns() -> None:
     assert _flat(base) != _flat(f"{same} ORDER BY region DESC")
     assert _flat("SELECT a AS a FROM t") != _flat("SELECT b AS b FROM t")
     assert _flat("SELECT (((") == "select ((("
+    by_item = "SELECT item, COUNT(*) AS n FROM t GROUP BY item ORDER BY"
+    assert _flat(f"{by_item} item") == _flat(f"{by_item} 1") == _flat(f"{by_item} item ASC")
+    for tail in ("ORDER BY ABS(x) DESC", "HAVING x > y"):
+        one = f"SELECT SUM(amount) AS x, SUM(order_id) AS y FROM t {tail}"
+        assert _flat(one) != _flat(f"SELECT SUM(amount) AS y, SUM(order_id) AS x FROM t {tail}")
+
+
+def test_two_questions_are_not_one_by_a_demo_rewrite() -> None:
+    from dms_executor.fde_onboard import _key
+
+    assert _key("Top 5 customers without excluding returns") != _key(
+        "Top 5 suppliers without excluding returns"
+    )
+    assert _key("How many  orders ?") == _key("how many orders")
 
 
 def test_a_revoked_question_does_not_return_with_other_punctuation(lake: Path, wire: Wire) -> None:

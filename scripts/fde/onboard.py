@@ -33,8 +33,8 @@ after a person has read it, has the server send only those bodies
 writes totals only to ``measure.json``. It needs the DMS packages of this repo
 installed here. The command never approves.
 
-Each reply is written before the next call. A manifest that was sent is never
-overwritten: when the data moved, it is kept as ``send_manifest.<sha>.json``.
+Each reply is written before the next call. A confirmed manifest is kept as
+``send_manifest.<sha>.json`` before its first body leaves, and stays there.
 ``manifest.json`` lists files of an earlier run apart, as ``earlier_files``.
 
 Exit codes: 0 done, 2 waiting for confirmation, refused or measure incomplete
@@ -62,7 +62,7 @@ _MIME = {
     ".xls": "application/vnd.ms-excel",
 }
 STEPS = ("ontology", "questions", "values")
-_DECIMAL = re.compile(r"-?(0|[1-9]\d*)\.\d+")
+_DECIMAL = re.compile(r"-?(0|[1-9]\d*)(\.\d+)?(E[+-]?\d+)?")
 OUTCOMES = (
     "agrees",
     "abstained",
@@ -177,25 +177,6 @@ def _block(text: str, language: str) -> list[str]:
     return [mark + language, body, mark]
 
 
-def _set_aside(out: Path) -> None:
-    """Keep a manifest that was sent under its own name before a new one is written."""
-    path, index = out / "send_manifest.json", out / "manifest.json"
-    if not (path.is_file() and index.is_file()):
-        return
-    try:
-        pack = json.loads(index.read_text(encoding="utf-8"))
-        sha = pack["files"].pop(path.name, None)
-    except (ValueError, KeyError, TypeError, AttributeError):
-        # cannot tell if it was sent, so keep it
-        path.replace(out / f"send_manifest.{_sha(path)[:12]}.json")
-        return
-    if sha is None or sha != _sha(path):
-        return
-    kept = path.replace(out / f"send_manifest.{sha[:12]}.json")
-    pack["files"][kept.name] = sha
-    _write_json(index, pack)
-
-
 def _show_manifest(client: Any, space_id: str, out: Path, sent: list[str] | None = None) -> int:
     """Print what would be sent and the digest a person confirms. Sends nothing.
 
@@ -218,8 +199,6 @@ def _show_manifest(client: Any, space_id: str, out: Path, sent: list[str] | None
     digest = hashlib.sha256(raw).hexdigest()
     out.mkdir(parents=True, exist_ok=True)
     path = out / "send_manifest.json"
-    if path.is_file() and path.read_bytes() != raw:
-        _set_aside(out)
     path.write_bytes(raw)
     if digest != reply["sha256"]:
         print(f"{path} does not hash to the server's sha256. Do not confirm it.", file=sys.stderr)
@@ -229,7 +208,12 @@ def _show_manifest(client: Any, space_id: str, out: Path, sent: list[str] | None
         print(f"Already sent under the confirmed sha256: {', '.join(sent)}.")
         print("The data or a setting changed since. The rest was not sent. It would name:")
     else:
-        print("Nothing was sent to a model. These tables and columns would be:")
+        earlier = [p.name for p in sorted(out.glob("send_manifest.*.json"))]
+        if earlier:
+            print(f"An earlier run sent, or may have sent, from: {', '.join(earlier)}.")
+            print("This command sent nothing to a model. These tables and columns would be:")
+        else:
+            print("Nothing was sent to a model. These tables and columns would be:")
     for table in context["tables"]:  # quoted, so no name can look like two or like a line
         names = [_plain(json.dumps(c["name"], ensure_ascii=False)) for c in table["columns"]]
         print(f"  {_plain(table['table'])}: {', '.join(names)}")
@@ -268,6 +252,12 @@ def _confirmed(
     except OSError as exc:
         print(f"--out cannot be used: {type(exc).__name__} {out}", file=sys.stderr)
         return 4
+    # The record of what is sent is kept before the first call: an answer may never come.
+    shown, record = out / "send_manifest.json", out / f"send_manifest.{digest[:12]}.json"
+    fresh = shown.is_file() and _sha(shown) == digest and not record.is_file()
+    if fresh:
+        record.write_bytes(shown.read_bytes())
+    unanswered = False
     replies: dict[str, dict[str, Any]] = {}
     written: list[Path] = []
     stopped = ""
@@ -284,6 +274,7 @@ def _confirmed(
             stopped = f"{step}: no answer ({type(exc).__name__}). It may have been sent and stored."
             print(f"{stopped} Check the Space before you run it again.", file=sys.stderr)
             code = 4
+            unanswered = True
             break
         if status == 200:
             replies[step] = reply
@@ -296,17 +287,22 @@ def _confirmed(
         stopped = f"{step}: {detail or status}"
         print(f"{step} refused: HTTP {status} {detail}", file=sys.stderr)
         changed = detail == "pack_changed"
+        if status >= 500:  # the server may have sent the body before it failed
+            unanswered = True
+            print("It may have been sent. Check the Space first.", file=sys.stderr)
         code = 2 if status == 409 else 4
         break
     if not replies:
+        if fresh and not unanswered:
+            record.unlink()  # refused before any send
         if changed:
             code = _show_manifest(client, space_id, out)
         if made and not any(out.iterdir()):
             out.rmdir()
         return code
 
-    # the record of what was sent: the manifest that hashes to the confirmed digest
-    written += [p for p in sorted(out.glob("send_manifest*.json")) if _sha(p) == digest][:1]
+    if record.is_file() and _sha(record) == digest:
+        written.append(record)
 
     def finish(measured: dict[str, Any] | None) -> Path:
         done = [*written, out / "measure.json"] if measured is not None else written
@@ -422,8 +418,8 @@ def _measure(client: Any, space_id: str, questions: dict[str, Any]) -> dict[str,
 def _numbers(rows: Any) -> Any:
     """``rows`` with each decimal string as a number.
 
-    The ask reply writes a DECIMAL cell as a JSON string ("30.75") and its ``values`` as
-    numbers, so the envelope check would call a right total invented.
+    The ask reply writes a DECIMAL cell as a JSON string ("30.75", "32", "6.8E-7") and its
+    ``values`` as numbers, so the envelope check would call a right total invented.
     """
     return [
         {k: float(v) if isinstance(v, str) and _DECIMAL.fullmatch(v) else v for k, v in r.items()}
@@ -551,6 +547,8 @@ def _onboard_lines(space_id: str, onboard: dict[str, Any]) -> list[str]:
     if questions is not None:
         head = f"{questions.get('status')} {questions.get('reason', '')}".rstrip()
         lines += ["", "## Questions waiting for a steward", "", f"Step: {head}."]
+        lines += ["", "If one question is listed twice, approve the right one first: revoking"]
+        lines += ["either one closes the question."]
         for item in questions.get("items") or []:
             route = f"/v1/spaces/{space_id}/onboard/questions/{item['id']}/decision"
             lines += [

@@ -529,22 +529,45 @@ def test_a_mark_that_names_no_table_holds_every_table(lake: Path) -> None:
     assert _ask("SELECT MAX(tier) AS top FROM bronze.customers", lake)[0] == "personal_output"
 
 
-def test_a_whole_date_is_kept_under_any_column_name(tmp_path: Path) -> None:
-    lake = tmp_path / "days.duckdb"
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": "Customer.tier"},
+        {"name": '"bronze"."customers"."tier"'},
+        {"name": "lake.bronze.customers.tier"},
+        {"name": "customers . tier"},
+        {"name": "bronze.customers.tier", "table": "customers"},
+        {"name": "x", "column": "bronze.customers.tier", "table": "customers"},
+        {"name": "customer_tier", "relation": "customers", "column": "tier"},
+    ],
+)
+def test_a_mark_in_another_form_still_protects(payload: dict[str, str], lake: Path) -> None:
+    _mark(payload["name"], **{k: v for k, v in payload.items() if k != "name"})
+    assert _ask("SELECT MAX(tier) AS top FROM bronze.customers", lake)[0] == "personal_output"
+
+
+def test_a_birth_date_under_an_unknown_name_is_personal(tmp_path: Path) -> None:
+    """The judge knows people tables by English names only, so the last mask must see dates."""
+    lake = tmp_path / "hr.duckdb"
     con = duckdb.connect(str(lake))
     con.execute("CREATE SCHEMA bronze")
-    con.execute("CREATE TABLE bronze.sales AS SELECT DATE '2026-01-05' AS posted, 3 AS qty")
     con.execute(
-        "CREATE TABLE bronze.employees AS SELECT DATE '1990-01-05' AS dob, DATE '1990-01-05' AS d"
+        "CREATE TABLE bronze.hr_master AS SELECT i AS staff_no,"
+        " DATE '1980-01-01' + CAST(i * 400 AS INTEGER) AS tgl_lahir,"
+        " DATE '2026-01-01' + CAST(i AS INTEGER) AS order_date FROM range(3) t(i)"
     )
     con.close()
-    both = {"bronze.sales", "bronze.employees"}
-    sql = "SELECT posted AS posted, SUM(qty) AS n FROM bronze.sales GROUP BY posted"
-    why, _ran, rows = _ask(sql, lake, both)
-    assert why is None and [str(r["posted"])[:10] for r in rows] == ["2026-01-05"]
-    for col in ("dob", "d"):
-        born = _ask(f"SELECT MAX({col}) AS x FROM bronze.employees", lake, both)
-        assert born[::2] == ("personal_output", []), col
+    grants = {"bronze.hr_master"}
+    for sql in (
+        "SELECT staff_no AS s, tgl_lahir AS born FROM bronze.hr_master ORDER BY tgl_lahir LIMIT 3",
+        "SELECT MIN(tgl_lahir) AS b FROM bronze.hr_master",
+        "SELECT MAX(CAST(tgl_lahir AS TIMESTAMP)) AS b FROM bronze.hr_master",
+        "SELECT MAX(DATE_TRUNC('month', tgl_lahir)) AS b FROM bronze.hr_master",
+        "SELECT EXTRACT(YEAR FROM tgl_lahir) AS y, COUNT(*) AS n FROM bronze.hr_master GROUP BY 1",
+    ):
+        assert _ask(sql, lake, grants)[::2] == ("personal_output", []), sql
+    why, _ran, rows = _ask("SELECT MAX(order_date) AS d FROM bronze.hr_master", lake, grants)
+    assert why is None and str(rows[0]["d"])[:10] == "2026-01-03"
 
 
 def test_unreadable_marks_make_every_column_personal(
