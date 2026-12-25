@@ -192,7 +192,7 @@ export function LeftNav() {
   const content = (
     <>
       <div className="border-b border-[var(--color-line)] px-4 py-4">
-        <p className="text-page font-semibold text-[var(--color-ink)]">
+        <p className="text-sm font-medium text-[var(--color-ink)]">
           netie
         </p>
         <p className="mt-0.5 text-xs font-medium uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">

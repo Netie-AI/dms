@@ -185,6 +185,7 @@ for (const size of SIZES) {
         const answer = page.getByTestId("answer-message").last();
         await expect(answer.getByTestId("answer-text")).toContainText("RM 48,210.50");
         await expect(answer.getByText("generated — check sources")).toBeVisible();
+        await answer.evaluate((el) => el.scrollIntoView({ block: "start" }));
         await shot(page, `answer-${size.name}-${look}`);
         await noSidewaysScroll(page);
       });
@@ -197,6 +198,7 @@ for (const size of SIZES) {
         await box.press("Enter");
         const answer = page.getByTestId("answer-message").last();
         await expect(answer.getByText("no answer — on purpose")).toBeVisible();
+        await answer.evaluate((el) => el.scrollIntoView({ block: "start" }));
         await shot(page, `refusal-${size.name}-${look}`);
         await noSidewaysScroll(page);
       });

@@ -118,6 +118,11 @@ body {
     border-radius: var(--r-work);
   }
 
+  /* A bordered link or chip in the top bar is a control. */
+  header :where(a, span)[class~="border"] {
+    border-radius: var(--r-control);
+  }
+
   input[type="radio"],
   input[type="checkbox"] {
     width: 1rem;
