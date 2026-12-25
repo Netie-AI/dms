@@ -1,0 +1,12 @@
+{
+  "scenario": "stream_cut",
+  "label": "SIMULATED",
+  "checked_against": null,
+  "description": "stream:true reply cut mid-stream: socket closes after the first content delta, no message_stop.",
+  "calls": 1,
+  "source": "Provider/User/Recorder simulation 2026-12-04; Provider = Sonnet subagent that saw only the requests",
+  "notes": [
+    "cut_after 4 = message_start, content_block_start, ping, one content_block_delta, then socket close. The Provider put a ping at index 2, so 3 events would have ended before any delta. Full sse list kept so the cut is visible.",
+    "claude-cli 2026-12-04: not checkable. The shim synthesizes a whole stream, so a cut cannot be induced."
+  ]
+}
