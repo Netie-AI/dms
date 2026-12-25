@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-25 - No second reviewer, and a version tested by a simulated team
+
+- **Changed.** No merge waits for a second reviewer or a second model (DR-0013). CI on the exact head decides.
+- **Fixed.** The CLI shim no longer resumes a session, so one request cannot see another's text.
+- **Fixed.** Busy asks wait in a fair line, and sign-ins survive a restart.
+- **Before an upgrade:** run `netie.py open-spaces` once, or older Spaces stay hidden.
+
 ## 2026-12-24 - SPACE-ACCESS-02: Create, signing and steward work for signed-in people (dms#268)
 
 - **Fixed, with `DMS_SSO=1`.** Create accepts the signed-in session; it asked for a DMS key that sign-in then refused. Drafts, documents, decks, apps and signed files record their Space and maker, and members of the Space reach them. Feedback rows and the runs feed no longer show another Space's questions.
