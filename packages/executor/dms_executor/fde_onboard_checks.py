@@ -359,6 +359,11 @@ class _Strict(Judge):
         # The judge leaves pay to a rule of the ask path (``pay_totals``) that does not run
         # here, so pay is personal like the rest.
         found = super().kind(table, column, read=read)
+        if found is None and not self.cleared(table, column):
+            # a word such as "package" is pay only beside an employee column
+            names = [_name(c) for c in self.columns.get(table, ())]
+            if _name(column) in pii.pay_columns(table.rsplit(".", 1)[-1], names):
+                return UNKNOWN
         return UNKNOWN if found == "pay" else found
 
     def _kind_from_data(self, table: str, column: str) -> str | None:
@@ -379,6 +384,11 @@ class _Strict(Judge):
             )
         except Exception:  # noqa: BLE001 - an unread column is not known to be clear
             return UNKNOWN
+        # the judge lets a passport shape through in a code column, as an airway bill is one
+        if re.search(r"passport|travel_doc|document", name) and (
+            pii.classify_column("value", [row[0] for row in got]) == "passport"
+        ):
+            return "passport"
         dates = sum(_is_date(value) for (value,) in got)
         return "dob" if dates and dates * 2 >= len(got) else found
 

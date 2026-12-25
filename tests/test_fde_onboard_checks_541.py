@@ -701,6 +701,33 @@ def test_pay_is_personal(tmp_path: Path, header: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("table", "header", "value", "why"),
+    [
+        ("employees", "package", "18500", "personal_output"),
+        ("staff_pay", "Package Cost", "18500", "personal_output"),
+        ("shipments", "package", "18500", None),
+        ("travel", "passport_ref", "'A12345678'", "personal_output"),
+        ("travel", "travel_doc_code", "'A12345678'", "personal_output"),
+        ("shipments", "awb_ref", "'A12345678'", None),
+    ],
+)
+def test_a_name_is_read_with_its_table_and_values(
+    tmp_path: Path, table: str, header: str, value: str, why: str | None
+) -> None:
+    lake = tmp_path / "read.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    key = "shipment_id" if table == "shipments" else "employee_id"
+    con.execute(f'CREATE TABLE bronze.{table} AS SELECT 1 AS {key}, {value} AS "{header}"')
+    con.close()
+    for sql in (
+        f'SELECT {key} AS k, "{header}" AS v FROM bronze.{table}',
+        f'SELECT MAX("{header}") AS v FROM bronze.{table}',
+    ):
+        assert _ask(sql, lake, {f"bronze.{table}"})[0] == why, sql
+
+
+@pytest.mark.parametrize(
     ("header", "value", "why"),
     [
         ("G/L Account No.", "'4000-010'", None),
