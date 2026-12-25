@@ -160,8 +160,9 @@ def set_example_status(
     return bool(updated)
 
 
-def example_rows(warehouse: Path, space_id: str) -> list[dict[str, Any]]:
-    return _read(warehouse, space_id, _EXAMPLES, _ensure_examples)
+def example_rows(warehouse: Path, space_id: str, *, strict: bool = False) -> list[dict[str, Any]]:
+    """Every stored row. ``strict`` raises when they cannot be read, instead of none."""
+    return _read(warehouse, space_id, _EXAMPLES, _ensure_examples, strict=strict)
 
 
 def benchmark_rows(warehouse: Path, space_id: str) -> list[dict[str, Any]]:
@@ -256,7 +257,9 @@ def _approved(warehouse: Path, space_id: str) -> list[dict[str, Any]] | None:
     return [_public(row) for row in fetched]
 
 
-def _read(warehouse: Path, space_id: str, table: str, ensure: Any) -> list[dict[str, Any]]:
+def _read(
+    warehouse: Path, space_id: str, table: str, ensure: Any, *, strict: bool = False
+) -> list[dict[str, Any]]:
     del ensure
     from dms_executor.demo_warehouse import connect_serving
 
@@ -274,6 +277,8 @@ def _read(warehouse: Path, space_id: str, table: str, ensure: Any) -> list[dict[
             [space_id],
         ).fetchall()
     except Exception:
+        if strict:
+            raise
         return []
     finally:
         con.close()

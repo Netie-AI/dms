@@ -43,6 +43,10 @@ FLAGS = (
     "DMS_ACTOR_USER_ID",
     "DMS_SPACE_KNOWLEDGE",
     "DMS_VQ_RAG",
+    "DMS_PLAIN_VQ",
+    "DMS_FEEDBACK_LOOP",
+    "DMS_ONTO_LINK_PROPOSE",
+    "DMS_AO_COMPILE",
     "DMS_ONTO_ASK",
     "DATABASE_URL",
 )
@@ -51,7 +55,11 @@ PINS = {
     "fde-onboard-01/v1": {
         "questions.md": "0a0003fe6a11b9f98f47db014c264018879bc392385ab5fb1832d4a38b1bc7c6",
         "values.md": "5d66cdecb746e1e5e24939678f4280cc2cf3dfbf42e38840c834323520c38a59",
-    }
+    },
+    "fde-onboard-01/v2": {
+        "questions.md": "05dd88185dd6b2d0a0218bda914da5b9c7a7f7f7e2c309499ffcdc3ef055cc83",
+        "values.md": "5d66cdecb746e1e5e24939678f4280cc2cf3dfbf42e38840c834323520c38a59",
+    },
 }
 DRAFT = {
     "objects": [{"table": "bronze.orders", "key": ["order_id"], "label": "Order"}],
@@ -311,6 +319,40 @@ def test_what_leaves_is_byte_for_byte_in_the_manifest(
     assert [t["table"] for t in context["tables"]] == tables
 
 
+def test_the_digest_is_over_the_bytes_httpx_sends(
+    lake: Path, wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """httpx 0.27, which the project allows, writes the JSON with spaces and as ASCII."""
+    import httpx._content as content
+
+    def spaced(value: Any) -> tuple[dict[str, str], Any]:
+        raw = json.dumps(value).encode("utf-8")
+        head = {"Content-Length": str(len(raw)), "Content-Type": "application/json"}
+        return head, content.ByteStream(raw)
+
+    monkeypatch.setattr(content, "encode_json", spaced)
+    wire.replies["QuestionsDraft"] = _questions(Q_COUNT)
+    pack = _pack(lake)
+    assert _run("questions", lake, pack["sha256"])["status"] == "proposed"
+    (send,) = _sends(pack, "questions")
+    assert (wire.hashes(), len(wire.sent[0])) == ([send["sha256"]], send["bytes"])
+
+
+def test_the_manifest_names_what_it_does_not_cover(lake: Path) -> None:
+    said = " ".join(_pack(lake)["manifest"]["not_covered"])
+    for part in ("OPENVAULT_URL", "headers", "need", "estate", "--advice", "--measure"):
+        assert part in said, part
+
+
+def test_the_questions_body_leaves_out_bookkeeping_columns(lake: Path) -> None:
+    _sql(lake, "CREATE TABLE bronze.landed AS SELECT 1 AS id, 'f' AS _src, 'b' AS _ingest_id")
+    pack = _pack(lake, tables=[*TABLES, "bronze.landed"])
+    (send,) = _sends(pack, "questions")
+    context = json.loads(send["body"]["messages"][1]["content"])
+    landed = next(t for t in context["tables"] if t["table"] == "bronze.landed")
+    assert [c["name"] for c in landed["columns"]] == ["id"]
+
+
 @pytest.mark.parametrize("resilient", ["0", "1"])
 def test_every_part_of_a_cut_off_draft_was_in_the_manifest(
     resilient: str, lake: Path, wire: Wire, monkeypatch: pytest.MonkeyPatch
@@ -465,6 +507,7 @@ def test_a_kept_question_waits_for_its_own_decision(
     from dms_executor.semantic_import import store
 
     monkeypatch.setenv("DMS_SEMANTIC_IMPORT", "1")
+    monkeypatch.setenv("DMS_VQ_RAG", "1")
     out = _ask_questions(lake, wire, Q_COUNT, Q_SUM)
     assert (out["status"], out["reason"], out["served"]) == ("proposed", "", False)
     assert [(i["question"], i["rows"]) for i in out["items"]] == [
@@ -473,7 +516,7 @@ def test_a_kept_question_waits_for_its_own_decision(
     ]
     rows = store.example_rows(lake, SPACE)
     assert {r["status"] for r in rows} == {"candidate"}
-    assert {r["provenance"] for r in rows} == {"onboard:fde-onboard-01/v1"}
+    assert {r["provenance"] for r in rows} == {"onboard:fde-onboard-01/v2"}
     assert _served(lake, Q_COUNT[0]) == []
 
     first = out["items"][0]
@@ -492,6 +535,105 @@ def test_a_kept_question_waits_for_its_own_decision(
 
     monkeypatch.delenv("DMS_SEMANTIC_IMPORT")
     assert _decide(lake, out["items"][1]["id"], "approve")["used_in_answers"] is False
+
+
+def test_used_in_answers_is_true_only_when_the_ask_path_reads_examples(
+    lake: Path, wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def approve(question: str, sql: str, **env: str) -> bool:
+        asset_id = _ask_questions(lake, wire, (question, sql))["items"][0]["id"]
+        with monkeypatch.context() as m:
+            for name, value in env.items():
+                m.setenv(name, value)
+            return _decide(lake, asset_id, "approve")["used_in_answers"]
+
+    on = {"DMS_SEMANTIC_IMPORT": "1"}
+    generative, plain = {**on, "DMS_PLAIN_PATH": "0"}, {**on, "DMS_PLAIN_PATH": "1"}
+    count = "SELECT COUNT({}) AS n FROM bronze.orders"
+    assert approve("Q one", count.format("order_id"), **generative) is False
+    assert approve("Q two", count.format("item"), **generative, DMS_VQ_RAG="1") is True
+    # the default path reads them through its own flag, whatever DMS_VQ_RAG says
+    assert approve("Q three", count.format("amount"), **plain, DMS_VQ_RAG="1") is False
+    assert approve("Q four", count.format("customer_id"), **plain, DMS_PLAIN_VQ="1") is True
+
+
+def test_an_unread_store_is_refused_and_reopens_nothing(
+    lake: Path, wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_executor.lake_registry import _Lease
+    from dms_executor.semantic_import import store
+
+    asset_id = _ask_questions(lake, wire, Q_COUNT)["items"][0]["id"]
+    _decide(lake, asset_id, "revoke")
+    real = _Lease.execute
+
+    def bad(self: Any, sql: Any, *args: Any, **kwargs: Any) -> Any:
+        if "FROM main._semantic_import_examples" in str(sql):
+            raise duckdb.IOException("read failed")
+        return real(self, sql, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(_Lease, "execute", bad)
+        digest = _pack(lake)["sha256"]
+        assert _refused(lambda: _run("questions", lake, digest)) == "serving_unavailable"
+        assert _refused(lambda: _decide(lake, asset_id, "revoke")) == "serving_unavailable"
+    assert [r["status"] for r in store.example_rows(lake, SPACE)] == ["revoked"]
+
+
+def test_one_question_has_one_decision(lake: Path, wire: Wire) -> None:
+    import threading
+
+    from dms_executor.semantic_import import store
+
+    wire.replies["QuestionsDraft"] = _questions(Q_COUNT)
+    digest = _pack(lake)["sha256"]
+    gate = threading.Barrier(4)
+    found: list[str] = []
+
+    def go() -> None:
+        gate.wait()
+        found.extend(i["id"] for i in _run("questions", lake, digest)["items"])
+
+    threads = [threading.Thread(target=go) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(found) == 4 and len(set(found)) == 1
+
+    other = "SELECT COUNT(DISTINCT order_id) AS n FROM bronze.orders"
+    twin = _ask_questions(lake, wire, (Q_COUNT[0], other))["items"][0]["id"]
+    assert twin != found[0]
+    _decide(lake, found[0], "revoke")
+    assert _refused(lambda: _decide(lake, twin, "approve")) == "already_decided"
+    assert {r["status"] for r in store.example_rows(lake, SPACE)} == {"revoked", "candidate"}
+    assert _decide(lake, twin, "revoke")["status"] == "revoked"
+
+
+def test_the_same_statement_is_told_by_what_it_returns() -> None:
+    from dms_executor.fde_onboard import _flat
+
+    base = "SELECT region AS r, SUM(amount) AS s FROM bronze.orders GROUP BY region ORDER BY s DESC"
+    same = "select region, sum(amount) as total /* x */ from bronze.orders group by region"
+    assert _flat(base) == _flat(f"{same} ORDER BY total DESC")
+    assert _flat(base) != _flat(f"{same} ORDER BY region DESC")
+    assert _flat("SELECT a AS a FROM t") != _flat("SELECT b AS b FROM t")
+    assert _flat("SELECT (((") == "select ((("
+
+
+def test_a_revoked_question_does_not_return_with_other_punctuation(lake: Path, wire: Wire) -> None:
+    first = _ask_questions(lake, wire, Q_COUNT)["items"][0]["id"]
+    _decide(lake, first, "revoke")
+    again = _ask_questions(lake, wire, (Q_COUNT[0].rstrip("?") + " !", Q_COUNT[1]))
+    assert (again["items"], again["dropped"]) == ([], {"already_decided": 1})
+
+
+def test_an_approved_statement_is_not_proposed_again_in_other_words(lake: Path, wire: Wire) -> None:
+    """Else ``--measure`` grades an ask that is shown its own answer as an example."""
+    first = _ask_questions(lake, wire, Q_COUNT)["items"][0]["id"]
+    _decide(lake, first, "approve")
+    again = _ask_questions(lake, wire, ("What is the number of orders?", Q_COUNT[1] + "\n"))
+    assert (again["items"], again["dropped"]) == ([], {"already_decided": 1})
 
 
 def test_an_import_row_is_not_decided_here(lake: Path) -> None:
@@ -550,7 +692,10 @@ def test_every_draft_is_either_kept_or_counted(lake: Path, wire: Wire) -> None:
 
     many = [(f"Question {n}?", Q_COUNT[1]) for n in range(25)]
     capped = _ask_questions(lake, wire, *many)
-    assert capped["drafted"] == len(capped["items"]) == 20
+    assert (capped["drafted"], len(capped["items"])) == (25, 20)
+    assert capped["dropped"] == {"over_limit": 5}
+    twice = _ask_questions(lake, wire, Q_SUM, Q_SUM)
+    assert (twice["drafted"], len(twice["items"]), twice["dropped"]) == (2, 1, {"duplicate": 1})
 
     none = _ask_questions(lake, wire, ("Drop it", "DROP TABLE bronze.orders"))
     assert (none["status"], none["reason"]) == ("refused", "nothing_survived_checks")
@@ -638,6 +783,35 @@ def test_a_kept_mapping_is_a_proposed_note(
     assert (after["status"], after["reason"]) == ("refused", "nothing_survived_checks")
     monkeypatch.delenv("OPENVAULT_URL")
     assert "Kuala Lumpur" in sk.knowledge_prompt(ask, space_id=SPACE, warehouse=lake)
+
+
+def test_a_mapping_the_steward_replaced_is_not_proposed_again(lake: Path, wire: Wire) -> None:
+    from dms_executor import space_knowledge as sk
+
+    wire.replies["ValuesDraft"] = same_values
+    first = _run("values", lake, _pack(lake)["sha256"])["items"]
+    note = first[0]["note_id"]
+    sk.approve_note(note_id=note, actor="s", path=lake)
+    new = sk.revise_note(note_id=note, body="KL is another place here", actor="s", path=lake)
+    sk.approve_note(note_id=new["note_id"], actor="s", path=lake)
+    again = _run("values", lake, _pack(lake)["sha256"])
+    assert again["dropped"] == {"already_decided": 1}
+    assert [i["note_id"] for i in again["items"]] == [i["note_id"] for i in first[1:]]
+
+
+def test_every_value_group_is_kept_or_counted(
+    lake: Path, wire: Wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reply(body: dict[str, Any]) -> dict[str, Any]:
+        first = same_values(body)["decisions"][0]
+        return {"decisions": [first, first, {**first, "same": False}]}
+
+    wire.replies["ValuesDraft"] = reply
+    out = _run("values", lake, _pack(lake)["sha256"])
+    assert (len(out["items"]), out["dropped"]) == (1, {"duplicate": 2, "not_answered": 2})
+    monkeypatch.setattr(_fo(), "MAX_GROUPS", 1)
+    out = _run("values", lake, _pack(lake)["sha256"])
+    assert (len(out["items"]), out["dropped"]) == (1, {"duplicate": 2, "over_limit": 2})
 
 
 @pytest.mark.parametrize("reason", ["space_knowledge_off", "no_value_groups"])

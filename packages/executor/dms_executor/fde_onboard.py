@@ -9,9 +9,9 @@ Custody, stated plainly:
 
 - The digest is a plain sha256 of request bodies. It is not a signature
   (CLAUDE.md rule 2) and not a hash chain (rule 3).
-- Headers are not covered.
-- Other DMS model calls (asks, ``--advice``, review "need", estate drafts) are
-  not covered.
+- What it leaves out is ``_NOT_COVERED``, and every manifest says it. The model
+  ranking of join candidates and ``/data/compile`` send cell values, so they are
+  held while the flag is on.
 - A table or column name could itself be a customer value. A person sees every
   name before confirming.
 
@@ -24,15 +24,21 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import duckdb
+import httpx
 from pydantic import BaseModel, ConfigDict
+from sqlglot import exp, parse_one
+from sqlglot.errors import SqlglotError
 
 from dms_executor import onto_propose as op
+from dms_executor.demo_warehouse import SERVING_DIALECT
 
 PROMPTS = Path(__file__).resolve().parents[3] / "prompts" / "fde_onboard"
 MAX_QUESTIONS = 20
@@ -41,8 +47,14 @@ STEPS = ("ontology", "questions", "values")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _NOT_COVERED = (
     "--measure asks each kept question through POST /v1/chat/ask, "
-    "which sends the product's own ask prompts."
+    "which sends the product's own ask prompts.",
+    "Where the bytes go: the server's OPENVAULT_URL, the request headers, and the provider "
+    "OpenVault picks.",
+    'Other DMS model calls: asks, --advice, review "need", estate drafts.',
 )
+#: One question gets one row and one decision, also when two runs or two stewards meet.
+#: ponytail: per process. Two API workers need a unique key in the store.
+_DECIDE = threading.Lock()
 
 
 class PackRefused(ValueError):
@@ -98,10 +110,15 @@ def enabled() -> bool:
 
 
 def canonical(value: Any) -> bytes:
-    """The bytes httpx sends for ``value``. No key sorting."""
+    """The bytes of the manifest itself. No key sorting."""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )
+
+
+def _wire(body: Mapping[str, Any]) -> bytes:
+    """The bytes the installed httpx sends for ``body``: its JSON spacing changed at 0.28."""
+    return httpx.Request("POST", "http://openvault", json=body).content
 
 
 def _sha(data: bytes) -> str:
@@ -112,9 +129,10 @@ def _sha(data: bytes) -> str:
 def _serving() -> Iterator[None]:
     from dms_executor.lake_registry import SERVING_ERRORS
 
+    unread: tuple[type[Exception], ...] = (*SERVING_ERRORS, duckdb.Error)
     try:
         yield
-    except SERVING_ERRORS as exc:
+    except unread as exc:
         raise PackRefused("serving_unavailable") from exc
 
 
@@ -143,6 +161,12 @@ def _build(
     if any("'" in c["type"] for t in context["tables"] for c in t["columns"]):
         raise PackRefused("type_holds_values")
 
+    from dms_executor.space_ontology import PROVENANCE_COLUMNS
+
+    for table in context["tables"]:  # DMS's own load columns answer no business question
+        table["columns"] = [c for c in table["columns"] if c["name"] not in PROVENANCE_COLUMNS]
+    asked = json.dumps(context, sort_keys=True)
+
     version = (PROMPTS / "VERSION").read_text(encoding="utf-8").strip()
     prompts = {
         name: (PROMPTS / name).read_text(encoding="utf-8").strip()
@@ -150,7 +174,7 @@ def _build(
     }
     steps: dict[str, tuple[list[Any], type[BaseModel]]] = {
         "questions": (
-            [SystemMessage(prompts["questions.md"]), HumanMessage(content)],
+            [SystemMessage(prompts["questions.md"]), HumanMessage(asked)],
             QuestionsDraft,
         )
     }
@@ -163,14 +187,14 @@ def _build(
 
         con = connect_serving(warehouse)
         try:
-            groups = value_groups(con, context, space_id=space_id)[:MAX_GROUPS]
+            groups = value_groups(con, context, space_id=space_id)
         finally:
             con.close()
         if not groups:
             skipped["values"] = "no_value_groups"
         else:
             payload = json.dumps(
-                {"value_groups": [outgoing(g) for g in groups]},
+                {"value_groups": [outgoing(g) for g in groups[:MAX_GROUPS]]},
                 ensure_ascii=False,
                 sort_keys=True,
             )
@@ -187,7 +211,7 @@ def _build(
         {"step": step, "sha256": _sha(raw), "bytes": len(raw), "body": body}
         for step in STEPS
         for body in bodies.get(step, [])
-        for raw in (canonical(body),)
+        for raw in (_wire(body),)
     ]
     doc = {
         "format": "fde_send/2",
@@ -198,7 +222,7 @@ def _build(
         },
         "sends": sends,
         "skipped": skipped,
-        "not_covered": [_NOT_COVERED],
+        "not_covered": list(_NOT_COVERED),
     }
     return doc, steps, {g["group_id"]: g for g in groups}
 
@@ -215,7 +239,7 @@ def _client(allowed: set[str]) -> Any:
     from ao_vendor.llm import ov_client
 
     def transport(url: str, headers: dict[str, str], body: dict[str, Any]) -> Any:
-        if _sha(canonical(body)) not in allowed:
+        if _sha(_wire(body)) not in allowed:
             raise ov_client.AoLlmError("send_not_confirmed")
         return ov_client.default_transport(url, headers, body)
 
@@ -308,50 +332,85 @@ def _questions(
     """Check each drafted statement on the lake and store the survivors ``candidate``."""
     from dms_executor.fde_onboard_checks import question_reason
     from dms_executor.semantic_import import store
-    from dms_executor.verified_queries import normalize_verified_question
 
-    drafts = reply.questions[:MAX_QUESTIONS] if reply else []
+    drafts = reply.questions if reply else []
     items: list[dict[str, Any]] = []
     dropped: Counter[str] = Counter()
-    for draft in drafts:
+    if len(drafts) > MAX_QUESTIONS:
+        dropped["over_limit"] = len(drafts) - MAX_QUESTIONS
+    for draft in drafts[:MAX_QUESTIONS]:
         text = draft.question.strip()
-        key = normalize_verified_question(text)
-        same = [
-            row
-            for row in store.example_rows(warehouse, space_id)
-            if normalize_verified_question(row["question"]) == key
-        ]
-        if any(row["status"] != "candidate" for row in same):
-            dropped["already_decided"] += 1
-            continue
         code, statement, rows = question_reason(
             draft.sql, space_id=space_id, warehouse=warehouse, grantable=set(tables)
         )
         if code:
             dropped[code] += 1
             continue
-        asset_id = next(
-            (
-                row["asset_id"]
-                for row in same
-                if row["sql"] == statement and row["provenance"].startswith(store.ONBOARD_PREFIX)
-            ),
-            "",
-        )
-        if not asset_id:
-            try:
-                (asset_id,) = store.write_examples(
-                    [{"question": text, "sql": statement}],
-                    space_id=space_id,
-                    warehouse=warehouse,
-                    actor=actor,
-                    provenance=store.ONBOARD_PREFIX + version,
-                )
-            except ValueError as exc:
-                dropped[str(exc)] += 1
+        with _DECIDE:
+            stored = store.example_rows(warehouse, space_id, strict=True)
+            if _decided(stored, text) or any(
+                # approved SQL reaches asks as an example: the same SQL in other words
+                # would be measured against its own answer
+                row["status"] == "approved" and _flat(row["sql"]) == _flat(statement)
+                for row in stored
+            ):
+                dropped["already_decided"] += 1
                 continue
+            asset_id = next(
+                (
+                    row["asset_id"]
+                    for row in stored
+                    if _key(row["question"]) == _key(text)
+                    and row["sql"] == statement
+                    and row["provenance"].startswith(store.ONBOARD_PREFIX)
+                ),
+                "",
+            )
+            if asset_id in {item["id"] for item in items}:
+                dropped["duplicate"] += 1
+                continue
+            if not asset_id:
+                try:
+                    (asset_id,) = store.write_examples(
+                        [{"question": text, "sql": statement}],
+                        space_id=space_id,
+                        warehouse=warehouse,
+                        actor=actor,
+                        provenance=store.ONBOARD_PREFIX + version,
+                    )
+                except ValueError as exc:
+                    dropped[str(exc)] += 1
+                    continue
         items.append({"id": asset_id, "question": text, "sql": statement, "rows": rows})
     return {**_result(items, dropped, failed), "drafted": len(drafts)}
+
+
+def _key(question: str) -> str:
+    from dms_executor.verified_queries import normalize_verified_question
+
+    return normalize_verified_question(question).rstrip(" ?.!")
+
+
+def _flat(sql: str) -> str:
+    """The statement without its output names, comments and layout."""
+    try:
+        root = parse_one(sql, read=SERVING_DIALECT)
+    except SqlglotError:  # an imported example may be in another dialect
+        return " ".join(sql.split()).rstrip("; ").casefold()
+    if isinstance(root, exp.Select):
+        names = [item.alias.casefold() for item in root.expressions]
+        order = root.args.get("order")
+        for key in order.expressions if order else ():
+            col = key.this
+            if isinstance(col, exp.Column) and not col.table and col.name.casefold() in names:
+                col.replace(exp.Literal.number(names.index(col.name.casefold()) + 1))
+        root.set("expressions", [item.unalias() for item in root.expressions])
+    return root.sql(dialect=SERVING_DIALECT, comments=False).casefold()
+
+
+def _decided(stored: Sequence[Mapping[str, Any]], question: str) -> bool:
+    """A steward already approved or revoked this question, whatever its SQL was."""
+    return any(r["status"] != "candidate" and _key(r["question"]) == _key(question) for r in stored)
 
 
 def _values(
@@ -367,14 +426,25 @@ def _values(
     from dms_executor.fde_onboard_checks import note_body
     from dms_executor.space_knowledge import list_notes, propose_note
 
-    notes = {n["body"]: n for n in list_notes(space_id=space_id, path=warehouse)}
+    stored = list_notes(space_id=space_id, path=warehouse, include_revoked=True)
+    # revoked is decided too: the steward replaced that note with another
+    decided = {n["body"] for n in stored if n["status"] == "approved" or n["revoked_at"]}
+    notes = {n["body"]: n for n in stored if n["body"] not in decided}
     items: list[dict[str, Any]] = []
     dropped: Counter[str] = Counter()
+    sent = dict(list(groups.items())[:MAX_GROUPS])
+    if reply and len(groups) > len(sent):
+        dropped["over_limit"] = len(groups) - len(sent)
+    answered: set[str] = set()
     for decision in reply.decisions if reply else []:
-        group = groups.get(decision.group_id)
+        group = sent.get(decision.group_id)
         if group is None:
             dropped["unknown_group"] += 1
             continue
+        if decision.group_id in answered:
+            dropped["duplicate"] += 1
+            continue
+        answered.add(decision.group_id)
         if not decision.same:
             dropped["model_says_distinct"] += 1
             continue
@@ -382,10 +452,10 @@ def _values(
         if code:
             dropped[code] += 1
             continue
-        note = notes.get(body)
-        if note is not None and note["status"] == "approved":
+        if body in decided:
             dropped["already_decided"] += 1
             continue
+        note = notes.get(body)
         if note is None:
             try:
                 note = propose_note(space_id=space_id, body=body, actor=actor, path=warehouse)
@@ -402,6 +472,8 @@ def _values(
                 "spellings": len(group["members"]),
             }
         )
+    if reply and len(sent) > len(answered):
+        dropped["not_answered"] = len(sent) - len(answered)
     return _result(items, dropped, failed)
 
 
@@ -416,11 +488,11 @@ def decide_question(
 ) -> dict[str, Any]:
     """A steward's approve or revoke of one onboarding question."""
     from dms_executor.fde_onboard_checks import question_reason
-    from dms_executor.semantic_import import flags, store
+    from dms_executor.semantic_import import store
 
     status = {"approve": "approved", "revoke": "revoked"}[decision]
     with _serving():
-        rows = store.example_rows(warehouse, space_id)
+        rows = store.example_rows(warehouse, space_id, strict=True)
         row = next((r for r in rows if r["asset_id"] == asset_id), None)
         if row is None or not row["provenance"].startswith(store.ONBOARD_PREFIX):
             raise PackRefused("question_not_found")
@@ -433,12 +505,30 @@ def decide_question(
             )
             if code:
                 raise PackRefused(code)
-        if not store.set_example_status(
-            asset_id, space_id=space_id, status=status, actor=actor, warehouse=warehouse
-        ):
-            raise PackRefused("question_not_pending")
+        with _DECIDE:
+            if status == "approved" and _decided(
+                store.example_rows(warehouse, space_id, strict=True), row["question"]
+            ):
+                raise PackRefused("already_decided")
+            if not store.set_example_status(
+                asset_id, space_id=space_id, status=status, actor=actor, warehouse=warehouse
+            ):
+                raise PackRefused("question_not_pending")
     return {
         "asset_id": asset_id,
         "status": status,
-        "used_in_answers": status == "approved" and flags.enabled(),
+        "used_in_answers": status == "approved" and _asks_read_examples(),
     }
+
+
+def _asks_read_examples() -> bool:
+    """The answer path that is on shows approved import examples to the model."""
+    from dms_executor import plain_levers, plain_path
+    from dms_executor.semantic_import import flags
+    from dms_executor.verified_queries import feedback_examples_enabled, vq_rag_enabled
+
+    if not flags.enabled():
+        return False
+    if plain_path.enabled():
+        return plain_levers.vq_enabled()
+    return vq_rag_enabled() or feedback_examples_enabled()

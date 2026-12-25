@@ -74,13 +74,13 @@ def _ask(sql: str, lake: Path, grantable: set[str] = GRANTS) -> tuple[str | None
     return checks.question_reason(sql, space_id=SPACE, warehouse=lake, grantable=grantable)
 
 
-def _mark(column: str) -> None:
+def _mark(name: str, **more: str) -> None:
     ontology_data_store().store_proposal(
         {
             "status": "proposed",
             "served": False,
             "source": "test",
-            "pii": [{"name": column}],
+            "pii": [{"name": name, **more}],
         },
         created_by="steward",
         space_id=SPACE,
@@ -132,11 +132,162 @@ def test_not_one_select(sql: str, lake: Path) -> None:
         "SELECT status, 1 * 1 AS v, v AS w, SUM(amount) AS s FROM bronze.orders "
         "GROUP BY status HAVING status = w",
         "SELECT status FROM bronze.orders INTERSECT SELECT 1 * 1 AS v FROM bronze.orders",
+        # NULLIF is a divide guard only under a division, and never picks what is counted.
+        "SELECT COUNT(NULLIF(status, 0)) AS n FROM bronze.orders",
+        "SELECT AVG(NULLIF(status, 0)) AS n FROM bronze.orders",
+        "SELECT COUNT(amount / NULLIF(status, 0)) AS n FROM bronze.orders",
+        # DuckDB also reads an output through the reserved name ``alias``.
+        "SELECT SUM(amount) AS s, 1 * 1 AS v FROM bronze.orders WHERE status = alias.v",
+        "SELECT status, 1 * 1 AS v, SUM(amount) AS s FROM bronze.orders "
+        "GROUP BY status HAVING status = alias.v",
+        # A stand-in for a missing value moves rows into a real group.
+        "SELECT COALESCE(status, 1) AS g, COUNT(*) AS n FROM bronze.orders GROUP BY 1",
+        "SELECT COALESCE(status, 0) AS g, COUNT(*) AS n FROM bronze.orders GROUP BY 1",
+        "SELECT SUM(COALESCE(amount, 5)) AS s FROM bronze.orders",
+        # A rate that is nowhere in the data.
+        "SELECT SUM(amount * 1.06) AS with_tax FROM bronze.orders",
+        # Which row an OFFSET skips to cannot be proved when rows tie.
+        "SELECT status, COUNT(*) AS n FROM bronze.orders GROUP BY 1 ORDER BY n LIMIT 1 OFFSET 1",
+        "SELECT SUM(amount * ROUND(status * 0.2)) AS s FROM bronze.orders",
     ],
 )
 def test_literal_value(sql: str, lake: Path) -> None:
     why, _ran, rows = _ask(sql, lake)
     assert (why, rows) == ("literal_value", [])
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "status = amount / amount",
+        "status = CAST(paid IS NOT NULL AS INTEGER)",
+        "status IS DISTINCT FROM (status - status)",
+        "status IN (SELECT status FROM bronze.orders) AND status = -status",
+    ],
+)
+def test_a_constant_computed_from_columns_picks_no_rows(where: str, lake: Path) -> None:
+    why, _ran, rows = _ask(f"SELECT COUNT(*) AS n FROM bronze.orders WHERE {where}", lake)
+    assert (why, rows) == ("computed_comparison", [])
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) AS n FROM bronze.orders WHERE order_date <= CURRENT_DATE",
+        "SELECT COUNT(*) AS n FROM bronze.orders WHERE order_date <= today()",
+        "SELECT COUNT(*) AS n FROM bronze.orders WHERE order_date <= now()",
+        "SELECT COUNT(*) AS n FROM bronze.orders WHERE status = FLOOR(PI())",
+        "SELECT COUNT(*) AS n FROM bronze.orders WHERE status = len([paid, paid])",
+        # One call over one chunk cannot be interrupted: this one ran 45 s past a 2 s limit.
+        "SELECT MAX(levenshtein(repeat(region, customer_id), repeat(region, customer_id))) AS n "
+        "FROM bronze.customers",
+        "SELECT MAX(length(region || region)) AS n FROM bronze.customers",
+        "SELECT arg_max(region, tier) AS r FROM bronze.customers",
+    ],
+)
+def test_only_listed_functions_run(sql: str, lake: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def ran(*_a: Any) -> Any:
+        raise AssertionError("the statement ran")
+
+    monkeypatch.setattr(checks, "_run", ran)
+    assert _ask(sql, lake)[::2] == ("unsupported_function", [])
+
+
+def test_a_bookkeeping_column_is_not_an_answer(lake: Path) -> None:
+    for sql in (
+        "SELECT _src, COUNT(*) AS n FROM bronze.shops GROUP BY _src",
+        "SELECT _src AS batch, COUNT(*) AS n FROM bronze.shops GROUP BY 1",
+        "SELECT * FROM (SELECT region, _src FROM bronze.shops) t",
+    ):
+        assert _ask(sql, lake)[::2] == ("provenance_column", []), sql
+
+
+@pytest.fixture(scope="module")
+def ranked(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    path = tmp_path_factory.mktemp("fde_ties") / "lake.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(
+        "CREATE TABLE bronze.sales AS SELECT * FROM (VALUES (1, 7, 'web', 50), (2, 8, 'store', 50),"
+        " (3, 9, 'phone', 50), (4, 7, 'fax', 10)) t(sale_no, customer_id, channel, amount)"
+    )
+    con.execute(
+        "CREATE TABLE bronze.customers AS SELECT * FROM (VALUES (7, 'Ada Lovelace'),"
+        " (8, 'Bob Stone'), (9, 'Cy Young')) t(customer_id, customer_name)"
+    )
+    con.close()
+    return path
+
+
+RANKED = {"bronze.sales", "bronze.customers"}
+BY_CHANNEL = (
+    "SELECT channel, SUM(amount) AS revenue FROM bronze.sales GROUP BY channel ORDER BY revenue"
+)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"{BY_CHANNEL} DESC LIMIT 1",
+        f"WITH t AS ({BY_CHANNEL} DESC LIMIT 2) SELECT * FROM t",
+        f"WITH t AS ({BY_CHANNEL}) SELECT * FROM t ORDER BY revenue DESC LIMIT 2",
+    ],
+)
+def test_a_tie_at_the_limit_is_dropped(sql: str, ranked: Path) -> None:
+    assert _ask(sql, ranked, RANKED)[::2] == ("tie_at_limit", [])
+
+
+def test_distinct_on_names_one_winner_of_a_tie(ranked: Path) -> None:
+    sql = "SELECT DISTINCT ON (channel) channel, sale_no FROM bronze.sales ORDER BY channel"
+    assert _ask(sql, ranked, RANKED)[::2] == ("tie_at_limit", [])
+
+
+def test_a_limit_with_no_tie_at_its_cutoff_is_kept(ranked: Path) -> None:
+    three = [{"channel": c, "revenue": 50} for c in ("phone", "store", "web")]
+    why, _ran, rows = _ask(f"{BY_CHANNEL} DESC LIMIT 3", ranked, RANKED)
+    assert why is None and sorted(rows, key=lambda r: r["channel"]) == three
+    assert _ask(f"{BY_CHANNEL} DESC, channel LIMIT 1", ranked, RANKED)[2] == three[:1]
+    # the tied rows show the same thing, so which one was picked cannot matter
+    same = "SELECT amount FROM bronze.sales ORDER BY amount DESC LIMIT 2"
+    assert _ask(same, ranked, RANKED)[2] == [{"amount": 50}, {"amount": 50}]
+
+
+def test_top_customers_by_id_is_kept_and_by_name_is_personal(ranked: Path) -> None:
+    sql = (
+        "SELECT customer_id AS customer_id, SUM(amount) AS revenue FROM bronze.sales "
+        "GROUP BY {key} ORDER BY revenue DESC LIMIT 1"
+    )
+    for key in ("customer_id", "1"):
+        why, _ran, rows = _ask(sql.format(key=key), ranked, RANKED)
+        assert (why, rows) == (None, [{"customer_id": 7, "revenue": 60}]), key
+    named = "SELECT customer_name, COUNT(*) AS n FROM bronze.customers GROUP BY customer_name"
+    assert _ask(named, ranked, RANKED)[0] == "personal_output"
+
+
+def test_rows_that_differ_between_two_runs_are_unstable(
+    ranked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = iter([[{"n": 4}], [{"n": 5}]])
+    monkeypatch.setattr(checks, "_run", lambda *_a: (None, next(replies)))
+    sql = "SELECT COUNT(*) AS n FROM bronze.sales"
+    assert _ask(sql, ranked, RANKED)[::2] == ("unstable_result", [])
+
+
+def test_a_float_total_is_kept_on_every_run(tmp_path: Path) -> None:
+    path = tmp_path / "floats.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(
+        "CREATE TABLE bronze.freight AS SELECT i AS line_no, i % 4 AS lane,"
+        " (hash(i) % 50000 / 100.0)::DOUBLE AS freight FROM range(1000000) t(i)"
+    )
+    con.execute("CREATE TABLE bronze.two AS SELECT * FROM (VALUES (0.1::DOUBLE), (0.2)) t(x)")
+    con.close()
+    grants = {"bronze.freight", "bronze.two"}
+    by_lane = "SELECT lane, SUM(freight) AS s FROM bronze.freight GROUP BY lane ORDER BY lane"
+    for _ in range(12):
+        assert _ask(by_lane, path, grants)[0] is None
+    assert _ask("SELECT SUM(x) AS s FROM bronze.two", path, grants)[2] == [{"s": 0.3}]
 
 
 @pytest.mark.parametrize(
@@ -167,7 +318,7 @@ def test_unordered_limit(sql: str, lake: Path) -> None:
         ("SELECT shipment, COUNT(*) AS n FROM bronze.shops GROUP BY shipment", "value_split"),
         ("SELECT SUM(CAST(region AS INTEGER)) AS s FROM bronze.customers", "no_parseable_value"),
         # INT64 overflow: it parses, binds and plans, and fails only when it runs.
-        ("SELECT MAX(id * 9223372036854775807) AS m FROM bronze.big", "execution_error"),
+        ("SELECT MAX(id * 1000000000000000000) AS m FROM bronze.big", "execution_error"),
         ("SELECT customer_id FROM bronze.customers WHERE customer_id < customer_id", "no_rows"),
         ("SELECT order_id FROM bronze.orders", "too_many_rows"),
         ("SELECT SUM(nothing) AS s FROM bronze.orders", "no_value"),
@@ -230,6 +381,27 @@ def test_drop_codes(sql: str, code: str, lake: Path) -> None:
             "FROM bronze.orders GROUP BY 1) SELECT MAX(mean) AS top, SUM(n) AS n FROM t",
             [{"top": 30.0, "n": 60}],
         ),
+        (
+            "SELECT year(order_date) AS y, COUNT(*) AS n FROM bronze.orders "
+            "WHERE CAST(order_date AS TIMESTAMP) = order_date AND order_id IS NOT NULL "
+            "GROUP BY 1 HAVING SUM(amount * status) > SUM(amount)",
+            [{"y": 2026, "n": 60}],
+        ),
+        (
+            "SELECT SUM(CASE WHEN paid AND NOT voided THEN amount END) / 100 AS hundreds,"
+            " SUM(COALESCE(nothing, 0)) AS none FROM bronze.orders",
+            [{"hundreds": 8.7, "none": 0}],
+        ),
+        (
+            "WITH t AS (SELECT status, SUM(amount) AS s, COUNT(*) AS n FROM bronze.orders "
+            "GROUP BY status) SELECT status, ROUND(1.0 * s / NULLIF(n, 0), 1) AS mean FROM t "
+            "ORDER BY status",
+            [{"status": 1, "mean": 29.0}, {"status": 2, "mean": 30.0}],
+        ),
+        (
+            "SELECT MAX(date_diff('day', order_date, order_date)) AS days FROM bronze.orders",
+            [{"days": 0}],
+        ),
     ],
 )
 def test_kept_statements_return_their_rows(
@@ -254,12 +426,125 @@ def test_personal_output(sql: str, lake: Path) -> None:
     assert (why, rows) == ("personal_output", [])
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT c.region FROM bronze.customers AS c(customer_id, region, customer_name, email)",
+        "SELECT region AS r, COUNT(*) AS n FROM bronze.customers AS c(customer_id, region) "
+        "GROUP BY region",
+    ],
+)
+def test_a_renamed_personal_column_is_still_personal(sql: str, lake: Path) -> None:
+    assert _ask(sql, lake)[::2] == ("personal_output", [])
+
+
+@pytest.fixture(scope="module")
+def text_lake(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    path = tmp_path_factory.mktemp("fde_text") / "lake.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute(
+        "CREATE TABLE bronze.calls AS SELECT i AS id,"
+        " CASE WHEN i % 500 = 0 THEN 'called Siti Aminah ' || i ELSE 'ok ' || i END AS notes,"
+        " CASE WHEN i % 2 = 0 THEN 'met Siti Aminah today' ELSE 'fine' END AS remarks,"
+        " CASE WHEN i % 2 = 0 THEN 'Ada Lovelace' ELSE 'AL' END AS \"cust.kod\""
+        " FROM range(20000) t(i)"
+    )
+    wide = ", ".join(f"{n} AS c{n}" for n in range(70))
+    con.execute(f"CREATE TABLE bronze.wide AS SELECT {wide}, 'ada@example.com' AS email")
+    con.close()
+    return path
+
+
+TEXT = {"bronze.calls", "bronze.wide"}
+
+
+def test_a_name_anywhere_in_free_text_is_personal_every_time(text_lake: Path) -> None:
+    for sql in (
+        "SELECT notes AS x FROM bronze.calls ORDER BY notes LIMIT 3",
+        "SELECT remarks AS x, COUNT(*) AS n FROM bronze.calls GROUP BY remarks",
+        # past the 60 columns a draft is shown
+        "SELECT MAX(email) AS x FROM bronze.wide",
+    ):
+        for _ in range(5):
+            assert _ask(sql, text_lake, TEXT)[::2] == ("personal_output", []), sql
+
+
+def test_a_steward_mark_holds_on_a_column_whose_name_has_a_dot(text_lake: Path) -> None:
+    sql = 'SELECT "cust.kod" AS x, COUNT(*) AS n FROM bronze.calls GROUP BY "cust.kod"'
+    assert _ask(sql, text_lake, TEXT)[0] is None
+
+    def folds() -> list[str]:
+        from dms_executor.demo_warehouse import connect_serving
+        from dms_executor.onto_propose import _context, _schema
+
+        con = connect_serving(text_lake)
+        try:
+            context = _context(con, _schema(con, ["bronze.calls"]))
+            return [g["column"] for g in checks.value_groups(con, context, space_id=SPACE)]
+        finally:
+            con.close()
+
+    assert folds() == ["cust.kod"]
+    _mark("bronze.calls.cust.kod")
+    assert _ask(sql, text_lake, TEXT)[::2] == ("personal_output", [])
+    assert folds() == []
+
+
 def test_a_steward_mark_makes_a_harmless_column_personal(lake: Path) -> None:
     sql = "SELECT MAX(tier) AS top FROM bronze.customers"
     assert _ask(sql, lake)[2] == [{"top": "iron"}]
     _mark("bronze.customers.tier")
     assert _ask(sql, lake)[0] == "personal_output"
     assert _ask("SELECT COUNT(*) AS n FROM bronze.customers", lake)[2] == [{"n": 3}]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": "bronze.customers.tier"},
+        {"name": "customers.tier"},
+        {"name": "bronze.customers.tier", "table": "bronze.customers", "column": "tier"},
+        {"name": "tier", "table": "bronze.customers"},
+        {"name": "tier", "table": "customers"},
+    ],
+)
+def test_a_steward_mark_holds_its_own_table_only(payload: dict[str, str], tmp_path: Path) -> None:
+    lake = tmp_path / "two.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    for table in ("customers", "products"):
+        con.execute(f"CREATE TABLE bronze.{table} AS SELECT 'gold' AS tier, 1 AS id")
+    con.close()
+    both = {"bronze.customers", "bronze.products"}
+    _mark(payload["name"], **{k: v for k, v in payload.items() if k != "name"})
+    marked = _ask("SELECT MAX(tier) AS top FROM bronze.customers", lake, both)
+    other = _ask("SELECT MAX(tier) AS top FROM bronze.products", lake, both)
+    assert marked[::2] == ("personal_output", [])
+    assert other[::2] == (None, [{"top": "gold"}])
+
+
+def test_a_mark_that_names_no_table_holds_every_table(lake: Path) -> None:
+    _mark("tier")
+    assert _ask("SELECT MAX(tier) AS top FROM bronze.customers", lake)[0] == "personal_output"
+
+
+def test_a_whole_date_is_kept_under_any_column_name(tmp_path: Path) -> None:
+    lake = tmp_path / "days.duckdb"
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA bronze")
+    con.execute("CREATE TABLE bronze.sales AS SELECT DATE '2026-01-05' AS posted, 3 AS qty")
+    con.execute(
+        "CREATE TABLE bronze.employees AS SELECT DATE '1990-01-05' AS dob, DATE '1990-01-05' AS d"
+    )
+    con.close()
+    both = {"bronze.sales", "bronze.employees"}
+    sql = "SELECT posted AS posted, SUM(qty) AS n FROM bronze.sales GROUP BY posted"
+    why, _ran, rows = _ask(sql, lake, both)
+    assert why is None and [str(r["posted"])[:10] for r in rows] == ["2026-01-05"]
+    for col in ("dob", "d"):
+        born = _ask(f"SELECT MAX({col}) AS x FROM bronze.employees", lake, both)
+        assert born[::2] == ("personal_output", []), col
 
 
 def test_unreadable_marks_make_every_column_personal(

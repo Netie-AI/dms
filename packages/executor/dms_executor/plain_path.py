@@ -2284,16 +2284,24 @@ def _clear(state: _Loop, sql: str) -> tuple[str, str | None, list[str]]:
 
 
 def clear_kept_sql(
-    sql: str, *, warehouse: Path, grantable: set[str], dialect: str | None, space_id: str | None
+    sql: str,
+    *,
+    warehouse: Path,
+    grantable: set[str],
+    dialect: str | None,
+    space_id: str | None,
+    lookup_names: bool = True,
 ) -> tuple[str, str | None]:
     """(statement to run, refusal) for SQL kept from an earlier run.
 
     The same ``_clear`` a freshly written statement passes, on the grants, links and data
     of now. Kept SQL is a file on disk: that it was checked once proves nothing today.
+    ``lookup_names=False`` allows a group by an id alone (dms#541: names may not be shown).
     """
     mapped = schema_map(
         warehouse, grantable, dialect=dialect, space_id=space_id, ontology_items=None
     )
+    mapped = {**mapped, "lookup_names": lookup_names}
     state = _Loop(
         question="",
         mapped=mapped,
@@ -2334,7 +2342,9 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     if join:
         return join, []
     state._pending_basis = bases
-    lookup = _lookup_name_reason(sql, state.mapped)
+    lookup = (
+        _lookup_name_reason(sql, state.mapped) if state.mapped.get("lookup_names", True) else None
+    )
     if lookup:
         return lookup, []
     return None, []

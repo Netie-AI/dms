@@ -30,7 +30,12 @@ after a person has read it, has the server send only those bodies
 (``POST /v1/spaces/{id}/onboard/{step}``). It does not ingest again. It writes
 ``proposal.json``, ``questions.json`` and ``values.json`` for the steps that ran.
 ``--measure`` then asks each kept question through ``POST /v1/chat/ask`` and
-writes totals only to ``measure.json``. The command never approves.
+writes totals only to ``measure.json``. It needs the DMS packages of this repo
+installed here. The command never approves.
+
+Each reply is written before the next call. A manifest that was sent is never
+overwritten: when the data moved, it is kept as ``send_manifest.<sha>.json``.
+``manifest.json`` lists files of an earlier run apart, as ``earlier_files``.
 
 Exit codes: 0 done, 2 waiting for confirmation, refused or measure incomplete
 (reason printed), 3 a needed flag is off, 4 usage, setup or HTTP error. No
@@ -44,6 +49,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -56,6 +62,7 @@ _MIME = {
     ".xls": "application/vnd.ms-excel",
 }
 STEPS = ("ontology", "questions", "values")
+_DECIMAL = re.compile(r"-?(0|[1-9]\d*)\.\d+")
 OUTCOMES = (
     "agrees",
     "abstained",
@@ -104,6 +111,9 @@ def run(
         print(f"ingest refused: HTTP {got.status_code} {_detail(got)}", file=sys.stderr)
         return 4
     ingested = got.json()
+    for bad in ingested.get("reasons") or []:
+        name, why = _plain(bad.get("file")), _plain(bad.get("reason"))
+        print(f"not loaded as a clean table: {name}: {why}", file=sys.stderr)
     res = client.post("/v1/ontology/data/propose", params={"space_id": space_id})
     if res.status_code == 404:
         print("DMS_ONTO_PROPOSE_AI is off on the server", file=sys.stderr)
@@ -140,9 +150,62 @@ def run(
     return 0
 
 
-def _show_manifest(client: Any, space_id: str, out: Path) -> int:
-    """Print what would be sent and the digest a person confirms. Sends nothing."""
-    res = client.get(f"/v1/spaces/{space_id}/onboard/manifest")
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _plain(text: Any) -> str:
+    """``text`` with every control, bidi and other unprintable character spelled out."""
+    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in str(text))
+
+
+def _ticks(text: str, least: int) -> str:
+    """A run of backticks longer than any in ``text``, so the text cannot close it."""
+    return "`" * max(least, 1 + max((len(run) for run in re.findall("`+", text)), default=0))
+
+
+def _code(text: Any) -> str:
+    """Inline code for text from a model or a file. ``|`` is escaped for the tables."""
+    body = _plain(text).replace("|", "\\|")
+    mark = _ticks(body, 1)
+    return f"{mark} {body} {mark}" if body else ""
+
+
+def _block(text: str, language: str) -> list[str]:
+    body = "\n".join(_plain(line.expandtabs(4)) for line in text.splitlines())
+    mark = _ticks(body, 3)
+    return [mark + language, body, mark]
+
+
+def _set_aside(out: Path) -> None:
+    """Keep a manifest that was sent under its own name before a new one is written."""
+    path, index = out / "send_manifest.json", out / "manifest.json"
+    if not (path.is_file() and index.is_file()):
+        return
+    try:
+        pack = json.loads(index.read_text(encoding="utf-8"))
+        sha = pack["files"].pop(path.name, None)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        # cannot tell if it was sent, so keep it
+        path.replace(out / f"send_manifest.{_sha(path)[:12]}.json")
+        return
+    if sha is None or sha != _sha(path):
+        return
+    kept = path.replace(out / f"send_manifest.{sha[:12]}.json")
+    pack["files"][kept.name] = sha
+    _write_json(index, pack)
+
+
+def _show_manifest(client: Any, space_id: str, out: Path, sent: list[str] | None = None) -> int:
+    """Print what would be sent and the digest a person confirms. Sends nothing.
+
+    ``sent`` names the steps this command already sent before the pack changed.
+    """
+    try:
+        res = client.get(f"/v1/spaces/{space_id}/onboard/manifest")
+    except Exception as exc:
+        print(f"manifest not read: {type(exc).__name__}", file=sys.stderr)
+        return 4
     if res.status_code != 200:
         print(f"manifest refused: HTTP {res.status_code} {_detail(res)}", file=sys.stderr)
         return 2 if res.status_code == 409 else 4
@@ -155,14 +218,21 @@ def _show_manifest(client: Any, space_id: str, out: Path) -> int:
     digest = hashlib.sha256(raw).hexdigest()
     out.mkdir(parents=True, exist_ok=True)
     path = out / "send_manifest.json"
+    if path.is_file() and path.read_bytes() != raw:
+        _set_aside(out)
     path.write_bytes(raw)
     if digest != reply["sha256"]:
         print(f"{path} does not hash to the server's sha256. Do not confirm it.", file=sys.stderr)
         return 4
     context = json.loads(doc["sends"][0]["body"]["messages"][1]["content"])
-    print("Nothing was sent to a model. These tables and columns would be:")
-    for table in context["tables"]:
-        print(f"  {table['table']}: {', '.join(c['name'] for c in table['columns'])}")
+    if sent:
+        print(f"Already sent under the confirmed sha256: {', '.join(sent)}.")
+        print("The data or a setting changed since. The rest was not sent. It would name:")
+    else:
+        print("Nothing was sent to a model. These tables and columns would be:")
+    for table in context["tables"]:  # quoted, so no name can look like two or like a line
+        names = [_plain(json.dumps(c["name"], ensure_ascii=False)) for c in table["columns"]]
+        print(f"  {_plain(table['table'])}: {', '.join(names)}")
     for step in STEPS:
         sends = sum(1 for s in doc["sends"] if s["step"] == step)
         if sends:
@@ -187,7 +257,21 @@ def _confirmed(
     only: list[str],
     measure: bool,
 ) -> int:
+    if measure:
+        missing = _grader_missing()
+        if missing:
+            print(f"--measure needs the DMS packages here: no module {missing}", file=sys.stderr)
+            return 4
+    made = not out.exists()
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"--out cannot be used: {type(exc).__name__} {out}", file=sys.stderr)
+        return 4
     replies: dict[str, dict[str, Any]] = {}
+    written: list[Path] = []
+    stopped = ""
+    changed = False
     code = 0
     for step in (s for s in STEPS if s in only):
         try:
@@ -195,55 +279,66 @@ def _confirmed(
                 f"/v1/spaces/{space_id}/onboard/{step}", json={"confirmed_sha256": digest}
             )
             status, detail = res.status_code, _detail(res)
+            reply = res.json() if status == 200 else {}
         except Exception as exc:  # a timeout must not lose the files of earlier steps
-            status, detail = 0, type(exc).__name__
+            stopped = f"{step}: no answer ({type(exc).__name__}). It may have been sent and stored."
+            print(f"{stopped} Check the Space before you run it again.", file=sys.stderr)
+            code = 4
+            break
         if status == 200:
-            replies[step] = res.json()
+            replies[step] = reply
+            written.append(_write_reply(out, step, reply))
             continue
-        if status == 404 and not replies:
+        if status == 404 and not replies and detail in ("", "Not Found"):
             print("DMS_FDE_ONBOARD is off on the server", file=sys.stderr)
-            return 3
+            code = 3
+            break
+        stopped = f"{step}: {detail or status}"
         print(f"{step} refused: HTTP {status} {detail}", file=sys.stderr)
-        if detail == "pack_changed":
-            code = _show_manifest(client, space_id, out)
-        else:
-            code = 2 if status == 409 else 4
+        changed = detail == "pack_changed"
+        code = 2 if status == 409 else 4
         break
     if not replies:
+        if changed:
+            code = _show_manifest(client, space_id, out)
+        if made and not any(out.iterdir()):
+            out.rmdir()
         return code
 
-    out.mkdir(parents=True, exist_ok=True)
-    written = []
+    # the record of what was sent: the manifest that hashes to the confirmed digest
+    written += [p for p in sorted(out.glob("send_manifest*.json")) if _sha(p) == digest][:1]
+
+    def finish(measured: dict[str, Any] | None) -> Path:
+        done = [*written, out / "measure.json"] if measured is not None else written
+        review = out / "REVIEW.md"
+        review.write_text(
+            _review(
+                space_id,
+                {"ingested": "none in this run"},
+                replies.get("ontology") or {"status": "not run this time"},
+                None,
+                {
+                    **replies,
+                    "measure": measured,
+                    "stopped": stopped,
+                    "earlier": [p.name for p in _earlier(out, done)],
+                },
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        _write_manifest(out, space_id, [*done, review])
+        return review
+
+    review = finish(None)
     questions = replies.get("questions")
     measured = None
     if measure and questions is not None:
         measured = _measure(client, space_id, questions)
-    if "ontology" in replies:
-        written.append(_write_json(out / "proposal.json", replies["ontology"]))
-    if questions is not None:
-        # rows stay in memory: they are what --measure compares against
-        items = [{k: v for k, v in i.items() if k != "rows"} for i in questions["items"]]
-        written.append(_write_json(out / "questions.json", {**questions, "items": items}))
-    if "values" in replies:
-        written.append(_write_json(out / "values.json", replies["values"]))
-    if measured is not None:
-        written.append(_write_json(out / "measure.json", measured))
-    review = out / "REVIEW.md"
-    review.write_text(
-        _review(
-            space_id,
-            {"ingested": "none in this run"},
-            replies.get("ontology") or {"status": "not run this time"},
-            None,
-            {**replies, "measure": measured},
-        ),
-        encoding="utf-8",
-        newline="\n",
-    )
-    written.append(review)
-    if (out / "send_manifest.json").is_file():
-        written.append(out / "send_manifest.json")
-    _write_manifest(out, space_id, written)
+        _write_json(out / "measure.json", measured)
+        finish(measured)
+    if changed:
+        code = _show_manifest(client, space_id, out, list(replies))
 
     for step, reply in replies.items():
         line = f"{step}: {reply.get('status')} {reply.get('reason', '')}".rstrip()
@@ -264,6 +359,32 @@ def _confirmed(
             code = code or 2
     print(f"Review {review}")
     return code
+
+
+def _write_reply(out: Path, step: str, reply: dict[str, Any]) -> Path:
+    if step == "questions":
+        # rows stay in memory: they are what --measure compares against
+        items = [{k: v for k, v in i.items() if k != "rows"} for i in reply.get("items") or []]
+        reply = {**reply, "items": items}
+    return _write_json(out / ("proposal.json" if step == "ontology" else f"{step}.json"), reply)
+
+
+def _earlier(out: Path, written: list[Path]) -> list[Path]:
+    """Pack files this run did not write."""
+    names = ("advice", "measure", "proposal", "questions", "values", "send_manifest.*")
+    found = {p for name in names for p in out.glob(f"{name}.json")}
+    return sorted(found - set(written))
+
+
+def _grader_missing() -> str:
+    """The module ``--measure`` cannot import, or "". Asked before anything is sent."""
+    try:
+        _eval_pack()._repo_paths()
+        importlib.import_module("dms_core.pii")
+        importlib.import_module("dms_executor.space_bench")
+    except ImportError as exc:
+        return exc.name or type(exc).__name__
+    return ""
 
 
 def _eval_pack() -> Any:
@@ -298,6 +419,18 @@ def _measure(client: Any, space_id: str, questions: dict[str, Any]) -> dict[str,
     }
 
 
+def _numbers(rows: Any) -> Any:
+    """``rows`` with each decimal string as a number.
+
+    The ask reply writes a DECIMAL cell as a JSON string ("30.75") and its ``values`` as
+    numbers, so the envelope check would call a right total invented.
+    """
+    return [
+        {k: float(v) if isinstance(v, str) and _DECIMAL.fullmatch(v) else v for k, v in r.items()}
+        for r in rows or []
+    ]
+
+
 def _outcome(client: Any, space_id: str, item: dict[str, Any]) -> str:
     try:
         # no session_id, so one turn cannot help the next
@@ -309,13 +442,14 @@ def _outcome(client: Any, space_id: str, item: dict[str, Any]) -> str:
         return "http_error"
     if env.get("demo_fallback_used") or env.get("ask_mode") == "demo":
         return "demo_fallback"
+    env = {**env, "rows": _numbers(env.get("rows"))}
     if _eval_pack().envelope_problem(env) is not None:
         return "invalid_envelope"
     # envelope_problem put the repo packages on the import path
     from dms_core.pii import is_mask_token
     from dms_executor.space_bench import grade_answer
 
-    outcome = grade_answer(env, item["rows"], item["sql"])["outcome"]
+    outcome = grade_answer(env, _numbers(item["rows"]), item["sql"])["outcome"]
     if outcome == "correct":
         return "agrees"
     if outcome != "WRONG":
@@ -332,13 +466,10 @@ def _measure_line(measured: dict[str, Any]) -> str:
 
 
 def _write_manifest(out: Path, space_id: str, written: list[Path]) -> None:
-    _write_json(
-        out / "manifest.json",
-        {
-            "space_id": space_id,
-            "files": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in written},
-        },
-    )
+    pack: dict[str, Any] = {"space_id": space_id, "files": {p.name: _sha(p) for p in written}}
+    if earlier := _earlier(out, written):
+        pack["earlier_files"] = {p.name: _sha(p) for p in earlier}
+    _write_json(out / "manifest.json", pack)
 
 
 def _detail(res: Any) -> str:
@@ -368,6 +499,7 @@ def _review(
         f"Proposal: {proposal.get('status')} {proposal.get('reason', '')}".rstrip(),
         "",
         "Nothing below is used in an answer until a steward approves it.",
+        *_run_lines(onboard or {}),
         "",
         "## Proposed",
         "",
@@ -379,10 +511,10 @@ def _review(
         label = payload.get("label") or ""
         name = f"{payload.get('name', '')} ({label})" if label else payload.get("name", "")
         evidence = json.dumps(payload.get("evidence") or {}, sort_keys=True)
-        lines.append(f"| {item.get('kind')} | {name} | `{evidence}` |")
+        lines.append(f"| {item.get('kind')} | {_code(name)} | {_code(evidence)} |")
     lines += ["", "## Dropped by the data checks", "", "| kind | draft | reason |", "|---|---|---|"]
     for d in proposal.get("dropped") or []:
-        lines.append(f"| {d.get('kind')} | {d.get('item')} | {d.get('reason')} |")
+        lines.append(f"| {d.get('kind')} | {_code(d.get('item'))} | {_code(d.get('reason'))} |")
     version = proposal.get("version_id")
     if version:
         lines += [
@@ -403,6 +535,15 @@ def _review(
     return "\n".join(lines) + "\n"
 
 
+def _run_lines(onboard: dict[str, Any]) -> list[str]:
+    lines = []
+    if onboard.get("stopped"):
+        lines += ["", f"This run stopped at {_plain(onboard['stopped'])}"]
+    if onboard.get("earlier"):
+        lines += ["", f"From an earlier run, not this one: {', '.join(onboard['earlier'])}"]
+    return lines
+
+
 def _onboard_lines(space_id: str, onboard: dict[str, Any]) -> list[str]:
     questions = onboard.get("questions")
     values = onboard.get("values")
@@ -416,11 +557,9 @@ def _onboard_lines(space_id: str, onboard: dict[str, Any]) -> list[str]:
                 "",
                 f"### {item['id']}",
                 "",
-                " ".join(str(item["question"]).split()),
+                *_block(" ".join(str(item["question"]).split()), "text"),
                 "",
-                "```sql",
-                str(item["sql"]),
-                "```",
+                *_block(str(item["sql"]), "sql"),
                 "",
                 f'Decide: `POST {route}` with `{{"decision": "approve"}}` or '
                 '`{"decision": "revoke"}`.',
@@ -430,7 +569,7 @@ def _onboard_lines(space_id: str, onboard: dict[str, Any]) -> list[str]:
         lines += ["", "## Value mappings waiting for a steward", "", f"Step: {head}.", ""]
         for item in values.get("items") or []:
             lines.append(
-                f"- {item['note_id']}: {item['table']}.{item['column']}, "
+                f"- {item['note_id']}: {_code(item['table'] + '.' + item['column'])}, "
                 f"{item['spellings']} spellings"
             )
         lines += [
@@ -449,10 +588,15 @@ def _onboard_lines(space_id: str, onboard: dict[str, Any]) -> list[str]:
         "",
         "## Before an approval changes anything",
         "",
-        "- An approved question is used only while `DMS_SEMANTIC_IMPORT=1`, and only as an "
+        "- An approved question is used only while `DMS_SEMANTIC_IMPORT=1` and the answer path "
+        "reads examples: `DMS_PLAIN_VQ=1` on the default path, `DMS_VQ_RAG=1` when "
+        "`DMS_PLAIN_PATH=0`. The approve reply says it as `used_in_answers`. It is only an "
         "example for the model, never as a stored answer.",
-        "- An approved note is used only while `DMS_SPACE_KNOWLEDGE=1`. It holds real cell "
-        "values and is sent to the model on later asks.",
+        "- Revoking a question needs `DMS_FDE_ONBOARD=1`. With it off, the decision route is gone "
+        "and an approved question stays in use.",
+        "- An approved note is used only while `DMS_SPACE_KNOWLEDGE=1` and `DMS_PLAIN_PATH=0`: "
+        "the default path does not read notes. It holds real cell values and is sent to the "
+        "model on later asks.",
     ]
     if onboard.get("measure") is not None:
         lines += ["", "## Measure", "", _measure_line(onboard["measure"])]
@@ -498,6 +642,9 @@ def main(argv: list[str] | None = None, *, client: Any = None) -> int:
             print("set DMS_API_BASE and DMS_SERVICE_BEARER", file=sys.stderr)
             return 4
         client = _client(base, bearer, timeout=900.0 if confirmed else 120.0)
+    for stream in (sys.stdout, sys.stderr):  # a cp1252 pipe cannot show every column name
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     space_id = str(args.space).strip()
     if confirmed:
         return _confirmed(

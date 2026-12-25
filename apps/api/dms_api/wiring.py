@@ -2071,6 +2071,15 @@ def compile_ontology_proposal(
     from dms_core.control_plane.onto_data import store_proposal
     from dms_core.ov_chat import bind_deadline, reset_deadline
 
+    if dms_executor.ao_compile.ao_compile_enabled() and fde_onboard_enabled():
+        # dms#541: a compile sends sample values, and no person confirms its bodies.
+        return {
+            "status": "refused",
+            "reason": "pack_not_confirmed",
+            "served": False,
+            "version_id": None,
+            "items": [],
+        }
     resilient = dms_executor.ao_compile_resilient()
     path = dms_executor.warehouse_path()
     conn = dms_executor.connect_serving(path) if path.is_file() else duckdb.connect()

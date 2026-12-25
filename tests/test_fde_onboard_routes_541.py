@@ -330,6 +330,39 @@ def test_the_direct_draft_routes_send_nothing_while_the_flag_is_on(env: Env) -> 
     assert env.wire.sent == []
 
 
+def test_a_landed_source_and_the_compile_send_nothing_while_the_flag_is_on(
+    env: Env, tmp_path: Path
+) -> None:
+    """Both draft with real cell values, through their own transport."""
+    import sqlite3
+
+    _set(
+        env.mp,
+        DMS_ONTO_LINK_PROPOSE="1",
+        DMS_AO_COMPILE="1",
+        DMS_SQLITE_SOURCE_ROOT=str(tmp_path),
+    )
+    con = sqlite3.connect(tmp_path / "shop.db")
+    con.executescript(
+        "create table suppliers(supplier_id integer primary key, note text);"
+        "insert into suppliers values(7700131,'x'),(7700252,'y'),(7700373,'z');"
+        "create table invoices(invoice_no integer primary key, supplier_ref integer);"
+        "insert into invoices values(1,7700131),(2,7700252),(3,7700373);"
+    )
+    con.close()
+    source = {"kind": "sqlite", "host": "localhost", "database": "shop.db", "user": ""}
+    res = env.client.post("/v1/studio/sources/sql", json={**source, "space_id": env.space})
+    assert res.status_code == 200, res.text
+    assert env.wire.sent == []
+    res = env.client.post(f"/v1/spaces/{env.space}/ontology/derive")
+    assert res.status_code == 200, res.text
+    assert env.wire.sent == []
+    res = env.client.post("/v1/ontology/data/compile", params={"space_id": env.space})
+    assert res.status_code == 200, res.text
+    assert (res.json()["status"], res.json()["reason"]) == ("refused", "pack_not_confirmed")
+    assert env.wire.sent == []
+
+
 # ---------------------------------------------------------------- the decision
 def test_a_question_is_decided_one_at_a_time_in_its_own_space(env: Env) -> None:
     (asset_id,) = [i["id"] for i in env.run("questions")["items"]]
@@ -401,8 +434,17 @@ def test_pending_items_do_not_reach_an_ask(env: Env) -> None:
     assert "Kuala Lumpur" in str(with_note)
 
 
-def test_compose_passes_the_three_flags_to_the_api_and_leaves_them_off() -> None:
+def test_compose_passes_every_flag_the_runbook_needs_and_leaves_them_off() -> None:
     compose = Path(__file__).resolve().parents[1] / "deploy" / "compose" / "docker-compose.yml"
     env = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["api"]["environment"]
-    for name in (FLAG, "DMS_SEMANTIC_IMPORT", "DMS_SPACE_KNOWLEDGE"):
+    for name in (
+        FLAG,
+        "DMS_SEMANTIC_IMPORT",
+        "DMS_SPACE_KNOWLEDGE",
+        "DMS_ONTO_PROPOSE_AI",
+        "DMS_ONTO_FROM_DATA",
+        "DMS_ONTO_SPACE_SCOPE",
+        "DMS_VQ_RAG",
+        "DMS_PLAIN_VQ",
+    ):
         assert env.get(name) == "${" + name + ":-0}", name

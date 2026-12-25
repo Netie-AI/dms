@@ -12,20 +12,22 @@ import json
 import re
 import threading
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
+from decimal import Decimal
 from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 from dms_core.control_plane import onto_data
-from dms_core.pii import classify_column, fail_closed_mask_payload
-from sqlglot import exp, parse
+from dms_core.pii import fail_closed_mask_payload
+from sqlglot import exp, parse, parse_one
 
 from dms_executor.demo_warehouse import SERVING_DIALECT, connect_serving
 from dms_executor.generative_ask import validate_compiled_sql
 from dms_executor.lake_registry import SERVING_ERRORS
-from dms_executor.onto_propose import _ident, _relation, _schema
-from dms_executor.output_lineage import UNKNOWN, output_kinds
+from dms_executor.onto_propose import _ident, _relation
+from dms_executor.personal_output import Judge, _bare_main
 from dms_executor.plain_path import clear_kept_sql
 from dms_executor.space_ontology import PROVENANCE_COLUMNS
 from dms_executor.sql_currency import served_column_sources
@@ -51,7 +53,6 @@ _CONSTANTS = (
 )
 _NUMBER_PARENTS = (
     exp.Limit,
-    exp.Offset,
     exp.Round,
     exp.Mul,
     exp.Div,
@@ -74,6 +75,88 @@ _ROW_PICKERS = (
     exp.If,
 )
 
+_DATE_PARTS = (
+    exp.Extract,
+    exp.Year,
+    exp.Quarter,
+    exp.Month,
+    exp.Monthname,
+    exp.Week,
+    exp.WeekOfYear,
+    exp.Day,
+    exp.DayOfMonth,
+    exp.DayOfWeek,
+    exp.DayOfWeekIso,
+    exp.DayOfYear,
+    exp.Hour,
+    exp.TimestampTrunc,
+    exp.DateTrunc,
+    exp.LastDay,
+    exp.Date,
+)
+# The functions a draft may call. Each does bounded work per row and reads the row: a call
+# that builds long text cannot be interrupted, a clock changes the answer by the day, and
+# FIRST_VALUE or ARG_MAX names one winner of a tie.
+_FUNCTIONS = (
+    *_DATE_PARTS,
+    exp.DateDiff,
+    exp.Count,
+    exp.CountIf,
+    exp.ApproxDistinct,
+    exp.Sum,
+    exp.Avg,
+    exp.Min,
+    exp.Max,
+    exp.Median,
+    exp.Stddev,
+    exp.StddevSamp,
+    exp.StddevPop,
+    exp.Variance,
+    exp.VariancePop,
+    exp.LogicalAnd,
+    exp.LogicalOr,
+    exp.Rank,
+    exp.DenseRank,
+    exp.PercentRank,
+    exp.CumeDist,
+    exp.Lag,
+    exp.Lead,
+    exp.Round,
+    exp.Floor,
+    exp.Ceil,
+    exp.Abs,
+    exp.Greatest,
+    exp.Least,
+    exp.Coalesce,
+    exp.Nullif,
+    exp.Cast,
+    exp.Case,
+    exp.If,
+    exp.Connector,
+    exp.Exists,
+    exp.Lower,
+    exp.Upper,
+    exp.Trim,
+    exp.Length,
+    exp.MD5,
+)
+# What one side of a comparison may be built from: the row's own cells. Arithmetic there can
+# make a constant (qty / qty). An aggregate or a subquery is not looked into.
+_OPERANDS = (
+    *_DATE_PARTS,
+    exp.Column,
+    exp.Identifier,
+    exp.Paren,
+    exp.Null,
+    exp.Cast,
+    exp.DataType,
+    exp.DataTypeParam,
+    exp.Var,
+    exp.Lower,
+    exp.Upper,
+    exp.Trim,
+)
+
 _CODE = re.compile(r"([a-z_]+)(?::([A-Za-z_]+)(?=$|\s))?")
 _DETAILED = frozenset({"unverified_join", "repeated_input", "hostile_sql", "explain"})
 
@@ -87,8 +170,25 @@ def _code(why: str) -> str:
     return f"{head}:{tail}" if tail and head in _DETAILED else head
 
 
+def _unit(parent: exp.Expression, number: str) -> bool:
+    """A number that changes how a value is written, not what it says: 0 for a missing
+    value, else a power of ten. 1.06 is a rate, and no rate is in the data."""
+    if isinstance(parent, exp.Coalesce):
+        return Decimal(number) == 0
+    _sign, digits, exponent = Decimal(number).normalize().as_tuple()
+    return digits == (1,) and int(exponent) >= 0
+
+
+def _divides(node: exp.Expression) -> bool:
+    """``node`` is what a division divides by."""
+    while isinstance(node.parent, exp.Paren):
+        node = node.parent
+    return isinstance(node.parent, exp.Div) and node.arg_key == "expression"
+
+
 def _literal(root: exp.Expression) -> bool:
     carried: set[str] = set()
+    groups = bool(root.args.get("group") or root.args.get("distinct"))
     for node in root.find_all(*_CONSTANTS):
         parent = node.parent
         if (
@@ -96,8 +196,11 @@ def _literal(root: exp.Expression) -> bool:
             or node.is_string
             or not isinstance(parent, _NUMBER_PARENTS)
             or node.find_ancestor(*_ROW_PICKERS)
-            # NULLIF(x, 1) is a comparison. Only the zero divide guard passes.
-            or (isinstance(parent, exp.Nullif) and node.this != "0")
+        ):
+            return True
+        if isinstance(parent, exp.Nullif) and not (
+            # NULLIF is a comparison. Only the zero divide guard passes, and not in a COUNT.
+            node.this == "0" and _divides(parent) and not node.find_ancestor(exp.Count)
         ):
             return True
         if isinstance(parent, _SCALES) and node.arg_key != "decimals":
@@ -105,70 +208,116 @@ def _literal(root: exp.Expression) -> bool:
             top: exp.Expression = node
             while top.parent is not None and not isinstance(top.parent, exp.Query):
                 top = top.parent
-            if top.parent is not root:
+            if (
+                top.parent is not root
+                or not _unit(parent, node.this)
+                or node.find_ancestor(exp.Count)
+                # A group key holds no aggregate. There the number picks the group.
+                or (groups and not top.find(exp.AggFunc))
+            ):
                 return True
             carried.add(top.alias.casefold())
-    # DuckDB lets a filter read an output by its alias, so only ORDER BY may.
+    # DuckDB lets a filter read an output by its alias, bare or as ``alias.v``, so only
+    # ORDER BY may. A name that belongs to a table of the statement is that table's.
+    sources = {s.alias_or_name.casefold() for s in root.find_all(exp.Table, exp.Subquery, exp.CTE)}
     return any(
-        col.name.casefold() in carried and not col.table and not isinstance(col.parent, exp.Ordered)
+        col.name.casefold() in carried
+        and col.table.casefold() not in sources - {"alias"}
+        and not isinstance(col.parent, exp.Ordered)
         for col in root.find_all(exp.Column)
     )
 
 
-def _marks(space_id: str) -> set[str] | None:
-    """Column names a steward marked personal, or None when they cannot be read."""
+def _computed(root: exp.Expression) -> bool:
+    """A comparison with a side that is not the row's own cell, an aggregate or a subquery."""
+
+    def plain(side: exp.Expression) -> bool:
+        if isinstance(side, (exp.Query, exp.AggFunc, exp.Window)):
+            return True
+        return isinstance(side, _OPERANDS) and all(map(plain, side.iter_expressions()))
+
+    return any(
+        not plain(side) for node in root.find_all(exp.Predicate) for side in node.iter_expressions()
+    )
+
+
+def _unlisted(root: exp.Expression) -> bool:
+    return any(
+        not isinstance(node, _FUNCTIONS)
+        and not (isinstance(node, exp.Anonymous) and node.name.casefold() == "dayname")
+        for node in root.find_all(exp.Func, exp.DPipe)
+    )
+
+
+def _marks(space_id: str, tables: Iterable[str]) -> set[tuple[str, str]] | None:
+    """The (table, column) pairs a steward marked personal, or None when they cannot be read.
+
+    A mark may name ``table.column`` in one string, and a column name may itself hold a dot,
+    so the split is found against ``tables``. A mark that names no table is for any table.
+    """
+    known = [_bare_main(table) for table in tables]
+    out: set[tuple[str, str]] = set()
     try:
-        items = onto_data.approved_items(space_id)
-        return {
-            str(row["payload"][key]).strip().rsplit(".", 1)[-1].casefold()
-            for row in items
-            if row.get("kind") == "pii"
-            for key in ("name", "column")
-            if row["payload"].get(key)
-        }
+        for row in onto_data.approved_items(space_id):
+            if row.get("kind") != "pii":
+                continue
+            payload = row["payload"]
+            name = str(payload.get("column") or payload.get("name") or "").strip().casefold()
+            table = _bare_main(str(payload.get("table") or "").strip())
+            if not name:
+                continue
+            full = _bare_main(name)
+            if table and (payload.get("column") or not full.startswith(f"{table}.")):
+                full = f"{table}.{name}"
+            for held in known:
+                parts = held.split(".")
+                for i in range(len(parts)):
+                    head = ".".join(parts[i:]) + "."
+                    if full.startswith(head):
+                        out.add((held, full.removeprefix(head)))
+            if not table:
+                out.add(("", name))
     except Exception:  # noqa: BLE001 - the caller treats every column as personal
         return None
+    return out
+
+
+def _judge(con: Any, tables: Sequence[str], space_id: str) -> Judge:
+    """The ask path's own judge of personal data, over every column of ``tables``."""
+    columns: dict[str, Any] = {}
+    for table in tables:
+        try:
+            found = con.execute(f"DESCRIBE SELECT * FROM {_relation(table)}").fetchall()
+        except SERVING_ERRORS:
+            raise
+        except Exception:  # noqa: BLE001 - an unread table is unknown, and so personal
+            continue
+        columns[table] = {"name": table, "columns": [{"name": str(row[0])} for row in found]}
+    judge = Judge(
+        columns,
+        run=lambda sql: con.execute(sql).fetchall(),
+        dialect=SERVING_DIALECT,
+        space_id=space_id,
+    )
+    judge.granted = set()  # rows go to the pack, not to one person with a column grant
+    marks = _marks(space_id, tables)
+    judge.marks_read = judge.marks_read and marks is not None
+    judge.marked |= marks or set()
+    return judge
 
 
 def _personal(statement: str, *, space_id: str, warehouse: Path, grantable: set[str]) -> bool:
-    """True when an output carries a personal column, or that cannot be settled."""
-    names: dict[str, str] = {}
-    for table in sorted(grantable):
-        bare = table.rsplit(".", 1)[-1].casefold()
-        if bare in names:
-            return True
-        names[bare] = table
-    marks = _marks(space_id)
+    """True when an output or a use tells something personal, or that cannot be settled."""
+    if len({table.rsplit(".", 1)[-1].casefold() for table in grantable}) != len(grantable):
+        return True
     con = connect_serving(warehouse)
     try:
-        schema = _schema(con, list(names.values()))
-        seen: dict[tuple[str, str], str | None] = {}
-
-        def kind_of(bare: str, column: str) -> str | None:
-            if marks is None or column.casefold() in marks:
-                return UNKNOWN
-            if (bare, column) not in seen:
-                table = names[bare]
-                try:
-                    q = _ident(column)
-                    values = [
-                        row[0]
-                        for row in con.execute(
-                            f"SELECT DISTINCT {q} FROM {_relation(table)} "
-                            f"WHERE {q} IS NOT NULL LIMIT {_MAX_DISTINCT}"
-                        ).fetchall()
-                    ]
-                    seen[bare, column] = classify_column(column, values, table=table)
-                except Exception:  # noqa: BLE001 - unread is personal
-                    seen[bare, column] = UNKNOWN
-            return seen[bare, column]
-
-        # Keyed by bare name: with schema-qualified keys every bronze output is unknown.
-        columns = {bare: list(schema[t]) for bare, t in names.items() if t in schema}
-        kinds = output_kinds(statement, columns, kind_of, dialect=SERVING_DIALECT)
+        found = _judge(con, sorted(grantable), space_id).judge(statement)
     finally:
         con.close()
-    return kinds is None or any(kinds)
+    if not found.known_tables or found.untraced or found.refused is not None:
+        return True
+    return found.withheld is None or any(found.withheld)
 
 
 def _run(warehouse: Path, statement: str) -> tuple[str | None, list[dict[str, Any]]]:
@@ -203,6 +352,40 @@ def _run(warehouse: Path, statement: str) -> tuple[str | None, list[dict[str, An
     return None, [dict(zip(columns, row, strict=True)) for row in got]
 
 
+def _digits(rows: list[dict[str, Any]], keep: int) -> list[dict[str, Any]]:
+    """Each float to ``keep`` digits: a parallel sum differs in the last ones on every run."""
+    return [
+        {k: float(f"{v:.{keep}g}") if isinstance(v, float) else v for k, v in row.items()}
+        for row in rows
+    ]
+
+
+def _bag(rows: list[dict[str, Any]]) -> Counter[str]:
+    return Counter(map(repr, _digits(rows, 12)))
+
+
+def _tie_orders(statement: str, width: int) -> list[str] | None:
+    """The statement with each LIMIT's ties broken upward, then downward, by its outputs.
+
+    Different rows mean the LIMIT cut through a tie. An empty list has no LIMIT, and None
+    could not be told: a ``*`` under an inner LIMIT.
+    """
+    out = []
+    for desc in (False, True):
+        root = parse_one(statement, read=SERVING_DIALECT)
+        for query in list(root.find_all(exp.Query)):
+            if query.args.get("limit") is None:
+                continue
+            count = width if query is root else len(query.selects)
+            if query is not root and query.is_star:
+                return None
+            for at in range(1, count + 1):
+                key = exp.Ordered(this=exp.Literal.number(at), desc=desc)
+                query.args["order"].append("expressions", key)
+        out.append(root.sql(dialect=SERVING_DIALECT))
+    return out if out[0] != out[1] else []
+
+
 def question_reason(
     sql: str, *, space_id: str, warehouse: Path, grantable: set[str]
 ) -> tuple[str | None, str, list[dict[str, Any]]]:
@@ -217,11 +400,21 @@ def question_reason(
             return "not_one_select", statement, []
         if _literal(roots[0]):
             return "literal_value", statement, []
+        if roots[0].find(exp.Rand):
+            return "unstable_result", statement, []
+        if _unlisted(roots[0]):
+            return "unsupported_function", statement, []
+        if _computed(roots[0]):
+            return "computed_comparison", statement, []
+        if any(col.name.casefold() in PROVENANCE_COLUMNS for col in roots[0].find_all(exp.Column)):
+            return "provenance_column", statement, []
         if any(
             q.args.get("limit") is not None and q.args.get("order") is None
             for q in roots[0].find_all(exp.Query)
         ):
             return "unordered_limit", statement, []
+        if any(d.args.get("on") is not None for d in roots[0].find_all(exp.Distinct)):
+            return "tie_at_limit", statement, []  # DISTINCT ON keeps one row of a tie
         why = validate_compiled_sql(
             sql, grantable=grantable, warehouse=warehouse, dialect=SERVING_DIALECT
         )
@@ -233,6 +426,7 @@ def question_reason(
             grantable=grantable,
             dialect=SERVING_DIALECT,
             space_id=space_id,
+            lookup_names=False,
         )
         # Rule 16 on the statement that runs: clear_kept_sql also accepts inferred keys.
         # Its reason is named first, so a parent-side total reads unverified_join:fan_trap.
@@ -249,21 +443,34 @@ def question_reason(
         code, rows = _run(warehouse, statement)
         if code:
             return code, statement, []
-        code, again = _run(warehouse, statement)
-        if code:
-            return code, statement, []
         if not rows:
             return "no_rows", statement, []
         if len(rows) > MAX_ROWS:
             return "too_many_rows", statement, []
+        if any(name.casefold() in PROVENANCE_COLUMNS for name in rows[0]):
+            return "provenance_column", statement, []  # read through a star
         if all(value is None for row in rows for value in row.values()):
             return "no_value", statement, []
-        if Counter(map(repr, rows)) != Counter(map(repr, again)):
+        orders = _tie_orders(statement, len(rows[0]))
+        if orders is None:
+            return "tie_at_limit", statement, []
+        bags = []
+        for sql_again in orders or [statement]:
+            code, again = _run(warehouse, sql_again)
+            if code:
+                return code, statement, []
+            bags.append(_bag(again))
+        if bags[0] != bags[-1]:
+            return "tie_at_limit", statement, []
+        if _bag(rows) != bags[0]:
             return "unstable_result", statement, []
-        rows = _json_rows(rows)
+        # The judge above read every typed date column. The mask reads one date with no
+        # birth in its name as a birth date, so it is shown the other cells only.
+        undated = [{k: None if isinstance(v, date) else v for k, v in row.items()} for row in rows]
+        rows = _json_rows(_digits(rows, 15))
         masked = fail_closed_mask_payload(
             text="",
-            rows=rows,
+            rows=_json_rows(_digits(undated, 15)),
             values=[],
             sources=[],
             column_sources=served_column_sources(statement),
@@ -338,11 +545,10 @@ def value_groups(con: Any, context: Mapping[str, Any], *, space_id: str) -> list
     Only ``initials`` and ``affix`` groups: spelling-only variants are handled at ask
     time already. A column that is personal, or cannot be read, gives none.
     """
-    marks = _marks(space_id)
+    tables = context.get("tables") or []
+    judge = _judge(con, [str(t["table"]) for t in tables], space_id)
     out: list[dict[str, Any]] = []
-    if marks is None:
-        return out
-    for table in context.get("tables") or []:
+    for table in tables:
         name = str(table["table"])
         for column in table["columns"]:
             col = str(column["name"])
@@ -350,7 +556,7 @@ def value_groups(con: Any, context: Mapping[str, Any], *, space_id: str) -> list
                 column["type"] != "VARCHAR"
                 or not _MIN_DISTINCT <= column["distinct"] <= _MAX_DISTINCT
                 or col in PROVENANCE_COLUMNS
-                or col.casefold() in marks
+                or judge.kind(name, col, read=True) is not None
             ):
                 continue
             q = _ident(col)
@@ -362,8 +568,6 @@ def value_groups(con: Any, context: Mapping[str, Any], *, space_id: str) -> list
                         f"WHERE {q} IS NOT NULL GROUP BY 1 ORDER BY 1"
                     ).fetchall()
                 }
-                if classify_column(col, list(counts), table=name) is not None:
-                    continue
             except SERVING_ERRORS:
                 raise
             except Exception:  # noqa: BLE001 - unread is personal

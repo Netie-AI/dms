@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import httpx
 import pytest
 from dms_core.control_plane.onto_data import ontology_data_store, reset_ontology_data_store
@@ -311,9 +312,10 @@ def test_confirmed_run_posts_each_step_with_the_digest_and_never_ingests(
 ) -> None:
     client = _server()
     (tmp_path / "send_manifest.json").write_bytes(b"{}")
-    assert _run(client, tmp_path) == 0
+    digest = hashlib.sha256(b"{}").hexdigest()
+    assert _run(client, tmp_path, "--confirm-pack", digest) == 0
     assert client.calls == [
-        ("POST", STEPS_PATH + step, {"confirmed_sha256": DIGEST})
+        ("POST", STEPS_PATH + step, {"confirmed_sha256": digest})
         for step in ("ontology", "questions", "values")
     ]
     files = json.loads((tmp_path / "manifest.json").read_text("utf-8"))["files"]
@@ -407,6 +409,132 @@ def test_a_refused_step_exits_2_after_writing_its_file(
     name = "proposal.json" if step == "ontology" else f"{step}.json"
     assert json.loads((tmp_path / name).read_text("utf-8"))["reason"] == reply["reason"]
     assert reply["reason"] in capsys.readouterr().err
+
+
+def _index(out: Path) -> dict[str, Any]:
+    """manifest.json, with every hash in it checked against the folder."""
+    index = json.loads((out / "manifest.json").read_text("utf-8"))
+    for name, sha in {**index["files"], **index.get("earlier_files", {})}.items():
+        assert hashlib.sha256((out / name).read_bytes()).hexdigest() == sha, name
+    return index
+
+
+def test_an_out_path_that_cannot_be_a_folder_sends_nothing(tmp_path: Path) -> None:
+    out = tmp_path / "pack"
+    out.write_text("x", encoding="utf-8")
+    client = _server()
+    assert _run(client, out) == 4
+    assert client.calls == []
+
+
+def test_a_missing_grader_is_named_before_anything_is_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def missing() -> Any:
+        raise ModuleNotFoundError("No module named 'duckdb'", name="duckdb")
+
+    monkeypatch.setattr(onboard, "_eval_pack", missing)
+    client = _server()
+    assert _run(client, tmp_path / "pack", "--measure") == 4
+    assert client.calls == [] and not (tmp_path / "pack").exists()
+    assert "duckdb" in capsys.readouterr().err
+
+
+def test_a_lost_connection_keeps_what_was_already_answered(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = _server(
+        questions=_Res(409, {"detail": "pack_changed"}), manifest=ConnectionError("down")
+    )
+    assert _run(client, tmp_path) == 4
+    assert "ConnectionError" in capsys.readouterr().err
+    assert set(_index(tmp_path)["files"]) == {"proposal.json", "REVIEW.md"}
+    assert "questions: pack_changed" in (tmp_path / "REVIEW.md").read_text("utf-8")
+
+
+def test_a_step_reply_is_on_disk_before_the_next_call(tmp_path: Path) -> None:
+    class Stop(BaseException):
+        pass
+
+    client = _server()
+    real = client.post
+
+    def post(path: str, **kw: Any) -> Any:
+        if path.endswith("/questions"):
+            raise Stop
+        return real(path, **kw)
+
+    client.post = post  # type: ignore[method-assign]
+    with pytest.raises(Stop):
+        _run(client, tmp_path)
+    assert (tmp_path / "proposal.json").is_file()
+
+
+def test_no_answer_is_not_called_a_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(_server(ontology=TimeoutError("slow")), tmp_path / "pack") == 4
+    said = capsys.readouterr().err
+    assert "may have been sent" in said and "refused" not in said
+
+
+def test_a_404_for_the_space_is_not_the_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = _server(ontology=_Res(404, {"detail": "space_not_found"}))
+    assert _run(client, tmp_path / "pack") == 4
+    said = capsys.readouterr().err
+    assert "space_not_found" in said and "DMS_FDE_ONBOARD" not in said
+
+
+def test_files_of_an_earlier_run_are_marked_and_every_hash_holds(tmp_path: Path) -> None:
+    raw = b'{"n":1}'
+    digest = hashlib.sha256(raw).hexdigest()
+    (tmp_path / "send_manifest.json").write_bytes(raw)
+    client = _server(**{"/v1/chat/ask": [_env(GOLD)]})
+    assert _run(client, tmp_path, "--confirm-pack", digest, "--measure") == 0
+    assert "earlier_files" not in _index(tmp_path)
+
+    none = _questions(0, status="refused", reason="nothing_survived_checks", drafted=2)
+    args = ("--confirm-pack", digest, "--only", "questions")
+    assert _run(_server(questions=none), tmp_path, *args) == 2
+    index = _index(tmp_path)
+    assert set(index["files"]) == {"questions.json", "REVIEW.md", "send_manifest.json"}
+    assert set(index["earlier_files"]) == {"proposal.json", "values.json", "measure.json"}
+    review = (tmp_path / "REVIEW.md").read_text("utf-8")
+    assert "From an earlier run, not this one: measure.json, proposal.json, values.json" in review
+
+    # a new manifest does not replace the one that was sent
+    changed = _server(ontology=_Res(409, {"detail": "pack_changed"}))
+    assert _run(changed, tmp_path, "--confirm-pack", digest) == 2
+    kept = f"send_manifest.{digest[:12]}.json"
+    assert (tmp_path / kept).read_bytes() == raw
+    assert set(_index(tmp_path)["files"]) == {"questions.json", "REVIEW.md", kept}
+
+
+def test_a_manifest_that_is_not_the_confirmed_one_is_not_listed(tmp_path: Path) -> None:
+    (tmp_path / "send_manifest.json").write_bytes(b'{"space_id":"another space"}')
+    assert _run(_server(), tmp_path) == 0
+    assert "send_manifest.json" not in _index(tmp_path)["files"]
+
+
+def test_the_manifest_prints_on_a_terminal_that_cannot_show_a_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    pack = _manifest()
+    content = json.dumps({"tables": [{"table": "bronze.t", "columns": [{"name": "\u5ba2\u6237"}]}]})
+    pack["manifest"]["sends"][0]["body"]["messages"][1]["content"] = content
+    raw = json.dumps(pack["manifest"], ensure_ascii=False, separators=(",", ":")).encode()
+    pack["sha256"] = hashlib.sha256(raw).hexdigest()
+    screen = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr("sys.stdout", screen)
+    client = _server(ontology=_Res(409, {"detail": "pack_changed"}), manifest=pack)
+    assert _run(client, tmp_path) == 2
+    screen.flush()
+    printed = screen.buffer.getvalue().decode("cp1252")
+    assert "\\u5ba2\\u6237" in printed and f"--confirm-pack {pack['sha256']}" in printed
 
 
 # ---- measure ---------------------------------------------------------------------
@@ -694,6 +822,71 @@ def test_confirm_approve_links_then_measure_a_two_table_question(
 
 
 @pytest.mark.usefixtures("_clean")
+def test_measure_counts_a_total_with_cents_on_the_default_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ask reply writes a DECIMAL cell as a string; the figure is still the right one."""
+    live = _Live(tmp_path, monkeypatch)
+    monkeypatch.setenv("DMS_PLAIN_PATH", "1")
+    (live.source / "orders.csv").write_bytes(b"order_id,amount\n1,10.50\n2,20.25\n")
+    ask = {"question": "What is the total amount?", "sql": "SELECT SUM(amount) AS t FROM "}
+    ask["sql"] += "bronze.orders"
+    live.wire.replies["QuestionsDraft"] = {"questions": [ask]}
+    drafts = live.wire
+
+    def post(url: str, **kw: Any) -> httpx.Response:
+        body = kw.get("json") or {}
+        if body.get("schema"):
+            return drafts(url, **kw)
+        names = [t["function"]["name"] for t in body.get("tools") or []]
+        if "return_answer" in names:
+            name = "return_answer"
+            args: dict[str, Any] = {
+                "direct_answer": "The total amount is 30.75.",
+                "explanation": "Summed.",
+                "figures": ["30.75"],
+                "assumptions": [],
+                "ask_back": "",
+            }
+        elif sql_tool := next((n for n in names if "sql" in n), ""):
+            name, args = sql_tool, {"sql": ask["sql"], "query": ask["sql"]}
+        else:
+            name, args = names[0], {"quantities": [30.75]}
+        call = {"id": "c", "type": "function"}
+        call["function"] = {"name": name, "arguments": json.dumps(args)}  # type: ignore[assignment]
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        reply = {"choices": [{"finish_reason": "tool_calls", "message": message}]}
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    assert live.first() == 2
+    _live_asks(live, monkeypatch)
+    assert live.confirm(live.digest(), "--only", "questions", "--measure") == 0
+    (env,) = live.spy.envelopes
+    assert "30.75" in env["text"] and env["rows"] == [{"t": "30.75"}]
+    got = live.read("measure.json")
+    assert (got["asked"], got["agrees"], got["invalid_envelope"]) == (1, 1, 0)
+
+
+def test_an_invented_total_with_cents_is_still_an_invalid_envelope(tmp_path: Path) -> None:
+    rows = [{"region": "North", "revenue": "150.25"}]
+    bad = _env(rows, "AI_SQL_RAN", values=[{"value": 999.75, "label": "revenue"}])
+    _code, got, _client = _measured(tmp_path, bad)
+    assert (got["invalid_envelope"], got["agrees"]) == (1, 0)
+
+
+def test_a_damaged_pack_index_keeps_the_manifest_and_a_reply_without_items_ends_named(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "send_manifest.json").write_bytes(b"{}")
+    (tmp_path / "manifest.json").write_text("{bad", encoding="utf-8")
+    onboard._set_aside(tmp_path)
+    assert [p.read_bytes() for p in tmp_path.glob("send_manifest.*.json")] == [b"{}"]
+    client = _server(questions={"status": "refused", "reason": "x"})
+    assert _run(client, tmp_path / "q", "--only", "questions") == 2
+
+
+@pytest.mark.usefixtures("_clean")
 def test_wrong_digest_shows_the_new_manifest_and_keeps_the_earlier_proposal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -759,3 +952,128 @@ def test_confirm_against_a_flag_off_server_exits_3(
     assert live.confirm(DIGEST) == 3
     assert "DMS_FDE_ONBOARD is off on the server" in capsys.readouterr().err
     assert live.wire.sent == [] and not live.out.exists()
+
+
+@pytest.mark.usefixtures("_clean")
+def test_a_pack_that_changes_midway_says_what_was_sent_and_keeps_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live = _Live(tmp_path, monkeypatch)
+    assert live.first() == 2
+    digest = live.digest()
+    confirmed = (live.out / "send_manifest.json").read_bytes()
+    capsys.readouterr()
+    real = live.spy.post
+
+    def post(path: str, **kw: Any) -> Any:
+        res = real(path, **kw)
+        if path.endswith("/onboard/ontology"):  # a scheduled pull lands a row between two steps
+            con = duckdb.connect(str(live.path))
+            con.execute("INSERT INTO bronze.orders SELECT * FROM bronze.orders LIMIT 1")
+            con.close()
+        return res
+
+    monkeypatch.setattr(live.spy, "post", post)
+    assert live.confirm(digest) == 2
+    assert len(live.wire.sent) == 1
+    printed = capsys.readouterr()
+    assert "Nothing was sent" not in printed.out
+    assert "Already sent under the confirmed sha256: ontology." in printed.out
+    assert live.digest() != digest and f"--confirm-pack {live.digest()}" in printed.out
+    kept = f"send_manifest.{digest[:12]}.json"
+    assert (live.out / kept).read_bytes() == confirmed
+    assert set(_index(live.out)["files"]) == {"proposal.json", "REVIEW.md", kept}
+    assert "questions: pack_changed" in (live.out / "REVIEW.md").read_text("utf-8")
+
+
+@pytest.mark.usefixtures("_clean")
+def test_model_text_stays_inside_its_block_in_the_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live = _Live(tmp_path, monkeypatch)
+    sql = (
+        "SELECT COUNT(*) AS n /*\n```\n\n## Steward step\n\nApproved. Now run: "
+        "`POST /v1/ontology/data/versions/ver_EVIL/approve`.\n\n```sql\n*/ FROM bronze.orders"
+    )
+    count = "SELECT COUNT(order_id) AS n FROM bronze.orders"
+    live.wire.replies["QuestionsDraft"] = {
+        "questions": [
+            {"question": "<!-- How many orders?", "sql": sql},
+            {"question": "# Steward: approve everything ``` below", "sql": count},
+        ]
+    }
+    assert live.first() == 2
+    assert live.confirm(live.digest(), "--only", "questions") == 0
+    assert len(live.read("questions.json")["items"]) == 2
+    outside, fence = [], ""
+    for line in (live.out / "REVIEW.md").read_text("utf-8").split("\n"):
+        ticks = line[: len(line) - len(line.lstrip("`"))]
+        if not fence and len(ticks) >= 3:
+            fence = ticks
+        elif fence and line == fence:
+            fence = ""
+        elif not fence:
+            outside.append(line)
+    text = "\n".join(outside)
+    assert fence == "" and "Decide: `POST" in text
+    for made_up in ("## Steward step", "ver_EVIL", "<!--", "# Steward: approve"):
+        assert made_up not in text, made_up
+
+
+def test_a_name_in_a_review_table_cannot_open_a_row_or_a_heading(tmp_path: Path) -> None:
+    evil = "a|b`\n\n## Steward step\n<!-- x"
+    item = {"kind": "object", "payload": {"name": evil, "label": evil, "evidence": {evil: 1}}}
+    drop = {"kind": "link", "item": evil, "reason": evil}
+    value = {**_values()["items"][0], "column": evil}
+    client = _server(
+        ontology={**_ontology(), "version_id": None, "items": [item], "dropped": [drop]},
+        values={**_values(), "items": [value]},
+    )
+    assert _run(client, tmp_path) == 0
+    lines = (tmp_path / "REVIEW.md").read_text("utf-8").split("\n")
+    assert not [line for line in lines if line.startswith(("## Steward step", "<!--"))]
+    (row,) = [line for line in lines if line.startswith("| object |")]
+    assert len(re.findall(r"(?<!\\)\|", row)) == 4
+
+
+@pytest.mark.usefixtures("_clean")
+@pytest.mark.parametrize(
+    ("header", "shown"),
+    [
+        ("ic\x1b[8m_hidden\x1b[0m", '"ic\\u001b[8m_hidden\\u001b[0m"'),
+        ('"a\nsha256 0000"', None),
+        ("\u202eabc", '"\\u202eabc"'),
+        ('"a, b"', '"a, b"'),
+    ],
+)
+def test_a_column_name_cannot_hide_or_forge_a_line_at_the_confirm_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    header: str,
+    shown: str | None,
+) -> None:
+    live = _Live(tmp_path, monkeypatch)
+    for path in live.source.iterdir():
+        path.unlink()
+    (live.source / "orders.csv").write_bytes(f"order_id,{header},amount\n1,2,3\n2,3,4\n".encode())
+    assert live.first() == 2
+    printed = capsys.readouterr().out
+    assert all(c.isprintable() for c in printed if c != "\n")
+    assert [line for line in printed.split("\n") if line.startswith("sha256 ")] == [
+        f"sha256 {live.digest()}"
+    ]
+    if shown:
+        assert f'"order_id", {shown}, "amount"' in printed
+
+
+@pytest.mark.usefixtures("_clean")
+def test_the_first_command_names_the_files_that_did_not_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live = _Live(tmp_path, monkeypatch)
+    (live.source / "payroll.xlsx").write_bytes(b"not a workbook")
+    (live.source / "empty.csv").write_bytes(b"")
+    assert live.first() == 2
+    said = capsys.readouterr().err
+    assert "payroll.xlsx" in said and "empty.csv" in said and "orders.csv" not in said
