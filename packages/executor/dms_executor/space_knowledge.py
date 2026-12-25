@@ -271,6 +271,11 @@ def approve_note(
             if row["status"] != "proposed":
                 raise ValueError("note_not_proposed")
             previous = str(row["supersedes"] or "")
+            base = _one(con, previous) if previous else None
+            if base is not None and base["revoked_at"]:
+                # Someone else's edit of the same text landed first. Two approved
+                # versions of one definition would both reach the model.
+                raise ValueError("note_changed")
             con.execute(
                 f"""
                 UPDATE {_TABLE}

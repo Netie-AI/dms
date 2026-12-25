@@ -56,7 +56,8 @@ def _http(exc: BaseException) -> HTTPException:
     if type(exc).__name__ == "KnowledgeDisabled":
         return HTTPException(status_code=404, detail="Not Found")
     if isinstance(exc, ValueError) and exc.args and isinstance(exc.args[0], str):
-        return HTTPException(status_code=400, detail=exc.args[0])
+        status = 409 if exc.args[0] == "note_changed" else 400
+        return HTTPException(status_code=status, detail=exc.args[0])
     raise exc
 
 
