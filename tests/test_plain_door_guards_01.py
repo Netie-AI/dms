@@ -243,7 +243,7 @@ def test_control_a_correct_breakdown_is_still_served(
     rows = _rows(asked.db, _BY_DEST)
     text = _served(asked.env)
     assert asked.env["rows"] == rows
-    assert str(rows[0]["total_kg"]) in text, text
+    assert f"{rows[0]['total_kg']:g}" in text, text  # 348, not 348.0
 
 
 # -- dms#876: a filter value no row holds, an exclusion that removes nothing -----------

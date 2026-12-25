@@ -427,8 +427,12 @@ def test_two_tenants_keep_their_own_console(monkeypatch) -> None:
             assert store.upload_rule(tenant_a) is None
 
             steward_a = _login(client, "stew-a@example.com", tenant_a)
+            # SPACE-ACCESS-01: a person uploads into a Space they are a member of.
+            space_a = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+            client.app.state.space_store.set_member(space_a, "stew-a@example.com", True)
             upload = client.post(
                 "/v1/studio/ingest",
+                data={"space_id": space_a},
                 files={"file": ("notes.csv", _password_line(), "text/csv")},
                 headers=steward_a,
             )

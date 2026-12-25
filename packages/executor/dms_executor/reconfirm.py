@@ -23,6 +23,11 @@ from pathlib import Path
 from typing import Any
 
 NOT_FOUND = "not found in the database"
+#: No on an ask that never ran a query: nothing was searched, so nothing is "not found".
+NOT_LOOKED_UP = (
+    "Nothing was looked up for that question, so there is no figure. "
+    "Ask it another way, or ask your administrator."
+)
 _LOCK = threading.Lock()
 _PENDING: dict[str, dict[str, Any]] = {}
 _HOLDS: dict[str, dict[str, Any]] = {}
@@ -177,9 +182,14 @@ def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     Ungranted, PII, and a non-read statement. The grant code is the one
     ``serve_gap`` / the pack grant check already produced.
     """
+    from dms_executor import personal_output
     from dms_executor.pipeline_failure import reconfirm_disposition
 
-    if question_requests_pii(question) and not _only_people_map_sources(env):
+    if personal_output.enabled() and not _unchecked(env) and personal_output.executed_answer(env):
+        # DMS_PII_BY_DATA: the columns the answer returns decide, not the question's words.
+        if not personal_output.judged_clear(env):
+            return "pii"
+    elif question_requests_pii(question) and not _only_people_map_sources(env):
         return "pii"
     if question_is_destructive(question):
         return "hostile_sql"
@@ -627,6 +637,13 @@ def apply_reconfirm(
                 session_id=session_id,
             )
         )
+    from dms_executor.plain_path import ABOUT_REASON, MODEL_FAILURES
+
+    codes = {reason, *(str(item) for item in env.get("assumptions") or [])}
+    if codes & (MODEL_FAILURES | {ABOUT_REASON}):
+        # A model or clock failure, or a question about the service: a Yes or a No
+        # would settle nothing.
+        return _finish({key: value for key, value in env.items() if key != "reconfirm"})
     reason_text = str(env.get("text") or "").strip() or reason
     # The in-budget reading already named a question. Do not spend another call.
     suggested = _existing_suggestion(env)
@@ -667,6 +684,7 @@ def apply_reconfirm(
         "suggested_question": suggested,
         "question": question,
         "reason_code": reason,
+        "looked_up": bool(str(env.get("sql_used") or "").strip()),
         "space_id": space_id,
         "session_id": session_id,
         "tables": list(tables) if tables else None,
@@ -724,7 +742,27 @@ def apply_reconfirm(
     from cortex_client.compute import recorded_model_calls
 
     out["model_calls"] = recorded_model_calls()
-    return _finish(out)
+    finished = _finish(out)
+    # A Yes with nothing to run is not an offer: no token, so no Yes and no No.
+    # The reason stays. The hygiene step has had its turn to put real readings in
+    # place of an empty suggestion.
+    if finished.get("reconfirm") is block and not _yes_does_something(block, pending):
+        take_pending(token)
+        block.pop("token", None)
+    return finished
+
+
+def _yes_does_something(block: dict[str, Any], pending: dict[str, Any]) -> bool:
+    return bool(
+        str(block.get("suggested_question") or "").strip()
+        or str(block.get("closest_question") or "").strip()
+        or block.get("definition")
+        or block.get("readings")
+        or pending.get("sql")
+        or pending.get("cortex_confirm")
+        # A measure-gap proposal is filed against the token later (ONTO-GAP, off by default).
+        or os.environ.get("DMS_ONTO_GAP_PROPOSE", "0").strip() == "1"
+    )
 
 
 def record_decline(
@@ -783,7 +821,7 @@ def decline_envelope(pending: dict[str, Any]) -> dict[str, Any]:
         stage="reconfirm_no",
         ask_id=ask_id,
         answer_id=ask_id,
-        text=NOT_FOUND,
+        text=NOT_FOUND if pending.get("looked_up") else NOT_LOOKED_UP,
         abstain_reason=str(pending.get("reason_code") or "abstain"),
         values=[],
         rows=[],

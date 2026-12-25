@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Any
@@ -358,6 +359,17 @@ def load_app(app_id: str) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise CreateAppProblem("app_missing")
     return loaded
+
+
+def app_owner(app_id: str) -> tuple[str, str] | None:
+    """(Space, maker) from the stored app. None when there is no such app."""
+    if re.fullmatch(r"[a-f0-9]{32}", app_id) is None:
+        return None
+    try:
+        held = load_app(app_id)
+    except (CreateAppProblem, OSError):
+        return None
+    return str(held.get("space_id") or ""), str(held.get("actor") or "")
 
 
 def save_app(record: dict[str, Any]) -> None:

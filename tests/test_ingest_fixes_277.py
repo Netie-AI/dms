@@ -435,9 +435,11 @@ def test_money_with_symbols_stays_text_and_any_read_of_it_abstains(
     assert _oracle(rig.lake, MAX_SQL) == [{"biggest": "$9.50"}]
     env = rig.ask(space, "What is the largest payment amount?", MAX_SQL)
     assert env["badge"] == "ABSTAIN" and env["rows"] == []
-    assert "gap: untyped_numeric:bronze.public_payments.amount" in str(env.get("text")), env.get(
-        "text"
-    )
+    # The ranking check (dms#947) speaks first since it exists: it names the two cells where
+    # ``untyped_numeric`` named the column. Refused either way, and the column is still named.
+    text = str(env.get("text"))
+    assert "bronze.public_payments.amount" in text and "gap: no_parseable_value" in text, text
+    assert "'$9.50' came where '$100.25' should be" in text, text
 
 
 def test_typing_never_rounds_a_value(

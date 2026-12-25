@@ -744,7 +744,11 @@ def test_connected_database_join_and_no_plausible_key_askback_choices(tmp_path: 
     con.execute("CREATE TABLE departments (dept_code TEXT, dept_name TEXT)")
     con.execute("INSERT INTO departments VALUES ('ENG', 'Engineering'), ('FIN', 'Finance')")
     con.execute("CREATE TABLE staff_costs (emp_no INTEGER, dept_code TEXT, salary INTEGER)")
-    con.execute("INSERT INTO staff_costs VALUES (1, 'ENG', 120), (2, 'ENG', 130), (3, 'FIN', 100)")
+    # Three people a department: a pay total over fewer is one person's pay and is withheld.
+    con.execute(
+        "INSERT INTO staff_costs VALUES (1, 'ENG', 80), (2, 'ENG', 80), (3, 'ENG', 90), "
+        "(4, 'FIN', 30), (5, 'FIN', 30), (6, 'FIN', 40)"
+    )
     con.execute("CREATE TABLE audit_notes (note_ref TEXT, note_text TEXT)")
     con.execute("INSERT INTO audit_notes VALUES ('N1', 'ok'), ('N2', 'review')")
     con.commit()
@@ -773,7 +777,7 @@ def test_connected_database_join_and_no_plausible_key_askback_choices(tmp_path: 
         space_id="sp-connected",
         chat=good_script,
     )
-    assert ok["abstained"] is False, ok["text"]
+    assert ok["abstained"] is False, (ok["text"], ok["envelope"].get("assumptions"))
     assert ok["rows"] == [
         {"dept_name": "Engineering", "total_salary": 250},
         {"dept_name": "Finance", "total_salary": 100},
@@ -796,12 +800,9 @@ def test_connected_database_join_and_no_plausible_key_askback_choices(tmp_path: 
     )
     assert bad["abstained"] is True
     assert bad["rows"] == []
-    assert bad["ask_back"] is True
-    clarify = bad["envelope"].get("clarify")
-    assert isinstance(clarify, dict)
-    readings = clarify.get("readings") or []
-    assert len(readings) >= 1
-    assert any("Join on " in str(r.get("text") or "") for r in readings)
+    assert bad["ask_back"] is False
+    assert "no confirmed link" in bad["envelope"]["text"]
+    assert not bad["envelope"].get("clarify")
     assert_envelope_valid(bad["envelope"])
 
 
@@ -856,10 +857,17 @@ def test_typo_table_name_gets_table_list_and_recovers_instead_of_false_ungranted
     assert_envelope_valid(res["envelope"])
 
 
+@pytest.mark.parametrize(("opted_in", "second_resumes"), [(False, False), (True, True)])
 def test_cli_shim_scopes_session_resume_by_system_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opted_in: bool, second_resumes: bool
 ) -> None:
-    """Switching Spaces (different system schema prompt) starts a clean CLI session."""
+    """No request resumes another's session (TEAM-SIM-02): it would read its prompts and rows.
+
+    Opted in, a like request resumes, and another Space's never does.
+    """
+    monkeypatch.delenv("CLI_SHIM_RESUME", raising=False)
+    if opted_in:
+        monkeypatch.setenv("CLI_SHIM_RESUME", "1")
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location(
         "cli_shim_server_scope", root / "tools" / "cli_shim" / "server.py"
@@ -902,7 +910,7 @@ def test_cli_shim_scopes_session_resume_by_system_prompt(
             },
             timeout=2.0,
         )
-        # Space A call 2 -> resumes sid-a
+        # Space A call 2 -> resumes sid-a only when opted in
         r2 = httpx.post(
             url,
             json={
@@ -928,7 +936,7 @@ def test_cli_shim_scopes_session_resume_by_system_prompt(
         )
         assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 200)
         entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-        assert [e["resumed"] for e in entries] == [False, True, False], entries
+        assert [e["resumed"] for e in entries] == [False, second_resumes, False], entries
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -1279,6 +1287,6 @@ def test_cross_source_reconcile_left_join_with_where_and_on_filters(
         chat=Script([_use("run_sql", {"sql": no_key_left_sql}, "1")]),
     )
     assert no_key_res["abstained"] is True
-    assert no_key_res["ask_back"] is True
-    assert no_key_res["envelope"]["clarify"]["readings"]
+    assert "no confirmed link" in no_key_res["envelope"]["text"]
+    assert not no_key_res["envelope"].get("clarify")
     assert_envelope_valid(no_key_res["envelope"])

@@ -5,10 +5,18 @@ set -euo pipefail
 cd @NETIE_PREFIX@/dms
 set -a; . /etc/netie/db.env; . /etc/netie/dms.env; set +a
 export DATABASE_URL="postgresql://dms:${DMS_DB_PASSWORD}@127.0.0.1:5432/dms"
+# Approvals are saved in that database. Without it every approval is refused 409.
+export DMS_ONTO_PG="${DMS_ONTO_PG:-1}"
 if [ -s /etc/netie/dms_cortex_api_key ]; then
   CORTEX_API_KEY="$(cat /etc/netie/dms_cortex_api_key)"; export CORTEX_API_KEY
 fi
 export PYTHONPATH=$PWD/apps/api:$PWD/packages/core:$PWD/packages/cortex_client:$PWD/packages/executor:$PWD/packages/ledger
+# Sign-in on, or no start: nginx puts this API on the network and adds no login.
+export DMS_SSO="${DMS_SSO:-1}"
+if [ "$DMS_SSO" != "1" ] || [ ! -s "${DMS_SSO_BOOTSTRAP_FILE:-}" ]; then
+  echo "start-dms: refusing to start open. Set DMS_SSO=1 and DMS_SSO_BOOTSTRAP_FILE (docs/DEPLOY.md)." >&2
+  exit 1
+fi
 # A real steward, or no start: insight confirm, replay and revoke refuse the shipped default.
 .venv/bin/python scripts/ops/preflight_steward.py
 # One serving file for both services, named, or no start (F-TBD-123): dms.env's

@@ -46,7 +46,7 @@ Fill this before the first command. Leave blank until a person is named.
    `scripts/verify/vm_prove.py:6`). Hard rule this week: no Claude API, no
    Anthropic key, no live model unless the founder GO's a scratch vault on
    free providers already in the vault.
-5. Merge or deploy OpenVault#213 (OV-209 admin token) before both AGREEs,
+5. Merge or deploy OpenVault#213 (OV-209 admin token) before
    terminal green CI, and the 1-hour objection window. See the deploy-day
    note below. Do not edit that PR.
 
@@ -308,10 +308,9 @@ of those paths (stated in the #213 body; re-grep if dms moves).
 
 Day-1 implications:
 
-1. **FOUNDER**: both AGREEs on the exact head, terminal green CI, CLEAN,
+1. **FOUNDER**: terminal green CI on the exact head, CLEAN,
    then the 1-hour objection window (`handoff/RULES.md:30`). Record the
-   window start UTC in the table. Do not merge inside the window. A head
-   move voids AGREEs.
+   window start UTC in the table. Do not merge inside the window.
 2. After merge, deploying it to this VM is an OpenVault upgrade. The vault
    locks on restart (`docs/DEPLOY.md:334`). The named operator unseals
    (`docs/DEPLOY.md:387`) before Cortex or DMS are expected to route.
@@ -426,7 +425,7 @@ choice.
 
 ## Founder decision list (copy into the PR or the tenant sheet)
 
-1. GO or HOLD OpenVault#213 (auth, 1-hour window, both AGREEs).
+1. GO or HOLD OpenVault#213 (auth, 1-hour window).
 2. GO or HOLD issuing the customer OpenVault key and its per-key USD cap.
    Do not change the 500 daily Claude cap.
 3. GO or HOLD `DMS_HARNESS_SEC=1`, and the daily model-call limit

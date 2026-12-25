@@ -8,7 +8,7 @@ describe("scopeChipLabel", () => {
   });
 
   it("falls back to Company when no Space", () => {
-    expect(scopeChipLabel(null, 0)).toBe("Asking: Company (default ACL)");
+    expect(scopeChipLabel(null, 0)).toBe("Asking: Company-wide");
   });
 
   it("does not say 0 sources while the count is still unknown", () => {

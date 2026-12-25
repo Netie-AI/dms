@@ -13,6 +13,7 @@ import dms_executor
 from cortex_client import CortexClient
 from dms_core.ask import AskServicePort
 from dms_core.pipelines import GoldMetricDef
+from dms_core.request_owner import may_use_space
 from dms_ledger import append_event
 from fastapi import HTTPException
 
@@ -57,10 +58,14 @@ def bronze_ingest(
 
 
 def bronze_list(*, space_id: str | None = None):
+    if not may_use_space(space_id):
+        return []
     return dms_executor.list_bronze_tables(space_id=space_id)
 
 
 def warehouse_tables(*, space_id: str | None = None):
+    if not may_use_space(space_id):
+        return []
     return dms_executor.list_warehouse_tables(space_id=space_id)
 
 
@@ -286,6 +291,14 @@ def list_verified_queries(*, space_id: str) -> list[dict[str, Any]]:
     return dms_executor.list_verified_queries(space_id=space_id)
 
 
+def get_space_period(*, space_id: str) -> str | None:
+    return dms_executor.period_end(space_id)
+
+
+def set_space_period(space_id: str, day: str | None, actor: str) -> str | None:
+    return dms_executor.set_period_end(space_id=space_id, day=day, actor=actor)
+
+
 def propose_space_knowledge(
     *,
     space_id: str,
@@ -447,6 +460,15 @@ def feedback_audits() -> list[dict[str, Any]]:
 
 def feedback_reviews() -> list[dict[str, Any]]:
     return dms_executor.feedback_loop.review_rows()
+
+
+def feedback_review_space(review_id: str) -> str | None:
+    return dms_executor.feedback_loop.review_space(review_id)
+
+
+def create_draft_owner(session_id: str) -> tuple[str, str] | None:
+    """(Space, maker) of a Create session file. None when there is no such session."""
+    return dms_executor.create_draft_owner(session_id)
 
 
 def sql_source_describe(
@@ -688,6 +710,15 @@ def connect_audit_rows() -> list[dict[str, Any]]:
     return audit_rows()
 
 
+def grant_askback_space(token: str) -> str | None:
+    """The Space of a stored access card, or None when this caller has no such card."""
+    try:
+        held = dms_executor.grant_askback._peek(token)
+    except KeyError:
+        return None
+    return str(held.get("space_id") or "") or None
+
+
 def apply_grant_askback(
     *,
     token: str,
@@ -753,9 +784,13 @@ def sql_source_ingest(
             encrypt=encrypt,
             trust_server_certificate=trust_server_certificate,
         )
-        extract = dms_executor.ingest_source_database(
-            cfg, tables=tables, max_rows=cap, space_id=space_id
+        extract = dms_executor.ingest_after_readers(
+            lambda: dms_executor.ingest_source_database(
+                cfg, tables=tables, max_rows=cap, space_id=space_id
+            )
         )
+    except dms_executor.IngestWaitTimeout as exc:
+        raise IngestBusy() from exc
     except dms_executor.SourceConnectionError as exc:
         raise HTTPException(
             status_code=502,
@@ -3372,6 +3407,24 @@ def _view_scope(ask: Any, space_id: str) -> dict[str, Any]:
         "grantable": scope["granted"],
         "dialect": scope["dialect"],
     }
+
+
+def source_file_allowed(ask: Any, database: str) -> bool:
+    """A file inside ``DMS_SQLITE_SOURCE_ROOT`` that is not DMS's own data file."""
+    import os
+    from pathlib import Path
+
+    root = os.environ.get("DMS_SQLITE_SOURCE_ROOT", "").strip()
+    if not root or not os.path.isabs(database):
+        return False
+    path, folder = Path(database).resolve(), Path(root).resolve()
+    if folder not in path.parents:
+        return False
+    named = [getattr(ask, "_warehouse", None), dms_executor.ask_lake(None)]
+    named += [os.environ.get(k) for k in ("DMS_WAREHOUSE_DB", "CORTEX_WAREHOUSE_DB")]
+    own = [Path(p).resolve() for p in named if p]
+    # Its people map and other companions sit beside it, under its name.
+    return not any(path.parent == p.parent and path.name.startswith(p.name) for p in own)
 
 
 def inplace_direct_query(

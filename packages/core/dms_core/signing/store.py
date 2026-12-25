@@ -11,6 +11,7 @@ import hashlib
 import os
 import threading
 from typing import Any
+from uuid import UUID
 
 from dms_core.signing.chain import GENESIS, link
 from dms_core.signing.errors import SignError
@@ -251,15 +252,15 @@ class PostgresSignStore:
         return out
 
     def save_document(self, row: dict[str, Any]) -> dict[str, Any]:
-        row = self._uuids(row, ("envelope_id",))
+        row = {"space_id": "", "maker": "", **self._uuids(row, ("envelope_id",))}
         sql = """
             INSERT INTO dms.sign_documents (
               id, tenant_id, envelope_id, title, body, fields_json, sha256,
-              blob, object_key, storage, version, created_at
+              blob, object_key, storage, version, created_at, space_id, maker
             ) VALUES (
               %(id)s, %(tenant_id)s, %(envelope_id)s, %(title)s, %(body)s,
               %(fields_json)s, %(sha256)s, %(blob)s, %(object_key)s, %(storage)s,
-              %(version)s, %(created_at)s
+              %(version)s, %(created_at)s, %(space_id)s, %(maker)s
             )
             ON CONFLICT (id) DO UPDATE SET
               envelope_id = EXCLUDED.envelope_id,
@@ -536,6 +537,45 @@ class PostgresSignStore:
             """,
             (tenant_id, disclosure_id),
         )
+
+
+def document_owner(
+    store: Any,
+    tenant_id: str,
+    *,
+    document_id: str = "",
+    envelope_id: str = "",
+    signer_id: str = "",
+    disclosure_id: str = "",
+    share_token: str = "",
+) -> tuple[str, str] | None:
+    """(Space, maker) of the document an id leads to. None when there is no such document.
+
+    An id that is not a UUID is no document, not an error.
+    """
+    for value in (document_id, envelope_id, signer_id, disclosure_id):
+        try:
+            if value:
+                UUID(value)
+        except ValueError:
+            return None
+    row: dict[str, Any] | None
+    if signer_id:
+        row = store.get_signer(tenant_id, signer_id)
+        envelope_id = "" if row is None else str(row["envelope_id"])
+    if envelope_id:
+        row = store.get_envelope(tenant_id, envelope_id)
+        document_id = "" if row is None else str(row["document_id"])
+    if disclosure_id or share_token:
+        if disclosure_id:
+            row = store.get_disclosure(tenant_id, disclosure_id)
+        else:
+            row = store.disclosure_by_token(hashlib.sha256(share_token.encode("utf-8")).hexdigest())
+        document_id = "" if row is None else str(row["document_id"])
+    doc = store.get_document(tenant_id, document_id) if document_id else None
+    if doc is None:
+        return None
+    return str(doc.get("space_id") or ""), str(doc.get("maker") or "")
 
 
 def get_sign_store() -> MemorySignStore | PostgresSignStore:

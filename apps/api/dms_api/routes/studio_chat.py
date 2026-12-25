@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from dms_api.deps import CortexDep
 from dms_api.gatekeeping import enforce
+from dms_api.space_access import person_role
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
@@ -81,6 +82,10 @@ def studio_chat_plan(body: PlanBody, cortex: CortexDep) -> Any:
     plan_settings = get_settings()
     guard_feature(plan_settings, "ask")
     question = guard_text(plan_settings, question, source="ask")
+    if person_role() is not None:
+        # SPACE-ACCESS-01: the engine ranks the whole company's tables and this
+        # request names no Space, so a signed-in person gets the empty preview.
+        return {**project_studio_turn({}), "question": question}
     try:
         raw = cortex.insights_ontology(question)
     except InsightsError as exc:

@@ -25,6 +25,7 @@ from dms_core.create_app.harness import (
     save_app,
     token_matches,
 )
+from dms_core.request_owner import person_bound
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _conn: Any = None
@@ -48,6 +49,15 @@ def bind_salesforce(secret_get: Any, http_post: Any = None) -> None:
 def ceiling() -> set[str]:
     raw = os.environ.get("DMS_CREATE_GRANTS", "").strip()
     return {part.strip() for part in raw.split(",") if part.strip()}
+
+
+def space_ceiling(space_id: str) -> set[str]:
+    """``ceiling``, and for a signed-in person only what the Space holds of it."""
+    if not person_bound():
+        return ceiling()
+    from dms_executor.create_surface import _grantable
+
+    return _grantable(space_id, _warehouse()) & ceiling()
 
 
 def _warehouse() -> Path:
@@ -236,7 +246,12 @@ def _context_problem(exc: BaseException) -> NoReturn:
 
 
 def pack_create_context(
-    *, actor: str, kind: str, grants: set[str], context: dict[str, Any] | None
+    *,
+    actor: str,
+    kind: str,
+    grants: set[str],
+    context: dict[str, Any] | None,
+    space_id: str = "",
 ) -> dict[str, Any]:
     """The #681 pack. Off, or with no context, this is empty. No second packer."""
     from dms_executor.create_context import context_enabled, pack_sources
@@ -249,6 +264,7 @@ def pack_create_context(
             actor=actor,
             kind=kind,
             granted=grants,
+            space_id=space_id,
             chat_ids=list(context.get("chat_ids") or []),
             project_id=str(context.get("project_id") or ""),
             questionnaire=form if isinstance(form, dict) else None,
@@ -277,8 +293,8 @@ def generate_app(
     cursor_transport: Any = None,
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    bound = resolve_grants(grants, ceiling())
     space = (space_id or "").strip()
+    bound = resolve_grants(grants, space_ceiling(space))
     if _use_inplace(space):
         mapped = catalog if catalog is not None else schema_catalog_inplace(space, bound)
 
@@ -304,7 +320,9 @@ def generate_app(
         cursor_transport=cursor_transport,
         query_fn=query_fn,
         ov_url=ov,
-        sources=pack_create_context(actor=actor, kind="app", grants=bound, context=context),
+        sources=pack_create_context(
+            actor=actor, kind="app", grants=bound, context=context, space_id=space
+        ),
         layout=layout_for("app"),
         context=context if context else None,
     )
@@ -331,8 +349,11 @@ def query_app(*, app_id: str, sql: str, presented: str) -> dict[str, Any]:
     record = load_app(app_id)
     if not token_matches(presented, str(record.get("token_hash") or "")):
         raise CreateAppProblem("token_rejected")
-    grants = set(record.get("grants") or [])
     space = str(record.get("space_id") or "")
+    grants = set(record.get("grants") or [])
+    if person_bound():
+        # An app made before its maker was recorded may hold the whole install's list.
+        grants &= space_ceiling(space)
     if _use_inplace(space):
         return governed_query_inplace(sql, space_id=space, grants=grants)
     return governed_query(sql, grants=grants)
@@ -446,7 +467,7 @@ def chain_answer(
     record: dict[str, Any] | None = None,
     transport: Any = None,
 ) -> dict[str, Any]:
-    source_grants = set(grants) & ceiling()
+    source_grants = set(grants) & space_ceiling(space_id)
     if not source_grants:
         raise CreateAppProblem("grants_required")
     return _start_chain(

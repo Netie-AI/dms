@@ -597,7 +597,6 @@
   "tests/test_wire01d_rungs.py": 2.2,
   "tests/test_wire_conform_01.py": 7.3,
   "tests/test_word_rules_out_01.py": 7.1,
-  "tests/test_writer_family.py": 0.6,
   "tests/test_wrong_trap_01.py": 2.0,
   "tests/test_xlsx_orch.py": 3.8
  }

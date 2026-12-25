@@ -36,7 +36,7 @@ dependencies = [
   # needed; scikit-learn already requires it.
   "numpy>=1.26,<3",
   # Charts on the results card. Swap: another PNG writer.
-  "pillow>=10,<12",
+  "pillow>=13,<14",
 ]
 
 [tool.setuptools.packages.find]

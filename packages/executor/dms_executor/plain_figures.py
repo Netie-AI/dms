@@ -306,6 +306,9 @@ def refusal_text(reason: str) -> str:
     return plain_text(NOT_IN_ROWS, _NOT_IN_ROWS_TEXT)
 
 
+_MONEY_CELL = re.compile(r"(?:RM|MYR|SGD|USD)\s?(\d[\d,]*(?:\.\d+)?)")
+
+
 def row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
     """Every number in ``rows``, including numeric strings, sorted."""
     from dms_core.pii import visible_figures
@@ -317,7 +320,9 @@ def row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
         for value in row.values():
             if not isinstance(value, str):
                 continue
-            parsed = _number(value)
+            # A spreadsheet keeps a price as text ("RM 1,200.00"): the cell holds it.
+            money = _MONEY_CELL.fullmatch(value.strip())
+            parsed = _number(money.group(1) if money else value)
             if parsed is not None:
                 figures.append(parsed)
     figures.sort()
@@ -463,6 +468,25 @@ _ISO_DATE_YEAR = re.compile(
 )
 
 
+#: A cell holding a whole day: a plain ISO date, or a timestamp at midnight.
+_DAY_CELL = re.compile(
+    r"(\d{4}-\d{2})-(\d{2})(?:[T ]00:00(?::00(?:\.0+)?)?(?:Z|[+-]00:?00)?)?"
+)
+
+
+def _day_cell_writings(cell: str) -> list[str]:
+    """Shorter ISO writings of a day cell: the date, and the month when it starts one.
+
+    ``date_trunc('month', d)`` returns 1997-12-01 00:00:00, which an answer writes
+    as 1997-12. Without this its 12 was read as a figure and the answer was withheld.
+    """
+    day = _DAY_CELL.fullmatch(cell)
+    if day is None:
+        return []
+    month, number = day.groups()
+    return [f"{month}-{number}", month] if number == "01" else [f"{month}-{number}"]
+
+
 def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
@@ -488,6 +512,8 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
             if len(cleaned) < 2 or _number(cleaned) is not None:
                 continue
             _add(cleaned)
+            for writing in _day_cell_writings(cleaned):
+                _add(writing)
             # Full ISO dates stay as cell strings (stripped from digit scan).
             # Isolated years from those dates are not cell strings: they may
             # label a period ("in 2023") but must not back a measure figure.
@@ -1487,7 +1513,7 @@ def recover(state: Any) -> bool:
         or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *cover]))
         or not numbers_backed(text, rows, question=asked, masked_rows=cover)
     ):
-        text = narrative_from_rows(rows, cover, question=asked)
+        text = _declared_sentence(state, rows, cover) or narrative_from_rows(rows, cover)
     if (
         not text
         or "DMSMASK_" in text
@@ -1505,7 +1531,7 @@ def recover(state: Any) -> bool:
     state.failed = ""
     _polish(state, rows, asked, masked_rows=cover)
     if unchecked:
-        lead = refusal_text(CHECK_UNAVAILABLE)
+        lead = f"{refusal_text(CHECK_UNAVAILABLE)} Straight from the query instead:"
         state.answer_src = f"{lead} {state.answer_src}".strip()
         state.answer = f"{lead} {state.answer}".strip()
     return True
@@ -1558,15 +1584,14 @@ def _format_row_brief(
 def narrative_from_rows(
     rows: Sequence[Mapping[str, Any]],
     masked: Sequence[Mapping[str, Any]] | None = None,
-    question: str = "",
 ) -> str:
     """Deterministic row-backed sentence for every non-empty result shape.
 
-    - 1x1 numeric cell: restates a 'how many' question or states the figure.
+    - 1x1 numeric cell: the figure, named by its own column.
     - 1xN row: states every labelled value from that row.
-    - 2..5 rows: states the row count and each row briefly.
-    - >5 rows: states the count, top items, and full-result totals/ranges from
-      ``build_summary_stats``. Never returns ``_TABLE_SENTENCE`` while rows exist.
+    - 2 rows or more: the count and the first row; past 5 rows also full-result
+      totals/ranges from ``build_summary_stats``. The table shows the rows.
+    Never returns ``_TABLE_SENTENCE`` while rows exist.
     """
     if not rows:
         return ""
@@ -1592,8 +1617,9 @@ def narrative_from_rows(
         if not (isinstance(shown_val, str) and shown_val.startswith("DMSMASK_")):
             number = None if isinstance(raw_val, bool) else _number(raw_val)
             if number is not None:
-                return _count_sentence(_display(number), question)
-        return f"{key}: {_fmt_cell(raw_val, shown_val)}."
+                return _named_figure(key, number)
+        name = _label(key)
+        return f"{name[:1].upper()}{name[1:]}: {_fmt_cell(raw_val, shown_val)}."
 
     # Shape 2: 1 row x N columns
     if len(rows) == 1:
@@ -1606,60 +1632,87 @@ def narrative_from_rows(
             return f"{', '.join(parts)}."
         return "1 row returned."
 
-    # Shape 3: 2..5 rows - state each row briefly
-    if len(rows) <= 5:
-        briefs = [
-            b
-            for raw_r, cov_r in zip(rows, cover_rows, strict=False)
-            if (b := _format_row_brief(raw_r, cov_r, cols, max_cols=6))
-        ]
-        if briefs:
-            return f"{len(rows)} rows: {'; '.join(briefs)}."
-        return f"{len(rows)} rows returned."
+    # A short list of names is the answer itself: "which branches are behind" is three names.
+    if len(cols) == 1 and len(rows) <= _NAMED_ROWS:
+        cells = [(r.get(cols[0]), c.get(cols[0], r.get(cols[0]))) for r, c in zip(rows, cover_rows)]
+        if all(isinstance(raw, str) and raw.strip() for raw, _shown in cells):
+            name = _label(cols[0])
+            named = ", ".join(_fmt_cell(raw, shown) for raw, shown in cells)
+            return f"{name[:1].upper()}{name[1:]}: {named}."
 
-    # Shape 4: >5 rows - count, top items, and totals/ranges from build_summary_stats
-    top_briefs = [
-        b
-        for raw_r, cov_r in zip(rows[:3], cover_rows[:3], strict=False)
-        if (b := _format_row_brief(raw_r, cov_r, cols, max_cols=4))
-    ]
+    # Shapes 3 and 4: two rows or more. The rows are served beside this text and
+    # shown as a table, so the text is a sentence about them, not a second copy.
+    first = _format_row_brief(
+        {_label(c): rows[0].get(c) for c in cols},
+        {_label(c): cover_rows[0].get(c, rows[0].get(c)) for c in cols},
+        [_label(c) for c in cols],
+        max_cols=4,
+    )
+    text = f"I found {len(rows)} results; the table lists all of them."
+    if first:
+        text += f" The first is {first}."
+    if len(rows) <= 5:
+        return text
     stats = build_summary_stats(rows)
     num_cols = stats.get("numeric_columns")
-    stat_clauses: list[str] = []
     if isinstance(num_cols, Mapping):
         sums = [
-            f"{col} {info['sum']}"
+            f"{_label(col)} {info['sum']}"
             for col, info in num_cols.items()
             if isinstance(info, Mapping) and "sum" in info
         ]
         if sums:
-            stat_clauses.append(f"totals: {', '.join(sums[:3])}")
-        else:
-            ranges = [
-                f"{col} {info['min']} to {info['max']}"
-                for col, info in num_cols.items()
-                if isinstance(info, Mapping) and "min" in info and "max" in info
-            ]
-            if ranges:
-                stat_clauses.append(f"range: {', '.join(ranges[:2])}")
-    segments = [f"{len(rows)} rows"]
-    if top_briefs:
-        segments.append(f"top items: {'; '.join(top_briefs)}")
-    segments.extend(stat_clauses)
-    return f"{'; '.join(segments)}."
+            return f"{text} Across all of them, totals are {', '.join(sums[:3])}."
+        ranges = [
+            f"{_label(col)} from {info['min']} to {info['max']}"
+            for col, info in num_cols.items()
+            if isinstance(info, Mapping) and "min" in info and "max" in info
+        ]
+        if ranges:
+            return f"{text} They range over {', '.join(ranges[:2])}."
+    return text
 
 
-def _count_sentence(figure: str, question: str) -> str:
-    """Row value plus the person's words. Question literals stay in the sentence."""
-    stem = " ".join((question or "").split())
-    if stem.endswith("?"):
-        stem = stem[:-1]
-    low = stem.casefold()
-    if low.startswith("how many "):
-        rest = stem[9:].strip()
-        if rest:
-            return f"{figure} {rest}."
-    return f"The result is {figure}."
+#: Rows of one name each that are read out, not only counted.
+_NAMED_ROWS = 10
+
+
+def _label(column: str) -> str:
+    return column.replace("_", " ")
+
+
+def _named_figure(column: str, value: Decimal) -> str:
+    """``Discontinued count: 8.`` The column is the query's own name for the figure.
+
+    The question is not repeated around the figure: nothing here knows that the figure
+    answers it (dms#1088). Digits split off a name (``sales_1997``) would read as a
+    figure of their own, so that name stays whole.
+    """
+    label = " ".join(_label(column).split())
+    if not numbers_backed(f"{label}: ", [{column: value}]):
+        label = column
+    return f"{label[:1].upper()}{label[1:]}: {lone_figure(value)}."
+
+
+def lone_figure(value: Decimal) -> str:
+    """One cell's figure. A whole number the database typed as fractional reads 40, not 40.0."""
+    whole = value.to_integral_value()
+    return _literal(whole) if value == whole else _display(value)
+
+
+def _declared_sentence(
+    state: Any, rows: Sequence[Mapping[str, Any]], cover: Sequence[Mapping[str, Any]]
+) -> str:
+    """The model's own words for a lone figure (``answer_declared``), else empty."""
+    if len(rows) != 1 or len(rows[0]) != 1:
+        return ""
+    from dms_executor.answer_declared import scalar_sentence
+
+    key, raw = next(iter(rows[0].items()))
+    value = _number(raw)
+    if value is None or str(cover[0].get(key, raw)).startswith("DMSMASK_"):
+        return ""
+    return scalar_sentence(state, value)
 
 
 def check_tool() -> list[dict[str, Any]]:
@@ -1841,11 +1894,22 @@ def _literal(value: Decimal) -> str:
 
 
 def _display(value: Decimal) -> str:
-    """How a figure reads in the sentence. Counts stay as written; money is grouped."""
+    """How a figure reads in the sentence. A whole number stays plain.
+
+    Any other figure is grouped and always shows two decimals, so two amounts in one
+    sentence never differ in decimals (617,085.20 beside 74,050.85).
+    """
     if value == value.to_integral_value():
-        return _literal(value)
-    shown = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    return f"{shown:,.2f}".rstrip("0").rstrip(".")
+        return _literal(value.to_integral_value())
+    return _two_decimals(value)
+
+
+def _two_decimals(value: Decimal) -> str:
+    if value and abs(value) < Decimal("0.1"):
+        # 0.004 is not 0.00: a small rate keeps its first three digits.
+        kept = value.quantize(Decimal(1).scaleb(value.adjusted() - 2), rounding=ROUND_HALF_UP)
+        return format(kept.normalize(), "f")
+    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,.2f}"
 
 
 _PLACEHOLDER_STEMS = frozenset(
@@ -1898,6 +1962,23 @@ def _grouping_part(value: Decimal, shown: Sequence[tuple[Decimal, str]]) -> bool
     return False
 
 
+def _whole_amounts(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
+    """Whole values of cells the database typed as fractional, and of no whole-typed cell.
+
+    Beside an amount with decimals such a value is an amount too (500.00). A count is
+    an integer cell and stays a count.
+    """
+    whole: set[Decimal] = set()
+    counts: set[Decimal] = set()
+    for row in rows:
+        for cell in row.values():
+            value = _number(cell) if isinstance(cell, (int, float, Decimal)) else None
+            if value is None or value != value.to_integral_value():
+                continue
+            (counts if isinstance(cell, int) else whole).add(value)
+    return whole - counts
+
+
 def format_figures(
     text: str,
     rows: Sequence[Mapping[str, Any]],
@@ -1914,6 +1995,9 @@ def format_figures(
         row_figures(rows) + derived_row_figures(rows) + question_literals(question)
     )
     asked = question_literals(question)
+    amounts = _whole_amounts(rows) if any(
+        value != value.to_integral_value() for value, _raw in _text_literals(spaced)
+    ) else set()
 
     def repl(match: re.Match[str]) -> str:
         raw = match.group(0)
@@ -1925,7 +2009,7 @@ def format_figures(
             return raw
         if figure_supported(parsed, asked) and "." not in raw:
             return raw
-        return _display(parsed)
+        return _two_decimals(parsed) if parsed in amounts else _display(parsed)
 
     return NUMBER_LITERAL.sub(repl, spaced)
 

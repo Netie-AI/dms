@@ -6,9 +6,10 @@ Red-team on main: "Total shipping cost to WH-E" ran
 row holds ``TBC``. It served 0.0, "it cost nothing" (D-014). Without COALESCE the one
 NULL cell came back too (D-015). One row returns, so the zero-row rule never fired.
 
-Under ``DMS_PARSE_COVERAGE=1`` the clause-1 entry point runs the statement once more with
-``COUNT(arg)`` and ``COUNT(*)`` per such aggregate; a row whose selection is not empty but
-parsed nothing refuses ``no_parseable_value``. Flag off, the check is not entered.
+The clause-1 entry point probes such an aggregate and refuses ``no_parseable_value``.
+PARSE-COVERAGE-02 (tests/test_text_money_947.py) turned the check on by default and widened
+it: a figure that leaves out some of its filled cells is refused too, and a CTE, a subquery
+or a window no longer hides one. ``DMS_PARSE_COVERAGE=0``: the check is not entered.
 
 Rig: F-TBD-110's route rig (``test_impossible_filter_zero_01._ask``) with
 ``shipments.cost_myr`` rebuilt as the hand-keyed text a customer sheet holds. Every case
@@ -51,9 +52,12 @@ P3 = (
     f"SELECT destination_location_id, SUM({_CAST}) AS total_cost_myr FROM shipments "
     "GROUP BY destination_location_id ORDER BY destination_location_id"
 )
+#: Some rows parse: 1,200.50 and 350 do, TBC does not. Until dms#947 was reopened this was a
+#: control served as a total with nothing said about TBC. That is the defect, so it is held.
+PARTIAL = f"SELECT COALESCE(SUM({_CAST}), 0) AS total_cost_myr {_TO.format('WH-A')}"
 #: P4 controls, served unchanged with the flag on.
 CONTROLS = {
-    "some_rows_parse": f"SELECT COALESCE(SUM({_CAST}), 0) AS total_cost_myr {_TO.format('WH-A')}",
+    "every_row_parses": f"SELECT COALESCE(SUM({_CAST}), 0) AS total_cost_myr {_TO.format('WH-B')}",
     "no_try_cast": f"SELECT SUM(quantity_kg) AS total_kg {_TO.format('WH-D')}",
     "empty_selection": (
         f"SELECT COALESCE(SUM({_CAST}), 0) AS total_cost_myr {_TO.format('WH-D')} "
@@ -98,9 +102,9 @@ def _rows(db: Path, sql: str) -> list[dict[str, Any]]:
 
 def _flag(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
     if on:
-        monkeypatch.setenv(FLAG, "1")
-    else:
         monkeypatch.delenv(FLAG, raising=False)
+    else:
+        monkeypatch.setenv(FLAG, "0")
 
 
 def _not_entered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -249,8 +253,20 @@ def test_p4_controls_are_served_the_same_with_the_flag_on_and_off(
     assert _shown(on.env) == _shown(off.env)
     if name != "empty_selection":
         assert on.env["abstained"] is False, (on.env.get("badge"), on.env.get("text"))
-    if name == "some_rows_parse":
-        assert raw[0]["total_cost_myr"] > 0  # the parsed rows are a real figure
+    if name == "every_row_parses":
+        assert raw[0]["total_cost_myr"] > 0
+
+
+def test_a_total_that_leaves_one_cell_out_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _flag(monkeypatch, True)
+    asked = _cost_ask(monkeypatch, tmp_path, PARTIAL)
+    env = asked.env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    assert "filled cells there could not be read as a number, for example 'TBC'" in env["text"]
+    assert PARTIAL not in asked.executed
 
 
 def test_p4_no_try_cast_does_not_open_the_lake(
@@ -323,25 +339,26 @@ def test_a_probe_that_cannot_run_refuses(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
     monkeypatch.setattr(pc, "connect_serving", _broken)
     # A control that serves with a working probe: only the probe failing refuses it.
-    asked = _cost_ask(monkeypatch, tmp_path, CONTROLS["some_rows_parse"])
+    asked = _cost_ask(monkeypatch, tmp_path, CONTROLS["every_row_parses"])
     env = asked.env
     assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
     assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
     text = str(env.get("text") or "")
     assert "I could not check that the figure total_cost_myr reads values that parse" in text
     assert "no_parseable_value" in text, text
-    assert CONTROLS["some_rows_parse"] not in asked.executed
+    assert CONTROLS["every_row_parses"] not in asked.executed
 
 
-@pytest.mark.parametrize("raw", ["true", "yes", " 1", "1 ", "0", ""])
-def test_the_flag_is_digit_one_only(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str
+@pytest.mark.parametrize("raw", ["true", "1", "off", "", None])
+def test_only_zero_turns_the_check_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, raw: str | None
 ) -> None:
-    monkeypatch.setenv(FLAG, raw)
-    calls = _not_entered(monkeypatch)
-    env = _cost_ask(monkeypatch, tmp_path, P1).env
-    assert calls == []
-    assert env["abstained"] is False and "no_parseable_value" not in str(env.get("text"))
+    """The default flipped with dms#947: a wrong figure is not served unless asked for."""
+    if raw is None:
+        monkeypatch.delenv(FLAG, raising=False)
+    else:
+        monkeypatch.setenv(FLAG, raw)
+    _refused(_cost_ask(monkeypatch, tmp_path, P1).env, output="total_cost_myr")
 
 
 # -- the probe's reach: shapes counted, and the stated residuals ---------------------------
@@ -385,20 +402,22 @@ def _lake(tmp_path: Path) -> Path:
         # Parses somewhere, not under this aggregate's selection.
         ("SELECT SUM(TRY_CAST(REPLACE(cost_myr, ',', '') AS DOUBLE)) AS t FROM shipments "
          "WHERE destination_location_id = 'WH-B'", "a number"),
-        # Served: some rows parse; an empty selection; no TRY_CAST; a plain CAST
-        # (residual: it errors loudly); a windowed SUM, a CTE and a subquery (residuals).
+        # Served: every selected row parses; an empty selection; no TRY_CAST; COUNT.
         ("SELECT SUM(TRY_CAST(REPLACE(cost_myr, ',', '') AS DOUBLE)) AS t FROM shipments "
-         "WHERE destination_location_id = 'WH-A'", None),
+         "WHERE destination_location_id = 'WH-C'", None),
         ("SELECT SUM(TRY_CAST(cost_myr AS DOUBLE)) AS t FROM shipments "
          "WHERE destination_location_id = 'WH-Z'", None),
         ("SELECT COUNT(*) AS n FROM shipments", None),
-        ("SELECT COUNT(TRY_CAST(cost_myr AS DOUBLE)) AS n FROM shipments", None),
+        # COUNT of a cast is a figure too: 75 is counted and TBC is fairly not.
+        ("SELECT COUNT(TRY_CAST(cost_myr AS DOUBLE)) AS n FROM shipments "
+         "WHERE destination_location_id IN ('WH-C', 'WH-E')", None),
+        # A window, a CTE and a subquery were stated residuals. They are read now.
         ("SELECT SUM(TRY_CAST(cost_myr AS DOUBLE)) OVER () AS w FROM shipments "
-         "WHERE destination_location_id = 'WH-E'", None),
+         "WHERE destination_location_id = 'WH-E'", "a number"),
         ("WITH c AS (SELECT SUM(TRY_CAST(cost_myr AS DOUBLE)) AS t FROM shipments "
-         "WHERE destination_location_id = 'WH-E') SELECT t FROM c", None),
+         "WHERE destination_location_id = 'WH-E') SELECT t FROM c", "a number"),
         ("SELECT (SELECT SUM(TRY_CAST(cost_myr AS DOUBLE)) FROM shipments "
-         "WHERE destination_location_id = 'WH-E') AS t", None),
+         "WHERE destination_location_id = 'WH-E') AS t", "a number"),
     ],
 )
 def test_the_probe_reads_each_shape(tmp_path: Path, sql: str, refused: str | None) -> None:
@@ -411,6 +430,16 @@ def test_the_probe_reads_each_shape(tmp_path: Path, sql: str, refused: str | Non
     assert got is not None and got.startswith("no_parseable_value:"), got
     assert f"reads as {refused}" in got and "shipments." in got, got
     assert "TBC" not in got and "1,200.50" not in got, got
+
+
+def test_a_count_of_a_cast_that_missed_a_number_is_refused(tmp_path: Path) -> None:
+    """It was listed as served. It counted 1 of the 2 costs: 1,200.50 is a number."""
+    from dms_executor.parse_coverage import no_parseable_value_reason
+
+    got = no_parseable_value_reason(
+        "SELECT COUNT(TRY_CAST(cost_myr AS DOUBLE)) AS n FROM shipments", _lake(tmp_path)
+    )
+    assert got is not None and "1 cell there could not be compared as a number" in got, got
 
 
 def test_an_ungranted_relation_is_left_to_the_grant_gate(tmp_path: Path) -> None:

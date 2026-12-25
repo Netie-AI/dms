@@ -41,13 +41,24 @@ from typing import Any
 
 Kind = str
 KINDS = frozenset(
-    {"name", "nric", "phone", "email", "account", "dob", "passport", "address", "unknown"}
+    {
+        "name",
+        "nric",
+        "phone",
+        "email",
+        "account",
+        "dob",
+        "passport",
+        "address",
+        "pay",
+        "unknown",
+    }
 )
 
 # Stable, non-PII-shaped. No '@', no 6-2-4 IC, no +60 / 01x / NANP phone, no 10-16 digit run.
 # passport/address added in dms#318. Old kinds still match (widen-only).
 MASK_TOKEN_RE = re.compile(
-    r"DMSMASK_(?:name|nric|phone|email|account|dob|passport|address|unknown)_\d{2,}"
+    r"DMSMASK_(?:name|nric|phone|email|account|dob|passport|address|pay|unknown)_\d{2,}"
 )
 
 _METRIC_SKIP = re.compile(
@@ -66,7 +77,7 @@ _NAME_COL = re.compile(
     r"(?:^|_)(?:(?:customer|person|people|employee|staff|user|contact|client|"
     r"patient|member|holder|beneficiary|applicant|signatory|director|owner|"
     r"payee|payer|full|first|last|given|family|middle|maiden|preferred|legal|"
-    r"pic|player|driver)_?names?|nama(?:_penuh|_pemegang|_pengguna)?)$|"
+    r"pic|player|driver|cust|pax|passenger|crew|guest)_?names?|nama(?:_penuh|_pemegang|_pengguna)?)$|"
     r"(?:^|_)adm_?[fl]_?names?\d*$)",
     re.I,
 )
@@ -77,6 +88,49 @@ _DOB_COL = re.compile(
     r"|(?:^|_)(?:date_?of_?births?|born_on|born|birth|yob|year_of_birth|dob)(?:_|$)"
     r")"
 )
+# TRIAL-01: pay and staff names, by column name and by the table holding it.
+# Pay needs a table: an output alias such as ``total_gross_pay`` is not a source
+# column, and its lineage decides. A customer's or supplier's ``_nm`` is a
+# company, so ``_nm`` counts only for staff.
+# A column name is read as words (``basicPay``, ``gaji_pokok``), never as
+# substrings: ``payment``, ``payable`` and ``paid_date`` are other words.
+_PAY_STRONG = frozenset(
+    {"salary", "salaries", "wage", "wages", "gaji", "upah", "remuneration", "ctc", "payroll"}
+)
+_PAY_QUALIFIED = re.compile(
+    r"(?:^|_)(?:(?:basic|base|gross|net|take_home|monthly|annual|hourly|daily|weekly|"
+    r"overtime|ot)_?(?:pay|sal)|takehome(?:pay)?|pay_?rate|monthly_?income|"
+    r"total_?comp(?:ensation)?)(?:_|$)"
+)
+# Words that also name prices and ledger lines, so they count only where the
+# table or the column is about people or their pay.
+_PAY_WEAK = frozenset(
+    {"pay", "sal", "income", "earnings", "commission", "commissions", "bonus", "bonuses",
+     "allowance", "allowances", "epf", "socso", "eis", "pcb", "cpf"}
+)
+# A name ending in one of these says when, how or which, not how much.
+_PAY_NOT_AMOUNT = frozenset(
+    {"date", "dt", "day", "days", "period", "month", "mth", "year", "yr", "term", "terms", "method",
+     "mode", "status", "type", "ref", "no", "id", "code", "at", "on", "by", "to", "grade",
+     "scale", "currency", "ccy", "flag", "channel", "due", "name", "account", "bank", "note",
+     "notes", "remark", "remarks", "comment", "comments", "desc", "description"}
+)
+_PAY_CONTEXT = re.compile(
+    r"(?i)(?:^|_)(?:emp|employee|staff|personnel|worker|pekerja|hr|payroll|payslip|salary|"
+    r"salaries|remuneration|compensation|commission)s?(?:_|$)"
+)
+_NAME_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+_PAY_TABLE = re.compile(r"(?i)payroll|payslip|salar|remuneration|compensation")
+_PAY_PART = re.compile(
+    r"(?i)^(?:basic|gross|net|amount|amt|total|bonus|allowance|overtime|"
+    r"(?:epf|socso|eis|pcb|cpf)(?:_?e[er])?|deductions?)(?:_(?:pay|amt|amount|rm|myr))?$"
+)
+_STAFF_NAME_COL = re.compile(
+    r"(?i)(?:^|_)(?:(?:emp|employee|staff|agent|salesman|salesperson|sales_?rep)_?(?:nm|names?)|"
+    r"(?:sales|account)_?owner|contact_?(?:person|nm)|attn_?(?:nm|name)?)$"
+)
+_STAFF_TABLE = re.compile(r"(?i)(?:^|_)(?:emp|employee|employees|staff|personnel)(?:_|$)")
+_BARE_NAME_COL = re.compile(r"(?i)^(?:full_?)?(?:nm|names?)$")
 # A date is a DOB only with a birth cue nearby, same idea as Presidio context
 # words. No Presidio dependency: that comparison is a separate dms#318 spike.
 # ponytail: 18 characters either side. Covers "date of birth is" and
@@ -466,6 +520,14 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
         return None
     if _DOB_COL.search(col):
         return "dob"
+    bare = str(table or "").replace('"', "").replace("`", "").split(".")[-1]
+    if bare and (
+        _pay_name(col, bare)
+        or (_PAY_TABLE.search(bare) and _PAY_PART.match(col))
+    ):
+        return "pay"
+    if _STAFF_NAME_COL.search(col) or (_STAFF_TABLE.search(bare) and _BARE_NAME_COL.match(col)):
+        return "name"
     if _METRIC_SKIP.search(col):
         return None
     if _EMAIL_COL.search(col):
@@ -478,7 +540,8 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
         return "account"
     if _ADDRESS_COL.search(col):
         return "address"
-    if _NAME_COL.search(col):
+    # custName is cust_name written without the underscore.
+    if _NAME_COL.search(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", col)):
         return "name"
     if _PERSON_TABLE.search(str(table or "")) and re.fullmatch(r"name", col, re.I):
         return "name"
@@ -589,6 +652,39 @@ def _free_text_has_name(column: str, values: Sequence[object]) -> bool:
         if isinstance(raw, str) and _PERSON_NAME_FIND.search(raw):
             return True
     return False
+
+
+def _pay_name(column: str, table: str) -> bool:
+    """Whether a column's name says it holds pay."""
+    words = [word.lower() for word in _NAME_WORD.findall(column)]
+    if len(words) > 2 and words[-2] == "per":  # salary_per_month is a salary
+        words = words[:-2]
+    if not words or words[-1] in _PAY_NOT_AMOUNT:
+        return False
+    joined = "_".join(words)
+    if _PAY_STRONG & set(words) or _PAY_QUALIFIED.search(joined):
+        return True
+    if not _PAY_WEAK & set(words) and not re.search(r"(?:hourly|daily)_?rate", joined):
+        return False
+    return bool(_PAY_CONTEXT.search(table) or _PAY_CONTEXT.search(joined))
+
+
+_PERSON_COL = re.compile(r"(?i)(?:^|_)(?:emp|employee|staff|worker|person)(?:_|$)")
+
+
+def pay_columns(table: str, columns: Sequence[str]) -> set[str]:
+    """The columns of one table that hold pay.
+
+    ``package`` is pay only beside a column about a person: elsewhere it is a box.
+    """
+    person = any(_PERSON_COL.search(str(column)) for column in columns)
+    found: set[str] = set()
+    for column in columns:
+        words = [word.lower() for word in _NAME_WORD.findall(str(column))]
+        boxed = person and "package" in words and words[-1] not in _PAY_NOT_AMOUNT
+        if boxed or classify_column(str(column), [], table=table) == "pay":
+            found.add(str(column))
+    return found
 
 
 def classify_column(

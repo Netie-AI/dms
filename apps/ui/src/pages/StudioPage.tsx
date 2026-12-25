@@ -17,7 +17,7 @@ import { ActionConnectorsPanel } from "@/components/studio/ActionConnectorsPanel
 import { SkillRunnerPanel } from "@/components/studio/SkillRunnerPanel";
 import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
-import { chatVisibilityLine, isRefused } from "@/lib/receiptLines";
+import { chatVisibilityLine, fileNote, isRefused, shapeLabel } from "@/lib/receiptLines";
 import { lgMedia } from "@/lib/viewport";
 import {
   describeApiError,
@@ -401,7 +401,7 @@ export function StudioPage() {
             title="Upload a whole folder, including nested workbooks"
             disabled={busy}
             onClick={() => folderInput.current?.click()}
-            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50"
+            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-sm font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50"
           >
             Folder
           </button>
@@ -411,7 +411,7 @@ export function StudioPage() {
             title="Add CSV or Excel files"
             disabled={busy}
             onClick={() => fileInput.current?.click()}
-            className="flex h-10 items-center justify-center rounded-full max-lg:h-11 max-lg:min-w-11 bg-[var(--color-accent)] px-3 text-xs font-semibold leading-none text-white max-lg:text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
+            className="flex h-10 items-center justify-center rounded-full max-lg:h-11 max-lg:min-w-11 bg-[var(--color-accent)] px-3 text-sm font-semibold leading-none text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
             {busy ? "…" : "Add"}
           </button>
@@ -477,14 +477,14 @@ export function StudioPage() {
           <button
             type="button"
             onClick={askAboutSelection}
-            className="border border-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-white max-lg:hover:text-[var(--color-on-accent)]"
+            className="border border-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-on-accent)]"
           >
             Ask about these →
           </button>
           <button
             type="button"
             onClick={() => setSelected(new Set())}
-            className="text-xs text-[var(--color-ink-muted)] hover:underline"
+            className="text-sm text-[var(--color-ink-muted)] hover:underline"
           >
             Clear
           </button>
@@ -523,7 +523,7 @@ export function StudioPage() {
               <button
                 type="button"
                 onClick={() => void loadTree()}
-                className="text-[11px] text-[var(--color-ink-muted)] hover:text-[var(--color-accent)]"
+                className="text-sm text-[var(--color-ink-muted)] hover:text-[var(--color-accent)]"
               >
                 Refresh
               </button>
@@ -622,7 +622,7 @@ export function StudioPage() {
               onChange={(e) => setVqSql(e.target.value)}
               rows={3}
               className="mt-1 w-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 font-mono text-sm text-[var(--color-ink)]"
-              placeholder="SELECT name, capacity_kg FROM locations WHERE location_id = 'WH-A'"
+              placeholder="SELECT name, capacity_kg FROM locations"
             />
           </label>
         </div>
@@ -631,7 +631,7 @@ export function StudioPage() {
             type="button"
             disabled={vqBusy || !vqQuestion.trim() || !vqSql.trim()}
             onClick={() => void registerCertified()}
-            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-white max-lg:text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
+            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
             {vqBusy ? "Registering…" : "Register for this Space"}
           </button>
@@ -673,19 +673,19 @@ export function StudioPage() {
           {receipt.per_class && (
             <p className="mt-1 text-[var(--color-ink-muted)]">
               {Object.entries(receipt.per_class)
-                .map(([k, v]) => `${k}: ${v}`)
+                .map(([k, v]) => `${shapeLabel(k)}: ${v}`)
                 .join(" · ")}
             </p>
           )}
 
           {fileRows.length > 0 && (
             <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[36rem] border-collapse text-left text-xs">
+              <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-[var(--color-line)] text-[10px] uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
                     <th className="py-2 pr-3 font-semibold">File</th>
-                    <th className="py-2 pr-3 font-semibold">Class</th>
-                    <th className="py-2 pr-3 font-semibold">Reason / fix</th>
+                    <th className="py-2 pr-3 font-semibold">Type</th>
+                    <th className="py-2 pr-3 font-semibold">What we found</th>
                     <th className="py-2 font-semibold">Table</th>
                   </tr>
                 </thead>
@@ -698,20 +698,20 @@ export function StudioPage() {
                       <td className="py-2 pr-3 font-medium text-[var(--color-ink)]">
                         {f.file}
                         {/* PHONE-PATH-01 B5: at 390px the Reason column is off screen. */}
-                        {isRefused(f) && (f.reason || f.fix) && (
+                        {isRefused(f) && fileNote(f) && (
                           <span
                             data-testid="receipt-row-reason"
                             className="mt-1 block w-[min(18rem,70vw)] font-normal [overflow-wrap:anywhere] lg:hidden"
                           >
-                            Not ingested: {[f.reason, f.fix].filter(Boolean).join(" — ")}
+                            Not ingested: {fileNote(f)}
                           </span>
                         )}
                       </td>
                       <td className="py-2 pr-3 tabular-nums text-[var(--color-ink-muted)]">
-                        {f.classification ?? "—"}
+                        {shapeLabel(f.classification)}
                       </td>
-                      <td className="py-2 pr-3 text-[var(--color-warn)]">
-                        {[f.reason, f.fix].filter(Boolean).join(" — ") || "—"}
+                      <td className={`py-2 pr-3 ${isRefused(f) ? "text-[var(--color-warn)]" : "text-[var(--color-ink)]"}`}>
+                        {fileNote(f) || "—"}
                       </td>
                       <td className="py-2 font-mono text-[var(--color-ink-muted)]">
                         {f.table ?? "—"}

@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { PreviewGrid } from "@/components/PreviewGrid";
 import { useApp, useSourcePanelOpen } from "@/context/AppContext";
+import { useSession } from "@/components/SignInGate";
 import { postReveal } from "@/lib/api";
 import { isFilesystemOriginUri } from "@/lib/filesystemOrigin";
 import { sheetForSource } from "@/lib/previewFixtures";
@@ -9,14 +10,6 @@ import { sourcesHeadline } from "@/lib/sourcePanel";
 import { composerEl, useFocusHandoff } from "@/lib/useFocusHandoff";
 import { useModalFocus } from "@/lib/useModalFocus";
 import { useIsLg } from "@/lib/viewport";
-
-function formatMoney(n: number) {
-  return new Intl.NumberFormat("en-MY", {
-    style: "currency",
-    currency: "MYR",
-    maximumFractionDigits: 2,
-  }).format(n);
-}
 
 /**
  * The closed-state opener. At lg it is the vertical tab on the dock rail. Below
@@ -29,7 +22,7 @@ export function SourcesOpenButton() {
   // Phone: the name carries the whole scope. An unknown count is left out, never shown as 0.
   const scope =
     scopedSourceCount === null
-      ? (activeSpace?.name ?? "Company (default ACL)")
+      ? (activeSpace?.name ?? "Company-wide")
       : scopeChipLabel(activeSpace?.name, scopedSourceCount).replace(/^Asking: /, "");
   return (
     <button
@@ -37,7 +30,7 @@ export function SourcesOpenButton() {
       data-testid="source-panel-open"
       aria-label={isLg ? "Open sources" : `Sources: ${scope}`}
       onClick={() => setSourcePanelOpen(true)}
-      className="flex items-center justify-center bg-[var(--color-panel)] text-[10px] font-semibold uppercase tracking-wider text-[var(--color-ink-muted)] max-lg:min-h-11 max-lg:min-w-[3.5rem] max-lg:shrink-0 max-lg:self-end max-lg:border max-lg:border-[var(--color-line)] max-lg:gap-1 max-lg:px-2 lg:relative lg:w-9 lg:shrink-0 lg:items-start lg:border-l lg:border-[var(--color-line)] lg:pt-4 lg:[writing-mode:vertical-rl]"
+      className="flex items-center justify-center bg-[var(--color-panel)] text-sm font-semibold uppercase tracking-wider text-[var(--color-ink-muted)] max-lg:min-h-11 max-lg:min-w-[3.5rem] max-lg:shrink-0 max-lg:self-end max-lg:border max-lg:border-[var(--color-line)] max-lg:gap-1 max-lg:px-2 lg:relative lg:w-9 lg:shrink-0 lg:items-start lg:border-l lg:border-[var(--color-line)] lg:pt-4 lg:[writing-mode:vertical-rl]"
     >
       {/* Phone: an icon, the row has no room for the word. aria-label names it. */}
       <svg
@@ -74,6 +67,7 @@ export function SourcePanel() {
     selectedValueId,
     latestAnswer: answer,
   } = useApp();
+  const session = useSession();
   const [revealNote, setRevealNote] = useState<string | null>(null);
   const sheet = useRef<HTMLElement | null>(null);
   const close = useCallback(() => setSourcePanelOpen(false), [setSourcePanelOpen]);
@@ -91,10 +85,6 @@ export function SourcePanel() {
   }
 
   const totalRows = contributingSources.reduce((s, c) => s + c.row_count, 0);
-  const totalContribution = contributingSources.reduce(
-    (s, c) => s + c.contribution,
-    0,
-  );
   const sorted = [...contributingSources].sort(
     (a, b) => b.contribution - a.contribution,
   );
@@ -167,21 +157,18 @@ export function SourcePanel() {
         {sorted.length === 0 ? (
           <p className="px-2 py-6 text-sm text-[var(--color-ink-muted)]">
             {answer
-              ? "Cortex did not attach a file card. Use SQL on the answer, or Library, to see the table."
+              ? "This answer lists no source. Open Library to see the tables this Space can use."
               : "When an answer arrives, contributing sources appear here."}
           </p>
         ) : (
           <ul className="flex flex-col gap-2">
             {sorted.map((src) => {
-              const pct =
-                totalContribution > 0
-                  ? ((src.contribution / totalContribution) * 100).toFixed(1)
-                  : "0";
               const open = focusedSourceId === src.ref_id;
               const isDoc = src.kind !== "sql";
               const preview =
                 answer?.ask_mode === "demo" && !isDoc ? sheetForSource(src) : null;
-              const canReveal = isFilesystemOriginUri(src.origin_uri);
+              // Opens a file on the server's own screen, which the server closes to people.
+              const canReveal = !session && isFilesystemOriginUri(src.origin_uri);
               return (
                 <li key={src.ref_id}>
                   <button
@@ -200,11 +187,11 @@ export function SourcePanel() {
                       {src.member ? ` › ${src.member}` : ""}
                     </p>
                     <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-                      {isDoc
-                        ? `chunk${src.chunk_index != null ? ` #${src.chunk_index + 1}` : ""}`
-                        : `${src.row_count.toLocaleString()} rows`}
-                      {" · "}
-                      {formatMoney(src.contribution)} · {pct}%
+                      {src.chunk_index != null
+                        ? `Excerpt ${src.chunk_index + 1}`
+                        : isDoc && !src.row_count
+                          ? "File"
+                          : `${src.row_count.toLocaleString()} rows`}
                     </p>
                     {src.source_kind === "sql" && src.extracted_at ? (
                       <p

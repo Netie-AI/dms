@@ -19,7 +19,7 @@ def _no_model(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
     raise OvCallError("ov_http_503", status=503)
 
 
-@pytest.mark.parametrize("plain_reasons", ["", "1"])
+@pytest.mark.parametrize("plain_reasons", ["0", "1"])
 def test_model_failure_says_the_ai_did_not_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain_reasons: str
 ) -> None:
@@ -41,7 +41,7 @@ def test_model_failure_says_the_ai_did_not_answer(
 
     env = result["envelope"]
     text = str(env["text"])
-    if plain_reasons:
+    if plain_reasons == "1":
         assert "could not reach the AI service" in text
     else:
         assert text.startswith(SENTENCE)
@@ -59,7 +59,7 @@ def _no_budget(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
     raise TenantBudgetDenied("tenant_budget_denied")
 
 
-@pytest.mark.parametrize("plain_reasons", ["", "1"])
+@pytest.mark.parametrize("plain_reasons", ["0", "1"])
 def test_used_up_budget_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain_reasons: str
 ) -> None:

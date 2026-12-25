@@ -742,3 +742,37 @@ def _assert_no_sentinel(card: dict) -> None:
     from dms_executor.ml_studio import insight_messages
 
     assert _SENTINEL not in json.dumps(insight_messages(card))
+
+
+def test_pay_is_planned_over_only_as_a_total_over_several_people(
+    ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.ml_studio import execute_run
+
+    _grant_warehouse(tmp_path, monkeypatch)
+    for sql in (
+        # one person's pay, five times over
+        "SELECT tenure, MAX(salary) AS salary FROM transactions GROUP BY tenure",
+        "SELECT month, AVG(salary) AS salary FROM transactions "
+        "WHERE employee = 'Person 001' GROUP BY month",
+    ):
+        card = execute_run(question="q", space_id="sp_finance", chat=_planner(sql, []))
+        assert card["status"] == "refused", sql
+        assert card["reason"] in {"pii_column", "row_level_grain"}, sql
+
+
+def test_a_column_wildcard_is_read_as_the_columns_it_expands_to() -> None:
+    from dms_executor.pay_totals import pay_withheld
+
+    cols = {"payroll": ["emp_no", "pay_mth", "gross_pay"]}
+
+    def held(sql: str, outputs: list[str]) -> set[str]:
+        return set(pay_withheld(sql, cols, outputs, lambda _s: [], dialect="duckdb"))
+
+    for sql, outputs in (
+        ("SELECT emp_no, MAX(COLUMNS('gross.*')) FROM payroll GROUP BY emp_no", ["emp_no", "m"]),
+        ("SELECT MAX(COLUMNS(*)) FROM payroll", ["a", "b", "c"]),
+        ("SELECT * FROM payroll", ["emp_no", "pay_mth", "gross_pay"]),
+    ):
+        assert held(sql, outputs) - {"emp_no", "pay_mth"}, sql
+    assert not held("SELECT pay_mth, COUNT(*) AS n FROM payroll GROUP BY pay_mth", ["pay_mth", "n"])

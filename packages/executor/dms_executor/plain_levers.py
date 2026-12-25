@@ -187,7 +187,7 @@ def example_safe(
     try:
         if check_sql(sql, dialect, set(grants)) is not None:
             return False
-        join, _bases, _choices = _evaluate_join_and_union(sql, space_id=space_id, mapped=mapped)
+        join, _bases = _evaluate_join_and_union(sql, space_id=space_id, mapped=mapped)
         if join:
             return False
         return _pii_free(question, sql, dialect)

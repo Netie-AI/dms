@@ -19,7 +19,11 @@ from typing import Any, Literal
 from cortex_client import compliance_gate
 from cortex_client.models import LedgerAppendRequest
 from dms_core.control_plane import onto_actions as engine
-from dms_core.control_plane.onto_data import ontology_data_store
+from dms_core.control_plane.onto_data import (
+    APPROVAL_NOT_SAVED,
+    approval_would_be_lost,
+    ontology_data_store,
+)
 from fastapi import APIRouter, HTTPException
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
@@ -199,6 +203,11 @@ def _record(
     event: str,
 ) -> dict[str, Any]:
     """The ledger entry, then the write. A write that fails voids its entry."""
+    if payload is not None and approval_would_be_lost():
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "approval_not_saved", "message": APPROVAL_NOT_SAVED},
+        )
     told = {
         "schema": "dms.onto_item/1",
         "item_id": row["id"],

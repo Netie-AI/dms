@@ -41,6 +41,7 @@ SQL_BODY = {
     "user": "reader",
     "password": "p",
     "port": 1433,
+    "space_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
 }
 
 
@@ -89,6 +90,11 @@ def rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[tuple[TestC
     provision_user(email=ANALYST, password=PASSWORD, role="analyst", tenant_id=tenant)
     try:
         with TestClient(create_app()) as client:
+            # SPACE-ACCESS-01: both people are members of the Space they work in.
+            for email in (STEWARD, ANALYST):
+                client.app.state.space_store.set_member(  # type: ignore[attr-defined]
+                    SQL_BODY["space_id"], email, True
+                )
             yield client, probe
     finally:
         reset_for_tests()
@@ -175,7 +181,10 @@ def test_chat_keeps_working_for_a_signed_in_person(rig: tuple[TestClient, Probe]
     from dms_executor.envelope import assert_envelope_valid
 
     client, _ = rig
-    question = {"question": "What is total stock value by category?"}
+    question = {
+        "question": "What is total stock value by category?",
+        "space_id": SQL_BODY["space_id"],
+    }
 
     assert client.post("/v1/chat/ask", json=question).status_code == 401
 

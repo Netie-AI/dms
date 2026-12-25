@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Badge, ConfidenceBadge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
@@ -8,6 +8,7 @@ import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import {
   isAbstain,
+  namedAbstainReason,
   readAccess,
   readClarify,
   serverSpaceIds,
@@ -40,7 +41,7 @@ import {
   rowsToCsv,
   xlsxDownloadName,
 } from "@/lib/rowsToCsv";
-import { plainReceiptWhy, visibleReason } from "@/lib/reasonCopy";
+import { plainReceiptWhy, plainShownReason, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
 import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
@@ -214,6 +215,10 @@ function ToolsStrip({ children }: { children: ReactNode }) {
   );
 }
 
+/** One row of equal boxes, so a button and a link in it look the same. */
+const DESK_TOOLS =
+  "mt-4 flex flex-wrap gap-2 [&>*]:inline-flex [&>*]:min-h-8 [&>*]:items-center [&>*]:border [&>*]:border-[var(--color-line)] [&>*]:px-3";
+
 export function AnswerMessage({
   envelope,
   question,
@@ -243,6 +248,8 @@ export function AnswerMessage({
   const [showSql, setShowSql] = useState(false);
   const [showLayer, setShowLayer] = useState(false);
   const [showCopilot, setShowCopilot] = useState(false);
+  const [showMore, setShowMore] = useState(false);
+  const moreId = useId();
   const [drillRows, setDrillRows] = useState<Record<string, unknown>[] | null>(null);
   const [drillErr, setDrillErr] = useState<string | null>(null);
   const [drillBusy, setDrillBusy] = useState(false);
@@ -430,6 +437,10 @@ export function AnswerMessage({
   const offer = reconfirmCard(envelope);
   const clarify = readClarify(envelope);
   const access = readAccess(envelope);
+  // One sentence is shown once: the clarify card's question, else the answer text, else the note.
+  const asked = clarify?.question.trim();
+  const note = plainShownReason(namedAbstainReason(envelope));
+  const noteRepeats = note === asked || note === prose.trim();
 
   async function pickReading(reading: ClarifyReading) {
     if (!clarify || cardBusy) return;
@@ -496,18 +507,17 @@ export function AnswerMessage({
     );
   }
 
-  // Below lg an abstained answer has no rows and no executed SQL. The tools that act on
-  // rows or SQL (the downloads, the BI stubs, Check accuracy, a SQL view with no SQL, a
-  // sources panel with no sources) have nothing to act on there, so a phone omits them.
-  // lg keeps every tool.
+  // An abstained answer has no rows and no executed SQL. The tools that act on rows or SQL
+  // (the downloads, the BI stubs, Check accuracy, a SQL view with no SQL, a sources panel
+  // with no sources) have nothing to act on there, so they are left out at every width.
   const bare = isAbstain(envelope) && rows.length === 0;
   const hasSql = Boolean(envelope.sql_used);
   const hasSources = (envelope.contributing_sources?.length ?? 0) > 0;
 
   // Each block is built once and placed once. DOM order is the order a person reads and
   // tabs in, so a phone places the blocks where they are drawn: below lg there is no CSS
-  // `order` anywhere in an answer (WCAG 1.3.2, 2.4.3). lg draws the badge row and the
-  // tools first; a phone draws the figure first and the tools after the answer.
+  // `order` anywhere in an answer (WCAG 1.3.2, 2.4.3). At every width the answer comes
+  // before its tools.
   const badgeBits = (
     <>
     <button
@@ -515,7 +525,7 @@ export function AnswerMessage({
       onClick={() => setShowLayer((s) => !s)}
       aria-expanded={showLayer}
       title="What does this badge mean?"
-      className="cursor-pointer"
+      className="inline-flex cursor-pointer items-center"
     >
       <Badge kind={envelope.badge} />
     </button>
@@ -532,53 +542,55 @@ export function AnswerMessage({
     )}
     </>
   );
-  const toolButtons = (
-    <>
-    {(isLg || !bare || hasSql) && (
-    <button
-      type="button"
-      onClick={() => setShowSql((s) => !s)}
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      ⟨sql⟩
-    </button>
-    )}
-    {rows.length > 0 && (
+  const tools = {
+    sql: (!bare || hasSql) && (
+      <button
+        type="button"
+        onClick={() => setShowSql((s) => !s)}
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        View SQL
+      </button>
+    ),
+    csv: rows.length > 0 && (
       <button
         type="button"
         onClick={() => void downloadRowsCsv()}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download CSV
       </button>
-    )}
-    {envelope.answer_id && (isLg || !bare) ? (
+    ),
+    excel: envelope.answer_id && !bare && (
       <button
         type="button"
         onClick={() => void downloadRowsXlsx()}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download Excel
       </button>
-    ) : null}
-    {isLg || !bare ? (
-      <>
+    ),
+    word: !bare && (
       <button
         type="button"
         data-testid="answer-word"
         onClick={() => downloadDocx(envelope)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download Word
       </button>
+    ),
+    slides: !bare && (
       <button
         type="button"
         data-testid="answer-slides"
         onClick={() => downloadPptx(envelope)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Download slides
       </button>
+    ),
+    chart: !bare && (
       <button
         type="button"
         data-testid="answer-chart-button"
@@ -587,10 +599,12 @@ export function AnswerMessage({
           if (chart instanceof HTMLElement) chart.scrollIntoView({ block: "nearest" });
           else setExportErr("No chart. This answer has no rows to plot.");
         }}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Chart
       </button>
+    ),
+    insights: !bare && (
       <button
         type="button"
         data-testid="answer-insights-button"
@@ -599,78 +613,83 @@ export function AnswerMessage({
           if (block instanceof HTMLElement) block.scrollIntoView({ block: "nearest" });
           else setExportErr("No insights on this answer.");
         }}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Insights
       </button>
+    ),
+    app: !bare && (
       <button
         type="button"
         data-testid="answer-create-app"
         onClick={() => setShowApp((open) => !open)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Create app
       </button>
-      </>
-    ) : null}
-    {envelope.answer_id && (isLg || !bare) ? (
+    ),
+    powerbi: envelope.answer_id && !bare && (
       <button
         type="button"
         onClick={() => void loadBi("powerbi")}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Power BI
       </button>
-    ) : null}
-    {envelope.answer_id && (isLg || !bare) ? (
+    ),
+    superset: envelope.answer_id && !bare && (
       <button
         type="button"
         onClick={() => void loadBi("superset")}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Superset
       </button>
-    ) : null}
-    <button
-      type="button"
-      onClick={() => {
-        void copyText(shareEnvelopePayload(envelope)).then((ok) => {
-          setShareNote(ok ? "Envelope copied" : "Copy failed");
-          window.setTimeout(() => setShareNote(null), 1600);
-        });
-      }}
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      {shareNote ?? "Share answer"}
-    </button>
-    {(isLg || !bare) && (
-    <button
-      type="button"
-      onClick={() => {
-        const r = checkAnswerTotals(envelope);
-        setCheckNote(r.message);
-      }}
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      Check accuracy
-    </button>
-    )}
-    <Link
-      to="/trust"
-      className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-    >
-      Trust runs
-    </Link>
-    {rows.length > 0 && (
+    ),
+    share: (
+      <button
+        type="button"
+        onClick={() => {
+          void copyText(shareEnvelopePayload(envelope)).then((ok) => {
+            setShareNote(ok ? "Answer copied" : "Copy failed");
+            window.setTimeout(() => setShareNote(null), 1600);
+          });
+        }}
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        {shareNote ?? "Share answer"}
+      </button>
+    ),
+    check: !bare && (
+      <button
+        type="button"
+        onClick={() => {
+          const r = checkAnswerTotals(envelope);
+          setCheckNote(r.message);
+        }}
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        Check accuracy
+      </button>
+    ),
+    trust: (
+      <Link
+        to="/trust"
+        className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+      >
+        Trust runs
+      </Link>
+    ),
+    copilot: rows.length > 0 && (
       <button
         type="button"
         onClick={() => setShowCopilot((s) => !s)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
         Copilot prompts
       </button>
-    )}
-    {envelope.drillthrough_token ? (
+    ),
+    why: envelope.drillthrough_token && (
       <button
         type="button"
         // aria-disabled, not disabled: a disabled button drops focus, and this one opens the Sources
@@ -679,28 +698,75 @@ export function AnswerMessage({
         onClick={() => {
           if (!drillBusy) void runDrillthrough();
         }}
-        className="text-xs text-[var(--color-accent)] underline-offset-2 hover:underline aria-disabled:opacity-50"
+        className="text-sm text-[var(--color-accent)] underline-offset-2 hover:underline aria-disabled:opacity-50"
       >
         {drillBusy ? "Drilling…" : "Show me why"}
       </button>
-    ) : isLg || !bare || hasSources ? (
+    ),
+    sources: !envelope.drillthrough_token && (!bare || hasSources) && (
       <button
         type="button"
         onClick={() => setSourcePanelOpen(true)}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
       >
-        ⟨sources⟩
+        Sources
       </button>
-    ) : null}
-    {envelope.audit_id && (
+    ),
+    audit: envelope.audit_id && (
       <a
         href={ceoSafeHref(productMode, "/audit")}
-        className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
         title={envelope.audit_id}
       >
-        ⟨audit⟩
+        Audit log
       </a>
-    )}
+    ),
+  };
+  // Phone: every tool in one swipeable strip. lg: four tools and More, which opens the others in place.
+  const phoneTools = Object.entries(tools).map(([name, tool]) => <Fragment key={name}>{tool}</Fragment>);
+  const { excel, chart, sql, share, trust, sources, audit, ...others } = tools;
+  const deskTools = bare ? (
+    <div role="group" aria-label="Answer tools" data-testid="answer-actions" className={DESK_TOOLS}>
+      {sql}
+      {share}
+      {trust}
+      {sources}
+      {audit}
+    </div>
+  ) : (
+    <>
+      <div role="group" aria-label="Answer tools" data-testid="answer-actions" className={DESK_TOOLS}>
+        {excel}
+        {chart}
+        {sql}
+        {share}
+        <button
+          type="button"
+          data-testid="answer-more"
+          aria-label="More tools"
+          aria-expanded={showMore}
+          aria-controls={moreId}
+          onClick={() => setShowMore((open) => !open)}
+          className="text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        >
+          More
+        </button>
+      </div>
+      <div
+        id={moreId}
+        role="group"
+        aria-label="More answer tools"
+        data-testid="answer-more-tools"
+        hidden={!showMore}
+        className={showMore ? DESK_TOOLS : undefined}
+      >
+        {Object.entries(others).map(([name, tool]) => (
+          <Fragment key={name}>{tool}</Fragment>
+        ))}
+        {trust}
+        {sources}
+        {audit}
+      </div>
     </>
   );
   const ontoBits = (
@@ -711,7 +777,7 @@ export function AnswerMessage({
   );
   const abstainNote = (
     <>
-      <AbstainNote envelope={envelope} />
+      {noteRepeats ? null : <AbstainNote envelope={envelope} />}
       {clarify ? (
         <ClarifyCard block={clarify} busy={cardBusy} error={cardError} onPick={pickReading} />
       ) : null}
@@ -733,10 +799,10 @@ export function AnswerMessage({
         <p className="text-sm font-medium text-[var(--color-ink)]">
           {layerCopy(envelope).headline}
         </p>
-        <p className="mt-1 text-xs leading-relaxed text-[var(--color-ink-muted)]">
+        <p className="mt-1 text-sm leading-relaxed text-[var(--color-ink-muted)]">
           {layerCopy(envelope).detail}
         </p>
-        <p className="mt-2 flex flex-wrap gap-3 text-xs">
+        <p className="mt-2 flex flex-wrap gap-3 text-sm">
           <Link
             to={ceoSafeHref(productMode, "/ontology")}
             className="tap-pad text-[var(--color-accent)] hover:underline"
@@ -763,7 +829,7 @@ export function AnswerMessage({
     <>
     {checkNote && (
       <p
-        className={`mb-3 border px-3 py-2 text-xs max-lg:mt-3 max-lg:mb-0 ${
+        className={`mt-3 border px-3 py-2 text-sm ${
           checkNote.startsWith("Mismatch")
             ? "border-[var(--color-danger)]/40 text-[var(--color-danger)]"
             : "border-[var(--color-line)] text-[var(--color-ink-muted)]"
@@ -782,7 +848,7 @@ export function AnswerMessage({
     {receipt && (
       <div
         data-testid="audit-receipt"
-        className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5 text-xs text-[var(--color-ink-muted)] max-lg:mt-4 max-lg:mb-0"
+        className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5 text-sm text-[var(--color-ink-muted)] mt-4 max-lg:mb-0"
       >
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em]">
           Include / exclude / unsure
@@ -800,9 +866,12 @@ export function AnswerMessage({
     )}
     </>
   );
-  const answerText = (
+  const answerText = prose.trim() === asked ? null : (
     <>
-    <p data-testid="answer-text" className="text-[1.05rem] leading-relaxed text-[var(--color-ink)]">
+    <p
+      data-testid="answer-text"
+      className={`${clarify || access ? "mt-3 " : ""}text-[1.05rem] leading-relaxed text-[var(--color-ink)]`}
+    >
       {renderWithValues(prose, envelope.values, selectValue)}
     </p>
     {insights.length > 0 && (
@@ -825,9 +894,11 @@ export function AnswerMessage({
     {/* These come from the demo pack. A Space with its own ontology says what it has. */}
     {envelope.badge === "ABSTAIN" && envelope.plan_origin !== "ontology_plan" && (
       <div className="mt-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
-          {isExclusionConfirm ? "Confirm exclusion" : "Try one of these instead"}
-        </p>
+        {chipSuggestions.length > 0 && (
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+            {isExclusionConfirm ? "Confirm exclusion" : "Try one of these instead"}
+          </p>
+        )}
         <ul className="mt-2 flex flex-wrap gap-1.5">
           {chipSuggestions.slice(0, 4).map((q) => {
             const isYes = EXCLUSION_YES_RE.test(q);
@@ -843,8 +914,8 @@ export function AnswerMessage({
                   }}
                   className={
                     isYes
-                      ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--color-accent)]"
-                      : "border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]"
+                      ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2.5 py-1.5 text-sm font-semibold text-[var(--color-accent)]"
+                      : "border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-left text-sm hover:border-[var(--color-accent)]"
                   }
                 >
                   {isYes && confirmLeft != null && confirmLeft > 0
@@ -858,11 +929,11 @@ export function AnswerMessage({
           })}
         </ul>
         {isExclusionConfirm && confirmLeft != null && confirmLeft > 0 && (
-          <p className="mt-2 text-xs text-[var(--color-ink-muted)]">
+          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
             Yes cancels automatically in {confirmLeft}s — then the unfiltered top ranking runs.
           </p>
         )}
-        <p className="mt-2 flex flex-wrap gap-3 text-xs">
+        <p className="mt-2 flex flex-wrap gap-3 text-sm">
           <Link
             to={ceoSafeHref(productMode, "/ontology")}
             className="tap-pad text-[var(--color-accent)] hover:underline"
@@ -890,7 +961,7 @@ export function AnswerMessage({
         </p>
         <p className="mt-2 text-sm text-[var(--color-ink)]">{prose}</p>
         {rows.length > 0 ? <AnswerRowsTable rows={rows} /> : (
-          <p className="mt-2 text-xs text-[var(--color-ink-muted)]">This answer has no rows to show in the app.</p>
+          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">This answer has no rows to show in the app.</p>
         )}
         {envelope.chart && rows.length > 0 ? <SimpleChart chart={envelope.chart} rows={rows} /> : null}
       </section>
@@ -916,7 +987,7 @@ export function AnswerMessage({
         </p>
         <ol className="mt-2 space-y-2">
           {COPILOT_PROMPTS.map((p, i) => (
-            <li key={i} className="flex gap-2 text-xs text-[var(--color-ink)]">
+            <li key={i} className="flex gap-2 text-sm text-[var(--color-ink)]">
               <span className="shrink-0 text-[var(--color-ink-muted)]">{i + 1}.</span>
               <span className="flex-1">{p}</span>
               <button
@@ -939,31 +1010,30 @@ export function AnswerMessage({
       </div>
     )}
     {showSql && envelope.sql_used && (
-      <pre className="mt-3 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-3 text-xs text-[var(--color-ink-muted)]">
+      <pre className="mt-3 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-3 text-sm text-[var(--color-ink-muted)]">
         {envelope.sql_used}
       </pre>
     )}
     {exportErr && (
-      <p className="mt-3 text-xs text-[var(--color-danger)]">Export: {exportErr}</p>
+      <p className="mt-3 text-sm text-[var(--color-danger)]">Export: {exportErr}</p>
     )}
     {biPanel && biFocus && biStub(biPanel, biFocus) && (
       <div className="mt-3 border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-3 py-2.5">
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-warn)]">
-          {biFocus === "powerbi" ? "Power BI" : "Superset"} -- envelope stub
+          {biFocus === "powerbi" ? "Power BI" : "Superset"} starter file
         </p>
-        <p className="mt-1 text-xs text-[var(--color-ink)]">
+        <p className="mt-1 text-sm text-[var(--color-ink)]">
           {biPanelHeadline(biPanel, biFocus)}
         </p>
-        <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-          {biPanel.row_count} {biPanel.source_table} row(s) copied from this ask.
-          No metrics invented. Not a live connector.
+        <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
+          {biPanel.row_count} row(s) copied from this answer. It is a copy, not a live connection.
         </p>
-        <ul className="mt-2 list-inside list-disc text-xs text-[var(--color-ink)]">
+        <ul className="mt-2 list-inside list-disc text-sm text-[var(--color-ink)]">
           {biStub(biPanel, biFocus)!.needs_you.map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>
-        <p className="mt-2 flex flex-wrap gap-3 text-xs">
+        <p className="mt-2 flex flex-wrap gap-3 text-sm">
           <button
             type="button"
             className="text-[var(--color-accent)] underline-offset-2 hover:underline"
@@ -989,7 +1059,7 @@ export function AnswerMessage({
       </div>
     )}
     {drillErr && (
-      <p className="mt-3 text-xs text-[var(--color-danger)]">Drill-through: {drillErr}</p>
+      <p className="mt-3 text-sm text-[var(--color-danger)]">Drill-through: {drillErr}</p>
     )}
     {drillRows && (
       <div className="mt-3">
@@ -999,7 +1069,7 @@ export function AnswerMessage({
         {drillRows.length ? (
           <AnswerRowsTable rows={drillRows} />
         ) : (
-          <p className="mt-2 text-xs text-[var(--color-ink-muted)]">No drill rows returned.</p>
+          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">No drill rows returned.</p>
         )}
       </div>
     )}
@@ -1013,7 +1083,7 @@ export function AnswerMessage({
         className="mt-4 border border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-3.5"
       >
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
-          Reconfirm
+          Please confirm
         </p>
         {offer.reason && offer.reason !== envelope.text.trim() ? (
           <p data-testid="chat-reconfirm-reason" className="mt-2 text-sm leading-relaxed text-[var(--color-ink)]">
@@ -1058,7 +1128,7 @@ export function AnswerMessage({
           </button>
         </div>
         {confirmError ? (
-          <p data-testid="chat-reconfirm-error" className="mt-2 text-xs text-[var(--color-danger)]">
+          <p data-testid="chat-reconfirm-error" className="mt-2 text-sm text-[var(--color-danger)]">
             {confirmError}
           </p>
         ) : null}
@@ -1079,23 +1149,19 @@ export function AnswerMessage({
     >
       {isLg ? (
         <>
-          <div className="mb-3 flex flex-wrap items-center gap-2">
-            <div className="contents">{badgeBits}</div>
-            <div data-testid="answer-actions" className="contents">
-              {toolButtons}
-            </div>
-          </div>
-          {createDocs}
+          <div className="mb-3 flex flex-wrap items-center gap-2">{badgeBits}</div>
           {abstainNote}
           {layerPanel}
-          {checkPanel}
-          {receiptPanel}
           {answerText}
           {ontoBits}
-          {abstainChips}
-          {rowsAndChart}
-          {toolPanels}
           {reconfirmCardEl}
+          {abstainChips}
+          {deskTools}
+          {createDocs}
+          {checkPanel}
+          {toolPanels}
+          {rowsAndChart}
+          {receiptPanel}
           {detailsPanel}
         </>
       ) : (
@@ -1110,7 +1176,7 @@ export function AnswerMessage({
           {reconfirmCardEl}
           {detailsPanel}
           {receiptPanel}
-          <ToolsStrip>{toolButtons}</ToolsStrip>
+          <ToolsStrip>{phoneTools}</ToolsStrip>
           {createDocs}
           {checkPanel}
           {toolPanels}

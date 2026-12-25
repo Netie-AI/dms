@@ -148,7 +148,7 @@ def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "11"
+    assert prompt_version() == "15"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
@@ -284,7 +284,15 @@ def test_tools_schema_cache_ontology_and_composition(
     user = script.calls[0]["messages"][1]["content"]
     assert "SELECT qty FROM people" in user
     assert "<question>" in user
-    assert script.calls[0]["tools"] == ["list_tables", "describe_table", "run_sql", "peek_sql"]
+    assert script.calls[0]["tools"] == [
+        "list_tables",
+        "describe_table",
+        "run_sql",
+        "peek_sql",
+        "ask_person",
+        "about_this_service",
+        "list_spellings",
+    ]
     text = str(first["text"])
     assert "ada@example.com" in text
     assert "bea@example.com" in text
@@ -423,7 +431,7 @@ def test_number_not_in_rows_is_not_served(tmp_path: Path) -> None:
     assert "999" not in str(result["text"])
     assert {row["qty"] for row in result["rows"]} == {2, 5}
     assert "Here are the query results" not in str(result["text"])
-    assert "qty: 2" in str(result["text"]) and "qty: 5" in str(result["text"])
+    assert "2 results" in str(result["text"]) and "qty: 2" in str(result["text"])
     assert_envelope_valid(result["envelope"])
     assert "DMSMASK_" not in str(result["text"])
     assert result["provenance"] == "ai"
@@ -476,7 +484,7 @@ def test_ungranted_asks_back_and_a_write_does_not(tmp_path: Path) -> None:
         dialect="sqlite",
         chat=Script([_use("run_sql", {"sql": "select secret from secrets"}, "1")]),
     )
-    assert denied["ask_back"] is True
+    assert denied["ask_back"] is False  # a direct abstain: no button could answer it
     assert denied["abstained"] is True
     assert "secrets" in str(denied["text"])
     assert denied["envelope"]["plain_executes"] == 0
@@ -872,8 +880,7 @@ def test_numbers_backed_allows_question_literals() -> None:
     ]
     text = narrative_from_rows(table)
     assert "Here are the query results" not in text
-    assert "Alfreds (revenue: 20)" in text
-    assert "Ana Trujillo (revenue: 60)" in text
+    assert "2 results" in text and "Alfreds (revenue: 20)" in text
     assert numbers_backed(text, table)
 
 
@@ -1214,9 +1221,15 @@ def test_scalar_deterministic_summary_skips_compose_on_llm_direct(
 
     def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
         tools = script.calls[-1]["tools"]
-        if tools != ["list_tables", "describe_table", "run_sql", "peek_sql"]:
+        expected = ["list_tables", "describe_table", "run_sql", "peek_sql", "ask_person"]
+        if tools != [*expected, "about_this_service", "list_spellings"]:
             raise AssertionError(f"unexpected extra model call with tools={tools}")
-        reply = _use("run_sql", {"sql": sql}, "1")
+        declared = {
+            "measures": "orders placed in 1997",
+            "answers_question": True,
+            "sentence": "{f1} orders were placed in 1997.",
+        }
+        reply = _use("run_sql", {"sql": sql, **declared}, "1")
         reply["served_provider"] = "claude-code"
         reply["served_model"] = "claude"
         return reply
@@ -1335,8 +1348,8 @@ def test_acme_top_customers_reverses_masked_names_in_text_rows_and_exports(
         assert "DMSMASK_" not in json.dumps(body.get("chart"))
         assert "DMSMASK_" not in json.dumps(body.get("audit_receipt"))
         assert "Tan Cheng Lock leads the 5 customers with 110,277.31" in body["text"]
-        assert "Priya Nair (94,120.8)" in body["text"]
-        assert "Lim Wei (58300" in body["text"]
+        assert "Priya Nair (94,120.80)" in body["text"]
+        assert "Lim Wei (58,300.00)" in body["text"]
         assert [r["customer_name"] for r in body["rows"]] == [
             "Tan Cheng Lock",
             "Priya Nair",
@@ -1571,7 +1584,7 @@ def test_many_row_real_style_asks_compose_from_full_rows_and_summary_stats(
     assert len(fallback_out["rows"]) == 214
     assert "Here are the query results" not in str(fallback_out["text"])
     assert "shown below" not in str(fallback_out["text"])
-    assert "214 rows" in str(fallback_out["text"])
+    assert "214 results" in str(fallback_out["text"])
     assert "ORD-2026-214" in str(fallback_out["text"])
     assert "DMSMASK_" not in str(fallback_out["text"])
     assert_envelope_valid(fallback_out["envelope"])
@@ -1707,9 +1720,9 @@ def test_all_five_nas_shapes_and_figure_rejection_logging(
     assert rec_bad["abstained"] is False
     assert "8888" not in str(rec_bad["text"])
     assert "Here are the query results" not in str(rec_bad["text"])
-    assert "3 rows:" in str(rec_bad["text"])
-    assert "SKU-101 (warehouse: Johor, on_hand: 120, sold: 95)" in str(rec_bad["text"])
-    assert "SKU-103 (warehouse: Bangkok, on_hand: 45, sold: 50)" in str(rec_bad["text"])
+    assert "3 results" in str(rec_bad["text"])
+    assert "SKU-101 (warehouse: Johor, on hand: 120, sold: 95)" in str(rec_bad["text"])
+    assert [r["warehouse"] for r in rec_bad["rows"]][::2] == ["Johor", "Bangkok"]
     assert_envelope_valid(rec_bad["envelope"])
 
     # 3. Shape 3-row people list (overdue senders) + 5. Masked-then-unmasked names
@@ -1788,10 +1801,13 @@ def test_all_five_nas_shapes_and_figure_rejection_logging(
     assert ppl_rec["abstained"] is False
     assert "777" not in str(ppl_rec["text"])
     assert "Here are the query results" not in str(ppl_rec["text"])
-    assert "3 rows:" in str(ppl_rec["text"])
-    assert "Lim Wei (team: Johor Sales, days_overdue: 5)" in str(ppl_rec["text"])
-    assert "Siti Aminah (team: Jakarta Sales, days_overdue: 3)" in str(ppl_rec["text"])
-    assert "Somchai Prasert (team: Bangkok Ops, days_overdue: 2)" in str(ppl_rec["text"])
+    assert "3 results" in str(ppl_rec["text"])
+    assert "Lim Wei (team: Johor Sales, days overdue: 5)" in str(ppl_rec["text"])
+    assert [list(r.values())[0] for r in ppl_rec["rows"]] == [
+        "Lim Wei",
+        "Siti Aminah",
+        "Somchai Prasert",
+    ]
     assert "DMSMASK_" not in str(ppl_rec["text"])
     assert_envelope_valid(ppl_rec["envelope"])
 
@@ -1827,9 +1843,10 @@ def test_all_five_nas_shapes_and_figure_rejection_logging(
     assert len(rec_214["rows"]) == 214
     assert "99999999" not in str(rec_214["text"])
     assert "Here are the query results" not in str(rec_214["text"])
-    assert "214 rows; top items: ITM-214" in str(rec_214["text"])
+    assert "214 results" in str(rec_214["text"])
+    assert "The first is ITM-214" in str(rec_214["text"])
     assert "Client 214" in str(rec_214["text"])
-    assert "totals: amount " in str(rec_214["text"])
+    assert "totals are amount " in str(rec_214["text"])
     assert f"{expected_total:,.2f}".rstrip("0").rstrip(".") in str(rec_214["text"])
     assert "DMSMASK_" not in str(rec_214["text"])
     assert_envelope_valid(rec_214["envelope"])

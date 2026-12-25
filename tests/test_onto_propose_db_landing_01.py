@@ -106,7 +106,7 @@ def _land_draft_confirm(
     assert res.status_code == 200, res.text
     proposal = res.json()
     assert proposal["status"] == "proposed", proposal
-    kinds = sorted(i["kind"] for i in proposal["items"] if i["kind"] != "grain")
+    kinds = sorted(i["kind"] for i in proposal["items"] if i["kind"] not in ("grain", "pii"))
     assert kinds == ["link", "measure", "object", "object"], proposal.get("dropped")
     assert "ontology.propose" in seen
 
