@@ -171,13 +171,19 @@ html {
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
-/* The place of the Netie app switcher, top left. Until <netie-switch> is defined (another
-   session delivers it) the Netie tile and "DMS" inside it show. */
+/* The Netie app switcher, top left. Until <netie-switch> is loaded the Netie tile and "DMS" inside
+   it show. */
 netie-switch:not(:defined) {
   display: contents;
 }
 
 @media (max-width: 1023.98px) {
+  /* The top bar of a phone has room for the tile alone. */
+  netie-switch::part(name),
+  netie-switch::part(arrow) {
+    display: none;
+  }
+
   /* The shell scrolls its own panes; the page itself must not rubber-band. A phone rule: at lg the
      browser keeps its own overscroll gesture (swipe back on a trackpad). */
   body {

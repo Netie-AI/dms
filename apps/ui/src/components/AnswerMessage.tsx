@@ -5,6 +5,7 @@ import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
 import { AccessCard } from "@/components/AccessCard";
+import { MakeJobLink } from "@/components/MakeJobLink";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import {
   isAbstain,
@@ -43,7 +44,7 @@ import {
 } from "@/lib/rowsToCsv";
 import { plainReceiptWhy, plainShownReason, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
-import { answerAddress, crewBase, crewJobHref } from "@/lib/crewJob";
+import { answerAddress } from "@/lib/crewJob";
 import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
 
@@ -514,12 +515,7 @@ export function AnswerMessage({
   const bare = isAbstain(envelope) && rows.length === 0;
   const hasSql = Boolean(envelope.sql_used);
   const hasSources = (envelope.contributing_sources?.length ?? 0) > 0;
-  // Crew issue #13: open Netie Crew with this question and this answer's address. No setting, no button.
-  const jobHref = crewJobHref(
-    crewBase(),
-    question ?? "",
-    answerAddress(typeof window === "undefined" ? "" : window.location.origin, envelope.audit_id) ?? "",
-  );
+  const answerAt = answerAddress(typeof window === "undefined" ? "" : window.location.origin, envelope.audit_id);
 
   // Each block is built once and placed once. DOM order is the order a person reads and
   // tabs in, so a phone places the blocks where they are drawn: below lg there is no CSS
@@ -653,18 +649,7 @@ export function AnswerMessage({
         Superset
       </button>
     ),
-    job: jobHref && (
-      <a
-        href={jobHref}
-        target="_blank"
-        rel="noopener noreferrer"
-        data-testid="answer-make-job"
-        title="Opens Netie Crew with this question"
-        className="inline-flex min-h-8 items-center text-sm text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
-      >
-        Make it a job
-      </a>
-    ),
+    job: <MakeJobLink question={question ?? ""} address={answerAt ?? ""} />,
     share: (
       <button
         type="button"

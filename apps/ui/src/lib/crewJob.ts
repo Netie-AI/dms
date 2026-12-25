@@ -3,7 +3,8 @@
  * of the answer, so a person can turn it into a job there. It only opens a page: nothing is sent,
  * nothing is stored, and DMS learns nothing back.
  *
- * The address of Crew is one build setting, DMS_CREW_URL. Unset, blank or unsafe, there is no
+ * The address of Crew comes from the list of apps (lib/netieBar.ts). Here is the other way, for a
+ * site without a list: one build setting, DMS_CREW_URL. Unset, blank or unsafe, there is no
  * button. The link is <crew>/app#/jobs?new=<text>&from=dms&ref=<address>, and everything behind
  * the # is at most 4,000 characters, so the question never reaches a server log on the way.
  */
