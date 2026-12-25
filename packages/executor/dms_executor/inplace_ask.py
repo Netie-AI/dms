@@ -35,6 +35,7 @@ from dms_executor.envelope import build_answer_envelope, say_each_currency, say_
 from dms_executor.inplace_query import (
     InplaceExecutionResult,
     InplaceQueryError,
+    _read_dialect,
     _resolve_table_entry,
     build_space_catalog,
     execute_space_sql,
@@ -102,6 +103,7 @@ from dms_executor.plain_path import (
 from dms_executor.plain_path import enabled as plain_enabled
 from dms_executor.plain_reasons import plain_text
 from dms_executor.row_notices import notices, unstored_currency
+from dms_executor.space_ontology import column_alias_list_reason
 
 PROMPT_ROWS_WINDOW = 100
 
@@ -744,7 +746,9 @@ def _handle_run_sql(
         if probe:
             return probe[0], True, probe[1]
 
-    fanout = join_fanout_reason(
+    # JOIN-ALIAS-LIST-01: refused by ``execute_space_sql`` below. No key of it is measured.
+    renamed = column_alias_list_reason(statement, _read_dialect(state.catalog))
+    fanout = None if renamed else join_fanout_reason(
         statement,
         state.catalog.get("warehouse"),
         str(state.mapped.get("dialect") or state.catalog.get("dialect") or ""),

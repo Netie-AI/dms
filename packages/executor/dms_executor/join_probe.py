@@ -47,6 +47,7 @@ from dms_executor.space_ontology import (
     _owner,
     _source_label,
     _sources,
+    column_alias_list_reason,
     unverified_join_reason,
 )
 
@@ -211,6 +212,10 @@ def join_probe_reason(
 
     started = time.perf_counter()
     try:
+        # JOIN-ALIAS-LIST-01: before a key is measured on the column it only looks like.
+        renamed = column_alias_list_reason(sql, dialect or SERVING_DIALECT)
+        if renamed:
+            return renamed
         if warehouse is None or not Path(warehouse).is_file():
             raise FileNotFoundError("warehouse")
         probed = probe_ontology(sql, warehouse, columns_of=columns_of, dialect=dialect)

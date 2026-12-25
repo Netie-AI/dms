@@ -177,6 +177,7 @@ from dms_executor.space_ontology import (
     REASON_UNVERIFIED_JOIN,
     WIRE_MAX_BYTES,
     budget_space_block,
+    column_alias_list_reason,
     relation_columns,
     space_block_cut,
     space_catalog,
@@ -560,6 +561,10 @@ def no_ontology_join_reason(
         return None
     if is_demo_space(space_id):
         return demo_join_reason(sql, warehouse=warehouse, grantable=grantable)
+    # JOIN-ALIAS-LIST-01: refused by its own name, before the card could show a wrong key.
+    renamed = column_alias_list_reason(sql, dialect or SERVING_DIALECT)
+    if renamed:
+        return renamed
     if schema_context_enabled() and _no_ontology_file_join(sql, dialect):
         return None
     empty = Ontology()
@@ -634,10 +639,17 @@ def demo_join_reason(
     measured by ``verify()`` against this lake. A child-to-parent join along a
     declared link passes; a parent value summed over its children is a fan
     trap; two tables no declared link joins refuse. Fail closed.
+
+    A renamed column list is refused in a statement this rule does not judge
+    too (JOIN-ALIAS-LIST-01), unless the grant gate refuses that statement.
     """
     root = _demo_join_subject(sql, grantable)
     if root is None:
-        return None
+        renamed = column_alias_list_reason(sql)
+        readable = {f"{pre}{g}" for g in grantable for pre in ("", _DEMO_LAKE_ALIAS)}
+        if renamed and serve_gap(sql, grantable=readable, dialect=SERVING_DIALECT):
+            return None
+        return renamed
     if warehouse is None or not Path(warehouse).is_file():
         return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
     try:
@@ -2845,7 +2857,8 @@ def _no_ontology_file_join(sql: str, dialect: str | None = None) -> str | None:
     """The file-join case: two base tables and a schema other than main.
 
     Demo SQL names main tables and does not hit this. One table, including
-    a table inside a CTE, does not hit this. Callers do not abstain on it.
+    a table inside a CTE, does not hit this. Nor does a renamed column list
+    (JOIN-ALIAS-LIST-01): the join rule refuses it. Callers do not abstain on it.
     ``DMS_SCHEMA_CONTEXT`` turns it into a confirm card. The flag off leaves
     the SQL on the path it already had.
     """
@@ -2875,7 +2888,7 @@ def _no_ontology_file_join(sql: str, dialect: str | None = None) -> str | None:
         reads += 1
         if schema and schema.lower() != "main":
             outside_main = True
-    if reads >= 2 and outside_main:
+    if reads >= 2 and outside_main and column_alias_list_reason(root) is None:
         return JOIN_CONFIRM_CODE
     return None
 

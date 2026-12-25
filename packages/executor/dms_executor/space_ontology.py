@@ -61,6 +61,7 @@ _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DIALECT = SERVING_DIALECT
 
 REASON_UNVERIFIED_JOIN = "unverified_join"
+REASON_COLUMN_ALIAS_LIST = f"{REASON_UNVERIFIED_JOIN}:column_alias_list"
 REASON_NO_DECLARED_MEASURE = "no_declared_measure"
 REASON_STORE_UNAVAILABLE = "ontology_store_unavailable"
 
@@ -1594,6 +1595,93 @@ def _one_base_read(root: exp.Expression) -> bool:
     return bases is not None and len(bases) == 1
 
 
+def _reads_one_table(root: exp.Expression, tables: Sequence[exp.Table]) -> bool:
+    """The statement reads one base table once, beside at most a one-row read of it.
+
+    One physical table is not one read. A CTE self-join names that table
+    once and joins the CTE to itself; it takes the join checks.
+    A scalar reread and a one-row constant are not joins. Nor is a one-row
+    query (ONE-ROW-01): its table is not counted here, and _one_base_read
+    still proves every SELECT has one multi-row source over one base table.
+    """
+    inside = _one_row_selects(root)
+    return len([t for t in tables if not _within(t, inside)]) <= 1 and _one_base_read(root)
+
+
+def _renames_columns(alias: exp.TableAlias) -> bool:
+    """True when ``alias`` renames the columns of a table, a derived table or a CTE.
+
+    ``(VALUES ...) v(n)``, ``UNNEST(...) u(n)`` and ``generate_series(...) g(n)``
+    name their own output: no stored name is hidden, unless a query inside
+    reads one.
+    """
+    if not alias.columns:
+        return False
+    body = alias.parent
+    while isinstance(body, (exp.CTE, exp.Lateral, exp.Subquery)):
+        body = body.this
+    if not isinstance(body, exp.Expression):
+        return True
+    own_output = isinstance(body, (exp.Values, exp.Unnest, exp.Func)) or (
+        isinstance(body, exp.Table) and not isinstance(body.this, exp.Identifier)
+    )
+    return not own_output or body.find(exp.Query) is not None
+
+
+def _stored_reads(root: exp.Expression) -> list[exp.Table]:
+    """Each place the statement names a stored table. A CTE name is not one.
+
+    The scopes know which ``t`` is the table when a CTE has the same name. The
+    tree adds a name a scope does not list.
+    """
+    ctes = _cte_names(root)
+    found = [
+        src
+        for scope in traverse_scope(root)
+        for src in scope.sources.values()
+        if isinstance(src, exp.Table)
+    ]
+    found.extend(
+        t for t in root.find_all(exp.Table) if t.db or t.catalog or t.name.lower() not in ctes
+    )
+    return list({id(t): t for t in found if isinstance(t.this, exp.Identifier)}.values())
+
+
+def column_alias_list_reason(
+    statement: str | exp.Expression, dialect: str = _DIALECT
+) -> str | None:
+    """JOIN-ALIAS-LIST-01: ``unverified_join:column_alias_list``, or None.
+
+    ``FROM t x(a, b)`` renames t's columns by position. Every check of a join
+    looks the written name up on the real table, so ``x.a`` reads as t's ``a``
+    while the database compares another column. A statement that reads two or
+    more tables may carry no such list. One read of one table keeps its list.
+
+    Run it on the statement as written. Inlining a CTE and naming the source
+    of a table both drop the list. Fail closed: with a list present, a
+    statement that cannot be followed is refused. One that does not parse is
+    None, because the parse gate names it.
+    """
+    root: exp.Expression | None
+    if isinstance(statement, exp.Expression):
+        root = statement
+    else:
+        from dms_executor.sql_parse import one_statement
+
+        root = one_statement(statement, dialect)
+    if root is None or not any(_renames_columns(a) for a in root.find_all(exp.TableAlias)):
+        return None
+    try:
+        reads = _stored_reads(root)
+    except Exception:  # noqa: BLE001 - an analysis we cannot finish proves nothing
+        return REASON_COLUMN_ALIAS_LIST
+    if len(reads) < 2:
+        return None
+    if len({_table_key(t) for t in reads}) == 1 and _reads_one_table(root, reads):
+        return None
+    return REASON_COLUMN_ALIAS_LIST
+
+
 def _rowset_reconfirm(root: exp.Expression) -> bool:
     """One base table, no fan-out join, but a set operation changes the rows.
 
@@ -2259,6 +2347,9 @@ class _JoinRule:
     # -- the whole statement ----------------------------------------------
 
     def check(self, root_expr: exp.Expression) -> None:
+        # First: a same-shape UNION ALL returns early, and inlining a CTE drops its list.
+        if column_alias_list_reason(root_expr) is not None:
+            raise _Refuse("column_alias_list")
         tables = [
             src for sc in self.scopes for src in sc.sources.values() if isinstance(src, exp.Table)
         ]
@@ -2266,14 +2357,7 @@ class _JoinRule:
             if not isinstance(t.this, exp.Identifier):
                 # query('...'), read_csv(...): a table function can hide any join.
                 raise _Refuse("table_function")
-        # One physical table is not one read. A CTE self-join names that table
-        # once and joins the CTE to itself; it takes these same checks.
-        # A scalar reread and a one-row constant are not joins. Nor is a one-row
-        # query (ONE-ROW-01): its table is not counted here, and _one_base_read
-        # still proves every SELECT has one multi-row source over one base table.
-        inside = _one_row_selects(root_expr)
-        counted = [t for t in tables if not _within(t, inside)]
-        if len(counted) <= 1 and _one_base_read(root_expr):
+        if _reads_one_table(root_expr, tables):
             return
         # UNION ALL SELECT 0 changes the rows and can be wrong. Show the SQL.
         if len(tables) <= 1 and _rowset_reconfirm(root_expr):

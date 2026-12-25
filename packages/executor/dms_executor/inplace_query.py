@@ -57,7 +57,11 @@ from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.source_land import distinct_names, json_cell, source_text
-from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
+from dms_executor.space_ontology import (
+    column_alias_list_reason,
+    load_space_ontology,
+    unverified_join_reason,
+)
 from dms_executor.total_guard import repeated_input_reason
 
 SAMPLE_VALUES = 3
@@ -1922,6 +1926,11 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         )
 
     qualified_tree = tree.transform(_qualify)
+    # JOIN-ALIAS-LIST-01: on the statement as written. ``_qualify`` drops a table's column
+    # list and inlining a CTE drops the CTE's, so the join check below never sees one.
+    renamed = column_alias_list_reason(tree)
+    if renamed:
+        raise InplaceQueryError(renamed, renamed)
     try:
         # A form DuckDB does not have (``to_char`` with a format) is not run without it.
         level = ErrorLevel.RAISE if read == SERVING_DIALECT else ErrorLevel.WARN

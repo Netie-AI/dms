@@ -371,6 +371,12 @@ def register_verified_query(
         raise ValueError(f"sql_not_in_space:{','.join(sorted(leaked))}")
     if gap:
         raise ValueError(gap)
+    from dms_executor.space_ontology import column_alias_list_reason
+
+    # JOIN-ALIAS-LIST-01: renamed columns hide which ones a join compares. Replay refuses it too.
+    renamed = column_alias_list_reason(sql_text, dialect or SERVING_DIALECT)
+    if renamed:
+        raise ValueError(renamed)
     qn = normalize_verified_question(q)
     syn = _synonyms_norm(synonyms)
     carried = canonical_pack_hash(pack_hash)
@@ -1166,6 +1172,7 @@ def replay_join_reason(
     )
     from dms_executor.space_ontology import (
         REASON_UNVERIFIED_JOIN,
+        column_alias_list_reason,
         load_space_ontology,
         relation_columns,
         unverified_join_reason,
@@ -1187,6 +1194,9 @@ def replay_join_reason(
         if onto is None:
             if is_demo_space(space_id):
                 return demo_join_reason(sql_text, warehouse=lake, grantable=allowed)
+            renamed = column_alias_list_reason(sql_text)
+            if renamed:
+                return renamed
             empty = Ontology()
             cols = relation_columns(empty, lake, allowed)
             refused = unverified_join_reason(sql_text, empty, [], columns_of=cols)
