@@ -1595,19 +1595,6 @@ def _one_base_read(root: exp.Expression) -> bool:
     return bases is not None and len(bases) == 1
 
 
-def _reads_one_table(root: exp.Expression, tables: Sequence[exp.Table]) -> bool:
-    """The statement reads one base table once, beside at most a one-row read of it.
-
-    One physical table is not one read. A CTE self-join names that table
-    once and joins the CTE to itself; it takes the join checks.
-    A scalar reread and a one-row constant are not joins. Nor is a one-row
-    query (ONE-ROW-01): its table is not counted here, and _one_base_read
-    still proves every SELECT has one multi-row source over one base table.
-    """
-    inside = _one_row_selects(root)
-    return len([t for t in tables if not _within(t, inside)]) <= 1 and _one_base_read(root)
-
-
 def _renames_columns(alias: exp.TableAlias) -> bool:
     """True when ``alias`` renames the columns of a table, a derived table or a CTE.
 
@@ -1647,15 +1634,205 @@ def _stored_reads(root: exp.Expression) -> list[exp.Table]:
     return list({id(t): t for t in found if isinstance(t.this, exp.Identifier)}.values())
 
 
+def _reads_under(
+    item: exp.Expression, ctes: Mapping[str, exp.CTE], reads: Sequence[exp.Table]
+) -> list[exp.Table]:
+    """The tables of ``reads`` that ``item`` reads, itself or through a CTE it names."""
+    stored = {id(t) for t in reads}
+    found: list[exp.Table] = []
+    todo, seen = [item], {id(item)}
+    while todo:
+        for table in todo.pop().find_all(exp.Table):
+            if id(table) in stored:
+                found.append(table)
+            named = ctes.get(table.name.lower())
+            if named is not None and id(named) not in seen:
+                seen.add(id(named))
+                todo.append(named)
+    return found
+
+
+def _ways_in(
+    root: exp.Expression,
+    item: exp.Expression,
+    ctes: Mapping[str, exp.CTE],
+    reads: Sequence[exp.Table],
+) -> tuple[int, bool]:
+    """How often the statement reads ``item``, and whether it reads a table without it.
+
+    A CTE is read once for every place that names it, so one read under two names counts twice.
+    """
+    stored = {id(t) for t in reads}
+    done: dict[int, tuple[int, bool]] = {}
+
+    def walk(node: exp.Expression, home: exp.CTE | None) -> tuple[int, bool]:
+        if id(node) in done:
+            return done[id(node)]
+        done[id(node)] = (0, False)  # a CTE that names itself is not walked again
+        listed = not isinstance(item, exp.CTE) and item.find_ancestor(exp.CTE) is home
+        times, past = int(listed), False
+        for table in node.find_all(exp.Table):
+            if table.find_ancestor(exp.CTE) is not home:
+                continue  # in another CTE: read where that CTE is named
+            if any(n is item for n in (table, *_ancestors(table))):
+                continue
+            past = past or id(table) in stored
+            named = ctes.get(table.name.lower())
+            if named is item:
+                times += 1
+            elif named is not None:
+                more, also = walk(named, named)
+                times, past = times + more, past or also
+        done[id(node)] = (times, past)
+        return done[id(node)]
+
+    times, past = walk(root, None)
+    if isinstance(item, exp.CTE):  # WITH RECURSIVE reads itself
+        times += any(ctes.get(t.name.lower()) is item for t in item.find_all(exp.Table))
+    return times, past
+
+
+def _listed_outputs(item: exp.Expression) -> list[exp.Expression] | None:
+    """What the query under a column list puts out, in order.
+
+    None when the statement does not write it out: a table, ``SELECT *``, or an
+    output that becomes several columns. A set operation takes its first arm's names.
+    """
+    body: Any = item
+    while isinstance(body, (exp.CTE, exp.Lateral, exp.Subquery, *_SET_OPS)):
+        if body.args.get("joins") or body.args.get("pivots"):
+            return None
+        body = body.this
+    if not isinstance(body, exp.Select) or body.args.get("pivots"):
+        return None
+    if any(p.is_star or p.find(exp.Columns, exp.UDTF) for p in body.expressions):
+        return None
+    return list(body.expressions)
+
+
+def _arm_names(body: Any) -> list[list[str]]:
+    """The output names of every arm of a UNION, in order."""
+    while isinstance(body, (exp.CTE, exp.Lateral, exp.Subquery)):
+        body = body.this
+    if isinstance(body, _SET_OPS):
+        return [*_arm_names(body.this), *_arm_names(body.expression)]
+    return [[p.alias_or_name.lower() for p in body.selects]]
+
+
+def _hides_a_column(
+    item: exp.Expression,
+    names: Sequence[str],
+    under: set[str] | None,
+    stored: set[str] | None,
+    *,
+    joined: bool,
+    beside: bool,
+) -> bool:
+    """True when a list can make a name mean another column than the one it says.
+
+    ``under`` is every column name of the tables the listed query reads, ``stored`` of all
+    tables in the statement. None when not known. ``joined``: another table is read
+    beside the list, so a renamed column may be a join key and none is allowed. ``beside``:
+    something is read beside it, if only the same table or the same list again.
+
+    Where the outputs are written out, each position is read: a column keeps its own
+    name, and an expression may be named, but not after a column it is not.
+    """
+    outputs = _listed_outputs(item)
+    if outputs is None:
+        return joined or stored is None or not stored.isdisjoint(names)
+    if len(names) > len(outputs):
+        return True
+    first, *arms = _arm_names(item)
+    if any(arm != first and sorted(arm) == sorted(first) for arm in arms):
+        return True  # stacked by position, and the list takes away the names that show it
+    values = [_unwrap(p) for p in outputs]
+    own = [v.name.lower() if isinstance(v, exp.Column) else "" for v in values]
+    said = [str(p.alias).lower() or o for p, o in zip(outputs, own, strict=True)]
+    for i, name in enumerate(names):
+        if own[i] == name:
+            continue
+        if said[i] == name and not (own[i] and beside and (under is None or name in under)):
+            continue  # AS gives it this name already. The list changes nothing
+        if name in said or name in own:
+            return True  # the name of another output
+        known = stored is None or name in stored
+        if own[i]:
+            if joined or known:
+                return True
+        elif beside and known:
+            # SUM(amount) may be called amount. COUNT(*) may not be called customer_id.
+            reads = {c.name.lower() for c in values[i].find_all(exp.Column)}
+            if name not in reads or values[i].find(exp.Count, exp.Query):
+                return True
+    return False
+
+
+def _binds_outward(
+    root: exp.Expression,
+    item: exp.Expression,
+    names: Sequence[str],
+    reads: Sequence[exp.Table],
+    stored: set[str] | None,
+) -> bool:
+    """True when a subquery uses, without saying whose, a name the list took away.
+
+    ``EXISTS (SELECT 1 FROM top WHERE district_id = s.district_id)`` with ``top(k)``:
+    ``top`` has no ``district_id`` any more, so the database reads the outer one and
+    every row matches.
+    """
+    outputs = _listed_outputs(item)
+    said = stored
+    if outputs is not None:
+        said = {p.alias_or_name.lower() for p in outputs[: len(names)]}
+    plain = {id(t) for t in reads if t is not item}
+    for col in root.find_all(exp.Column):
+        if col.table or (said is not None and col.name.lower() not in said - set(names)):
+            continue
+        select = col.find_ancestor(exp.Select)
+        if select is None or any(a is item for a in _ancestors(col)):
+            continue
+        # A subquery sees the query around it. A CTE does not.
+        if not isinstance(select.find_ancestor(exp.Select, exp.CTE), exp.Select):
+            continue
+        sources = _from_items(select)
+        if sources is None or any(id(source) not in plain for source in sources):
+            return True
+    return False
+
+
+def _stored_names(
+    reads: Sequence[exp.Table], columns_of: Mapping[str, set[str]] | None
+) -> set[str] | None:
+    """Every column name of the tables in ``reads``, or None when one is not known."""
+    out: set[str] = set()
+    for table in reads:
+        cols = (columns_of or {}).get(_source_label(table) or "")
+        if cols is None and table.db.lower() in ("", "main"):
+            cols = (columns_of or {}).get(table.name.lower())
+        if cols is None:
+            return None
+        out |= cols
+    return out
+
+
 def column_alias_list_reason(
-    statement: str | exp.Expression, dialect: str = _DIALECT
+    statement: str | exp.Expression,
+    dialect: str = _DIALECT,
+    columns_of: Mapping[str, set[str]] | None = None,
 ) -> str | None:
     """JOIN-ALIAS-LIST-01: ``unverified_join:column_alias_list``, or None.
 
     ``FROM t x(a, b)`` renames t's columns by position. Every check of a join
     looks the written name up on the real table, so ``x.a`` reads as t's ``a``
-    while the database compares another column. A statement that reads two or
-    more tables may carry no such list. One read of one table keeps its list.
+    while the database compares another column.
+
+    - One read of one table: the list stays. Nothing is joined.
+    - Another table is read beside the list: refused, unless the query under the
+      list writes its columns out and each keeps its own name.
+    - Nothing but the same table is read beside it, or a stack of tables is all
+      under it: a column may also take a new name, one that no table read here
+      has. That needs ``columns_of``.
 
     Run it on the statement as written. Inlining a CTE and naming the source
     of a table both drop the list. Fail closed: with a list present, a
@@ -1669,17 +1846,83 @@ def column_alias_list_reason(
         from dms_executor.sql_parse import one_statement
 
         root = one_statement(statement, dialect)
-    if root is None or not any(_renames_columns(a) for a in root.find_all(exp.TableAlias)):
+    if root is None:
+        return None
+    lists = [a for a in root.find_all(exp.TableAlias) if _renames_columns(a)]
+    if not lists:
         return None
     try:
         reads = _stored_reads(root)
+        stored = _stored_names(reads, columns_of)
+        several = len({_table_key(t) for t in reads}) > 1
+        ctes: dict[str, exp.CTE] = {}
+        for cte in root.find_all(exp.CTE):
+            if ctes.setdefault(str(cte.alias_or_name).lower(), cte) is not cte:
+                return REASON_COLUMN_ALIAS_LIST  # one name for two queries: not followed
+        for alias in lists:
+            item = alias.parent
+            if isinstance(item, exp.Pivot):
+                item = item.parent  # the list of a PIVOT names what the pivoted table becomes
+            if item is None:
+                return REASON_COLUMN_ALIAS_LIST
+            inside = _reads_under(item, ctes, reads)
+            used = {c.name.lower() for c in item.find_all(exp.Column)}
+            if not inside and (not used if stored is None else used.isdisjoint(stored)):
+                # ``p(min_kg) AS (SELECT 500)`` names its own output. A query that uses a
+                # stored name but reads no table is LATERAL: the name is the outer row's.
+                continue
+            times, past = _ways_in(root, item, ctes, reads)
+            beside = past or times > 1
+            if not beside and not several:
+                continue
+            names = [str(c.name).lower() for c in alias.columns]
+            under = _stored_names(inside, columns_of)
+            joined = several and past
+            if _hides_a_column(item, names, under, stored, joined=joined, beside=beside):
+                return REASON_COLUMN_ALIAS_LIST
+            if beside and _binds_outward(root, item, names, reads, stored):
+                return REASON_COLUMN_ALIAS_LIST
     except Exception:  # noqa: BLE001 - an analysis we cannot finish proves nothing
         return REASON_COLUMN_ALIAS_LIST
-    if len(reads) < 2:
+    return None
+
+
+def catalog_columns(tables: Any) -> dict[str, set[str]]:
+    """The column names of a door's own table map, by full and by bare table name.
+
+    A table that shows no column is left out, so its names count as not known.
+    """
+    out: dict[str, set[str]] = {}
+    for key, info in tables.items() if isinstance(tables, Mapping) else ():
+        cols = info.get("columns") if isinstance(info, Mapping) else None
+        shown = {
+            str(c["name"]).lower() for c in cols or [] if isinstance(c, Mapping) and c.get("name")
+        }
+        full = str(key).replace('"', "").lower()
+        for spelled in {full, full.rpartition(".")[2]} if shown else ():
+            out.setdefault(spelled, set()).update(shown)
+    return out
+
+
+def lake_alias_list_reason(
+    statement: str | exp.Expression,
+    warehouse: Path | None,
+    grantable: Sequence[str] | set[str],
+    dialect: str = _DIALECT,
+) -> str | None:
+    """``column_alias_list_reason`` with the lake's column names.
+
+    They are read only for a statement that is refused without them. A lake that
+    cannot be read keeps the refusal.
+    """
+    why = column_alias_list_reason(statement, dialect)
+    if why is None:
         return None
-    if len({_table_key(t) for t in reads}) == 1 and _reads_one_table(root, reads):
-        return None
-    return REASON_COLUMN_ALIAS_LIST
+    try:
+        cols = relation_columns(Ontology(), warehouse, sorted(grantable))
+    except Exception:  # noqa: BLE001 - names we cannot read prove nothing
+        return why
+    return column_alias_list_reason(statement, dialect, cols)
 
 
 def _rowset_reconfirm(root: exp.Expression) -> bool:
@@ -2348,7 +2591,7 @@ class _JoinRule:
 
     def check(self, root_expr: exp.Expression) -> None:
         # First: a same-shape UNION ALL returns early, and inlining a CTE drops its list.
-        if column_alias_list_reason(root_expr) is not None:
+        if column_alias_list_reason(root_expr, columns_of=self.columns_of) is not None:
             raise _Refuse("column_alias_list")
         tables = [
             src for sc in self.scopes for src in sc.sources.values() if isinstance(src, exp.Table)
@@ -2357,7 +2600,14 @@ class _JoinRule:
             if not isinstance(t.this, exp.Identifier):
                 # query('...'), read_csv(...): a table function can hide any join.
                 raise _Refuse("table_function")
-        if _reads_one_table(root_expr, tables):
+        # One physical table is not one read. A CTE self-join names that table
+        # once and joins the CTE to itself; it takes these same checks.
+        # A scalar reread and a one-row constant are not joins. Nor is a one-row
+        # query (ONE-ROW-01): its table is not counted here, and _one_base_read
+        # still proves every SELECT has one multi-row source over one base table.
+        inside = _one_row_selects(root_expr)
+        counted = [t for t in tables if not _within(t, inside)]
+        if len(counted) <= 1 and _one_base_read(root_expr):
             return
         # UNION ALL SELECT 0 changes the rows and can be wrong. Show the SQL.
         if len(tables) <= 1 and _rowset_reconfirm(root_expr):

@@ -52,12 +52,21 @@ _KEY_HELP = (
 )
 
 
+_LIST_HELP = (
+    "The query did not run. A column list after a table, a subquery or a WITH name, as in "
+    "FROM t x(a, b), renames the columns by position, so the join cannot be checked. Leave "
+    "the list out and use the columns' own names. Name a calculated column with AS."
+)
+
+
 def join_help(reason: str) -> str:
     """How to rewrite a statement the join rule refused for its shape. Else empty."""
     if not reason.startswith(_PREFIX):
         return ""
     if " key_not_bare:" in reason:
         return _KEY_HELP
+    if reason == "unverified_join:column_alias_list":
+        return _LIST_HELP
     return _JOIN_HELP if reason[len(_PREFIX) :] in _SHAPES else ""
 
 

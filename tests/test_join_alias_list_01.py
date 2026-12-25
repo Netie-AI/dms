@@ -8,8 +8,9 @@ school ids with district ids: 1 served as ``L2_VALIDATED`` for a true 3. A store
 query on a demo Space served an empty total for 7,890 at ``L0_CERTIFIED``.
 
 Now a statement that reads two or more tables and carries such a list on a table, a
-derived table or a CTE is refused ``unverified_join:column_alias_list`` on every door.
-One read of one table keeps its list.
+derived table or a CTE is refused ``unverified_join:column_alias_list`` on every door,
+unless the query under the list writes its columns out and each keeps its own name.
+One read of one table keeps its list. ``test_join_alias_list_02.py`` has the other shapes.
 
 Every answer case posts ``POST /v1/chat/ask`` and asserts the customer envelope
 (``assert_envelope_valid``, badge, abstained, rows, values, text). No live model: the
@@ -125,6 +126,11 @@ def _gen(sql: str) -> dict[str, Any]:
     return {"query_sql": sql, "plan_source": "ontology_plan"}
 
 
+def _states(text: Any, figure: Any) -> bool:
+    """``figure`` is in ``text`` as a whole number, the end of a sentence included."""
+    return re.search(rf"(?<![\d.]){re.escape(str(figure))}(?!\.?\d)", str(text or "")) is not None
+
+
 def _abstains(env: dict[str, Any], wrong: Any, *, named: str = NAMED) -> str:
     """The whole refused envelope: no badge, no row, no value, no token, no figure."""
     assert_envelope_valid(env)
@@ -134,7 +140,7 @@ def _abstains(env: dict[str, Any], wrong: Any, *, named: str = NAMED) -> str:
     assert not env.get("drillthrough_token")
     assert not env.get("sql_used")
     text = str(env.get("text") or "")
-    assert not re.search(rf"(?<![\d.]){re.escape(str(wrong))}(?![\d.])", text), (wrong, text)
+    assert not _states(text, wrong), (wrong, text)
     assert named in od._reasons(env), (env.get("assumptions"), text)
     return text
 
@@ -146,7 +152,7 @@ def _serves(env: dict[str, Any], rows: list[dict[str, Any]], sql: str) -> None:
     assert env["rows"] == rows
     shown = next(iter(rows[0].values()))
     assert [v["value"] for v in env["values"]] == [float(shown)]
-    assert re.search(rf"(?<![\d.]){shown}(?![\d.])", str(env["text"])), env["text"]
+    assert _states(env["text"], shown), env["text"]
     assert env["sql_used"] == sql
 
 
@@ -633,7 +639,7 @@ def test_the_default_plain_path_keeps_refusing(
     minter: ManifestMinter,
     store: OntologyStore,
 ) -> None:
-    """Pins what this path did before the fix. It has its own key check (``key_not_bare``)."""
+    """These five it always refused, by its own key check. Now it gives the list as the reason."""
     from dms_executor import plain_path
     from test_plain_door_guards_01 import _Model
 
@@ -648,7 +654,7 @@ def test_the_default_plain_path_keeps_refusing(
     finally:
         plain_path.reset_cache()
     assert model.ran, "the plain path did not run"
-    _abstains(env, wrong, named="unverified_join")
+    _abstains(env, wrong)
     assert own.cortex.executed == []
 
 
@@ -736,7 +742,9 @@ def test_a_same_shape_union_all_whose_arms_carry_a_list_refuses() -> None:
     total = "SELECT COUNT(DISTINCT customer_id) AS n FROM ({}) q{}"
     assert _why(total.format(arms.format(""), "")) is None
     assert _why(total.format(arms.format(" x(customer_id, order_id)"), "")) == NAMED
-    assert _why(total.format(arms.format(""), "(customer_id)")) == NAMED
+    # A list that repeats the one name written under it hides nothing. Any other name does.
+    assert _why(total.format(arms.format(""), "(customer_id)")) is None
+    assert _why(total.format(arms.format(""), "(order_id)")) == NAMED
 
 
 @pytest.mark.parametrize(

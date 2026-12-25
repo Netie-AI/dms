@@ -177,7 +177,7 @@ from dms_executor.space_ontology import (
     REASON_UNVERIFIED_JOIN,
     WIRE_MAX_BYTES,
     budget_space_block,
-    column_alias_list_reason,
+    lake_alias_list_reason,
     relation_columns,
     space_block_cut,
     space_catalog,
@@ -562,10 +562,10 @@ def no_ontology_join_reason(
     if is_demo_space(space_id):
         return demo_join_reason(sql, warehouse=warehouse, grantable=grantable)
     # JOIN-ALIAS-LIST-01: refused by its own name, before the card could show a wrong key.
-    renamed = column_alias_list_reason(sql, dialect or SERVING_DIALECT)
+    renamed = lake_alias_list_reason(sql, warehouse, grantable, dialect or SERVING_DIALECT)
     if renamed:
         return renamed
-    if schema_context_enabled() and _no_ontology_file_join(sql, dialect):
+    if schema_context_enabled() and _no_ontology_file_join(sql, dialect, warehouse, grantable):
         return None
     empty = Ontology()
     try:
@@ -645,7 +645,7 @@ def demo_join_reason(
     """
     root = _demo_join_subject(sql, grantable)
     if root is None:
-        renamed = column_alias_list_reason(sql)
+        renamed = lake_alias_list_reason(sql, warehouse, grantable)
         readable = {f"{pre}{g}" for g in grantable for pre in ("", _DEMO_LAKE_ALIAS)}
         if renamed and serve_gap(sql, grantable=readable, dialect=SERVING_DIALECT):
             return None
@@ -2853,12 +2853,17 @@ def _askback_if_honour_miss(
 JOIN_CONFIRM_CODE = "join_unconfirmed"
 
 
-def _no_ontology_file_join(sql: str, dialect: str | None = None) -> str | None:
+def _no_ontology_file_join(
+    sql: str,
+    dialect: str | None = None,
+    warehouse: Path | None = None,
+    grantable: Sequence[str] | set[str] = (),
+) -> str | None:
     """The file-join case: two base tables and a schema other than main.
 
     Demo SQL names main tables and does not hit this. One table, including
-    a table inside a CTE, does not hit this. Nor does a renamed column list
-    (JOIN-ALIAS-LIST-01): the join rule refuses it. Callers do not abstain on it.
+    a table inside a CTE, does not hit this. Nor does a column list that hides
+    a column (JOIN-ALIAS-LIST-01): the join rule refuses it. Callers do not abstain on it.
     ``DMS_SCHEMA_CONTEXT`` turns it into a confirm card. The flag off leaves
     the SQL on the path it already had.
     """
@@ -2888,9 +2893,9 @@ def _no_ontology_file_join(sql: str, dialect: str | None = None) -> str | None:
         reads += 1
         if schema and schema.lower() != "main":
             outside_main = True
-    if reads >= 2 and outside_main and column_alias_list_reason(root) is None:
-        return JOIN_CONFIRM_CODE
-    return None
+    if reads < 2 or not outside_main or lake_alias_list_reason(root, warehouse, grantable):
+        return None
+    return JOIN_CONFIRM_CODE
 
 
 def _join_definition(sql: str, keys: list[dict[str, str]]) -> str:
@@ -3072,7 +3077,7 @@ def ai_lane_sql_check(
     if (
         space_onto is None
         and schema_context_enabled()
-        and _no_ontology_file_join(sql, dialect)
+        and _no_ontology_file_join(sql, dialect, warehouse, grantable)
     ):
         box["env"] = _join_confirm_envelope(
             question=question,
@@ -5022,7 +5027,9 @@ def _maybe_generative_ask_impl(
                     )
                 except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
                     join_why = join_check_unavailable(exc)
-        elif not (schema_context_enabled() and _no_ontology_file_join(sql, dialect)):
+        elif not (
+            schema_context_enabled() and _no_ontology_file_join(sql, dialect, lake, allowed)
+        ):
             # CONNECT-ASK-03: no ontology is zero verified links, not no rule.
             join_why = no_ontology_join_reason(
                 sql, space_id=space_id, warehouse=lake, grantable=allowed, dialect=dialect

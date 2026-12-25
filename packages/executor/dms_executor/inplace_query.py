@@ -58,6 +58,7 @@ from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.source_land import distinct_names, json_cell, source_text
 from dms_executor.space_ontology import (
+    catalog_columns,
     column_alias_list_reason,
     load_space_ontology,
     unverified_join_reason,
@@ -1928,7 +1929,7 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     qualified_tree = tree.transform(_qualify)
     # JOIN-ALIAS-LIST-01: on the statement as written. ``_qualify`` drops a table's column
     # list and inlining a CTE drops the CTE's, so the join check below never sees one.
-    renamed = column_alias_list_reason(tree)
+    renamed = column_alias_list_reason(tree, columns_of=catalog_columns(catalog.get("tables")))
     if renamed:
         raise InplaceQueryError(renamed, renamed)
     try:

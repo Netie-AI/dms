@@ -352,9 +352,9 @@ from dms_executor.space_ontology import (
     REASON_STORE_UNAVAILABLE,
     bronze_catalog,
     check_sql_against_space,
-    column_alias_list_reason,
     derive_and_store,
     derive_upload_catalog,
+    lake_alias_list_reason,
     load_space_ontology,
     ontology_store,
     set_ontology_store,
@@ -3579,7 +3579,9 @@ class Executor:
         if gap or why:
             return abstain(gap or why or "ungranted")
         # JOIN-ALIAS-LIST-01: a Yes does not prove which columns a renamed list compares.
-        renamed = column_alias_list_reason(sql, self.dialect or SERVING_DIALECT)
+        renamed = lake_alias_list_reason(
+            sql, self._warehouse, grantable, self.dialect or SERVING_DIALECT
+        )
         if renamed:
             return abstain(renamed)
         # TOTAL-GUARD-01 (dms#531): a Yes is not a proof either. Held SQL meets

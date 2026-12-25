@@ -213,7 +213,7 @@ def join_probe_reason(
     started = time.perf_counter()
     try:
         # JOIN-ALIAS-LIST-01: before a key is measured on the column it only looks like.
-        renamed = column_alias_list_reason(sql, dialect or SERVING_DIALECT)
+        renamed = column_alias_list_reason(sql, dialect or SERVING_DIALECT, columns_of)
         if renamed:
             return renamed
         if warehouse is None or not Path(warehouse).is_file():
