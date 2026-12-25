@@ -106,6 +106,8 @@ The live prompt sites and the hand-built mechanisms around them are inventoried 
 
 Ontology role, steward draft: ``packages/executor/dms_executor/onto_propose.py`` (objects, links, measures) and, behind ``DMS_SEMANTIC_DRAFT``, ``packages/executor/dms_executor/semantic_draft.py`` (column descriptions, synonyms, starter notes). Both use structured output and role ``ontology``. DMS checks every item on the lake; nothing is served until a steward approves. When the model is unreachable the semantic draft falls back to names, types and measured keys, never to sampled PII values.
 
+Confirmed onboarding (``DMS_FDE_ONBOARD``, dms#541): the question and value mapping prompts are in ``prompts/fde_onboard/``, sent on role ``ontology`` and versioned by ``prompts/fde_onboard/VERSION``.
+
 ## Sources
 
 Anthropic, checked 2026-11-30:

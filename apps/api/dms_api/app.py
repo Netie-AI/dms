@@ -38,6 +38,7 @@ from dms_api.routes import (
     chat,
     connect,
     context_lens,
+    fde_onboard,
     features,
     feedback,
     forecast,
@@ -382,6 +383,8 @@ def create_app() -> FastAPI:
         app.include_router(ready.router)
     if semantic_import.enabled():
         app.include_router(semantic_import.router)
+    if fde_onboard.enabled():
+        app.include_router(fde_onboard.router)
     if studio_knowledge.enabled():
         app.include_router(studio_knowledge.router)
     if space_bench.enabled():

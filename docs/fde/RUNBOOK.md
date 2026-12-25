@@ -144,6 +144,24 @@ Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyp
    - FDE setting: `DMS_AO_RESPONSE_FORMAT=1`. That sends a JSON schema on the ontology role. The product default stays off. Do not flip it in a tenant sheet unless you meant to. Record it with the other flags.
    - `DMS_AO_COMPILE_RESILIENT=1` (default off) keeps one bad table call from failing the POST. The route returns 200 with `status` `partial` or `refused` and a `gaps` list, or a typed 4xx/503. It compiles only that Space's granted tables. `DMS_AO_COMPILE_DEADLINE_S` is the caller budget in seconds. Unset means no fixed client timeout. A timeout is `ao_ov_timeout`.
 
+### Confirmed sends (FDE-ONBOARD-01, dms#541)
+
+Use this when a named person must say yes before anything about the customer's data goes to a model. Set `DMS_FDE_ONBOARD=1` on the server, in `deploy/compose/.env`. With it on, the model draft on the propose routes is refused and the drafts that normally run after a file or source lands are held. The server also needs `DMS_ONTO_PROPOSE_AI=1`, with `DMS_ONTO_PROPOSE_SAMPLES` and `DMS_LLM_DIRECT` off. Value mappings need `DMS_SPACE_KNOWLEDGE=1`.
+
+```bash
+export DMS_FDE_KIT=1 DMS_API_BASE=https://<tenant-dms>/api DMS_SERVICE_BEARER=...
+# 1. ingest, then stop: writes pack/send_manifest.json, prints every table and column name and a sha256, exits 2
+python scripts/fde/onboard.py --source ./customer_files --space <space id> --out pack
+# 2. after a person has read it: nothing is ingested again
+python scripts/fde/onboard.py --space <space id> --out pack --confirm-pack <sha256> [--only ontology,questions,values] [--measure]
+```
+
+- **The digest covers** every request body of the ontology, questions and values steps, byte for byte. The server refuses any other body. If the data or a setting moved, the answer is `pack_changed` and the new manifest is printed.
+- **It does not cover** request headers, the `--measure` asks, `--advice`, or any other DMS model call (asks, review "need", estate drafts). It is a plain sha256, not a signature. A table or column name can itself be a customer value, so read the names before confirming.
+- **Two-table questions need approved links** (`DMS_ONTO_FROM_DATA=1` and `DMS_ONTO_SPACE_SCOPE=1`). On the first confirmed run they are dropped as `unverified_join`. The steward approves the ontology draft, then you run step 2 again with `--only questions`. A repeat run rewrites `REVIEW.md` and `manifest.json` for the steps it ran.
+- **Nothing is approved by the command.** `REVIEW.md` names the steward route for each question and value note. Approved questions are used only while `DMS_SEMANTIC_IMPORT=1`, approved notes only while `DMS_SPACE_KNOWLEDGE=1`.
+- **`--measure`** asks each kept, still pending question once through `POST /v1/chat/ask`. These are real asks and write audit rows. `agrees` means the served rows match the rows of the proposed SQL that no steward has reviewed. It is not accuracy, and `measure.json` keeps `correct` and `wrong` null.
+
 ## 3. Steward review (day 1, afternoon, with the customer)
 
 Sit with their data owner, not just IT.

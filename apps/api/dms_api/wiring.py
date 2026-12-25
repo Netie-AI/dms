@@ -1830,6 +1830,43 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
     )
 
 
+# ---- confirmed onboarding sends (dms#541). The routes hold the gate.
+def fde_onboard_enabled() -> bool:
+    return dms_executor.fde_onboard.enabled()
+
+
+def _fde_scope(space_id: str) -> tuple[Any, list[str], str]:
+    # The grant lookup reads the lake too: a busy lake is the same named refusal.
+    try:
+        return _onto_scope(space_id)
+    except dms_executor.SERVING_ERRORS as exc:
+        raise dms_executor.fde_onboard.PackRefused("serving_unavailable") from exc
+
+
+def fde_onboard_manifest(space_id: str) -> dict[str, Any]:
+    return dms_executor.fde_onboard.manifest(*_fde_scope(space_id))
+
+
+def fde_onboard_step(
+    space_id: str, step: str, *, confirmed_sha256: str, actor: str, tenant_id: str
+) -> dict[str, Any]:
+    return dms_executor.fde_onboard.run_confirmed(
+        step,
+        *_fde_scope(space_id),
+        confirmed_sha256=confirmed_sha256,
+        actor=actor,
+        tenant_id=tenant_id,
+    )
+
+
+def fde_onboard_decide(
+    space_id: str, asset_id: str, *, decision: str, actor: str
+) -> dict[str, Any]:
+    return dms_executor.fde_onboard.decide_question(
+        asset_id, *_fde_scope(space_id), decision=decision, actor=actor
+    )
+
+
 # ---- ontology review and DMS's own objects (dms#284, dms#280). The routes hold the gate.
 def onto_ask_enabled() -> bool:
     return dms_executor.onto_view.enabled()
