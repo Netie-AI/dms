@@ -56,7 +56,7 @@ export function ClarifyCard({
     >
       <h2
         id={titleId}
-        className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]"
+        className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]"
       >
         Clarify
       </h2>

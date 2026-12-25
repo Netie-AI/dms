@@ -152,7 +152,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
       data-testid="studio-result"
       className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
     >
-      <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
         Ask result
       </p>
       <AskStages stages={stageList} onCancel={onCancel} />
@@ -162,7 +162,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
           data-testid="studio-reconfirm"
           className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             Reconfirm
           </p>
           <p data-testid="studio-reconfirm-reason" className="mt-2 text-sm text-[var(--color-ink)]">
@@ -208,7 +208,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
           data-testid="studio-abstain"
           className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3"
         >
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             No answer
           </p>
           <p data-testid="studio-abstain-reason" className="mt-2 text-sm font-medium text-[var(--color-ink)]">
@@ -240,7 +240,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
 
       <div className="mt-4">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             SQL
           </p>
           {sql ? (
@@ -291,7 +291,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
 
       {adjust && activeKind !== "" ? (
         <div data-testid="studio-chart-adjust" className="mt-4">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             Adjust
           </p>
           <div className="mt-2 flex flex-wrap gap-2">

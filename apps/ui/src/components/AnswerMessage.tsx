@@ -5,6 +5,7 @@ import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
 import { AccessCard } from "@/components/AccessCard";
+import { MakeJobLink } from "@/components/MakeJobLink";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import {
   isAbstain,
@@ -43,6 +44,7 @@ import {
 } from "@/lib/rowsToCsv";
 import { plainReceiptWhy, plainShownReason, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
+import { askAddress } from "@/lib/askLink";
 import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
 
@@ -223,10 +225,13 @@ export function AnswerMessage({
   envelope,
   question,
   seeds,
+  spaceId,
 }: {
   envelope: AnswerEnvelope;
   question?: string;
   seeds?: CreateDocsSeed[];
+  /** The Space it was asked in, which may not be the one that is open now. */
+  spaceId?: string | null;
 }) {
   const {
     selectValue,
@@ -486,7 +491,7 @@ export function AnswerMessage({
   }
 
   if (follow) {
-    return <AnswerMessage envelope={follow} question={question} seeds={seeds} />;
+    return <AnswerMessage envelope={follow} question={question} seeds={seeds} spaceId={spaceId} />;
   }
 
   if (envelope.sell_profile === true) {
@@ -513,6 +518,7 @@ export function AnswerMessage({
   const bare = isAbstain(envelope) && rows.length === 0;
   const hasSql = Boolean(envelope.sql_used);
   const hasSources = (envelope.contributing_sources?.length ?? 0) > 0;
+  const askAgainAt = askAddress(typeof window === "undefined" ? "" : window.location.origin, question ?? "", spaceId);
 
   // Each block is built once and placed once. DOM order is the order a person reads and
   // tabs in, so a phone places the blocks where they are drawn: below lg there is no CSS
@@ -536,7 +542,7 @@ export function AnswerMessage({
       />
     ) : null}
     {(envelope.demo_fallback_used || envelope.ask_mode === "demo") && (
-      <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warn)]">
+      <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-[var(--color-warn)]">
         {envelope.demo_fallback_used ? "fallback → demo" : "demo"}
       </span>
     )}
@@ -646,6 +652,7 @@ export function AnswerMessage({
         Superset
       </button>
     ),
+    job: <MakeJobLink question={question ?? ""} address={askAgainAt ?? ""} />,
     share: (
       <button
         type="button"
@@ -724,10 +731,11 @@ export function AnswerMessage({
   };
   // Phone: every tool in one swipeable strip. lg: four tools and More, which opens the others in place.
   const phoneTools = Object.entries(tools).map(([name, tool]) => <Fragment key={name}>{tool}</Fragment>);
-  const { excel, chart, sql, share, trust, sources, audit, ...others } = tools;
+  const { excel, chart, sql, job, share, trust, sources, audit, ...others } = tools;
   const deskTools = bare ? (
     <div role="group" aria-label="Answer tools" data-testid="answer-actions" className={DESK_TOOLS}>
       {sql}
+      {job}
       {share}
       {trust}
       {sources}
@@ -739,6 +747,7 @@ export function AnswerMessage({
         {excel}
         {chart}
         {sql}
+        {job}
         {share}
         <button
           type="button"
@@ -850,7 +859,7 @@ export function AnswerMessage({
         data-testid="audit-receipt"
         className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5 text-sm text-[var(--color-ink-muted)] mt-4 max-lg:mb-0"
       >
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em]">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em]">
           Include / exclude / unsure
         </p>
         <p data-testid="audit-receipt-include" className="mt-1">
@@ -870,13 +879,13 @@ export function AnswerMessage({
     <>
     <p
       data-testid="answer-text"
-      className={`${clarify || access ? "mt-3 " : ""}text-[1.05rem] leading-relaxed text-[var(--color-ink)]`}
+      className={`${clarify || access ? "mt-3 " : ""}text-base leading-relaxed text-[var(--color-ink)]`}
     >
       {renderWithValues(prose, envelope.values, selectValue)}
     </p>
     {insights.length > 0 && (
       <div className="mt-3" data-answer-insights>
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
           Insights
         </p>
         <ul className="mt-1 list-inside list-disc text-sm text-[var(--color-ink)]">
@@ -895,7 +904,7 @@ export function AnswerMessage({
     {envelope.badge === "ABSTAIN" && envelope.plan_origin !== "ontology_plan" && (
       <div className="mt-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5">
         {chipSuggestions.length > 0 && (
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             {isExclusionConfirm ? "Confirm exclusion" : "Try one of these instead"}
           </p>
         )}
@@ -956,7 +965,7 @@ export function AnswerMessage({
     {rows.length > 0 && <AnswerRowsTable rows={rows} />}
     {showApp && (
       <section data-testid="answer-app" className="mt-4 border border-[var(--color-line)] bg-[var(--color-paper)] p-3">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
           App
         </p>
         <p className="mt-2 text-sm text-[var(--color-ink)]">{prose}</p>
@@ -982,7 +991,7 @@ export function AnswerMessage({
     <>
     {showCopilot && rows.length > 0 && (
       <div className="mt-4 border border-[var(--color-line)] bg-[var(--color-paper)] p-3">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
           After Download CSV → Excel → Copilot
         </p>
         <ol className="mt-2 space-y-2">
@@ -1019,7 +1028,7 @@ export function AnswerMessage({
     )}
     {biPanel && biFocus && biStub(biPanel, biFocus) && (
       <div className="mt-3 border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-3 py-2.5">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-warn)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-warn)]">
           {biFocus === "powerbi" ? "Power BI" : "Superset"} starter file
         </p>
         <p className="mt-1 text-sm text-[var(--color-ink)]">
@@ -1063,7 +1072,7 @@ export function AnswerMessage({
     )}
     {drillRows && (
       <div className="mt-3">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
           Drill-through rows
         </p>
         {drillRows.length ? (
@@ -1082,7 +1091,7 @@ export function AnswerMessage({
         data-testid="chat-reconfirm"
         className="mt-4 border border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-3.5"
       >
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
           Please confirm
         </p>
         {offer.reason && offer.reason !== envelope.text.trim() ? (

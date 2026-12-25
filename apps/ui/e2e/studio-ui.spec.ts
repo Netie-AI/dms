@@ -191,7 +191,7 @@ for (const size of [
 ]) {
   test.describe(`${size.width}px`, () => {
     test.use({ viewport: { width: size.width, height: size.height }, hasTouch: size.floor === 44 });
-    test("controls are big enough, text is at least 12px, nothing runs off the side", async ({ page }) => {
+    test("controls are big enough, text is at least 12px (a phone tab label 11px), nothing runs off the side", async ({ page }) => {
       test.setTimeout(120_000); // ten pages
       const crashed = crashes(page);
       await stub(page, "graphite");
@@ -212,7 +212,10 @@ for (const size of [
           while (walk.nextNode()) {
             const el = walk.currentNode.parentElement!;
             if (!walk.currentNode.textContent!.trim() || !el.checkVisibility()) continue;
-            if (parseFloat(getComputedStyle(el).fontSize) < 12) out.push(`small text ${name(el)}`);
+            // The Crew list (crew #13): 12px is the floor; only a phone tab label may be 11px.
+            const px = parseFloat(getComputedStyle(el).fontSize);
+            const tabLabel = px === 11 && el.closest('[data-testid="tab-bar"]');
+            if (px < 12 && !tabLabel) out.push(`small text ${name(el)}`);
           }
           if (document.documentElement.scrollWidth > innerWidth) out.push("page is wider than the screen");
           return out;

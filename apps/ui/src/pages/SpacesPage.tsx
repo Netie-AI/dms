@@ -185,7 +185,7 @@ export function SpaceRows({
                 <button
                   type="button"
                   onClick={() => onOpenChat(space.id)}
-                  className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-2.5 py-1 text-sm text-[var(--color-on-accent)]"
+                  className="border border-[var(--color-fill)] bg-[var(--color-fill)] px-2.5 py-1 text-sm text-[var(--color-on-accent)]"
                 >
                   Open chat
                 </button>
@@ -391,7 +391,7 @@ export function SpacesPage() {
             type="button"
             disabled={!name.trim() || busy}
             onClick={() => void submit()}
-            className="h-10 bg-[var(--color-accent)] px-4 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
+            className="h-10 bg-[var(--color-fill)] px-4 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
           >
             {busy ? "Creating…" : "Create Space"}
           </button>

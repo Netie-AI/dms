@@ -77,7 +77,7 @@ export function StarterQuestions({ demo }: { demo: boolean }) {
     >
       {demo ? (
         <>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
             Questions to start from
           </p>
           <p className="mt-2 max-w-3xl text-sm text-[var(--color-ink-muted)]">
@@ -332,7 +332,7 @@ export function StudioPage() {
       <li key={node.id}>
         <div
           className={`flex items-center gap-2 py-1 pr-2 text-sm ${
-            activeId === node.id ? "bg-[var(--color-accent)]/10" : ""
+            activeId === node.id ? "bg-[var(--color-fill)]/10" : ""
           }`}
           style={{ paddingLeft: `${depth * 0.85 + 0.25}rem` }}
         >
@@ -366,7 +366,7 @@ export function StudioPage() {
             {isFolder ? (open ? "▾ " : "▸ ") : ""}
             {node.label}
             {isFolder && node.children?.length ? (
-              <span className="ml-1 text-[10px] text-[var(--color-ink-muted)]">
+              <span className="ml-1 text-xs text-[var(--color-ink-muted)]">
                 ({node.children.length})
               </span>
             ) : null}
@@ -383,10 +383,10 @@ export function StudioPage() {
     <div className="h-full overflow-y-auto px-8 py-8">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
             Your files
           </p>
-          <h1 className="mt-2 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight">
+          <h1 className="mt-2 text-page font-semibold">
             Studio
           </h1>
           <p className="mt-3 max-w-xl text-[var(--color-ink-muted)]">
@@ -410,7 +410,7 @@ export function StudioPage() {
             title="Add CSV or Excel files"
             disabled={busy}
             onClick={() => fileInput.current?.click()}
-            className="flex h-10 items-center justify-center rounded-full max-lg:h-11 max-lg:min-w-11 bg-[var(--color-accent)] px-3 text-sm font-semibold leading-none text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
+            className="flex h-10 items-center justify-center rounded-full max-lg:h-11 max-lg:min-w-11 bg-[var(--color-fill)] px-3 text-sm font-semibold leading-none text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
             {busy ? "…" : "Add"}
           </button>
@@ -466,7 +466,7 @@ export function StudioPage() {
       {err && <p className="mt-4 text-sm text-[var(--color-danger)]">{err}</p>}
 
       {selected.size > 0 && (
-        <div className="mt-6 flex flex-wrap items-center gap-3 border border-[var(--color-accent)]/40 bg-[var(--color-accent)]/5 px-4 py-3 text-sm">
+        <div className="mt-6 flex flex-wrap items-center gap-3 border border-[var(--color-accent)]/40 bg-[var(--color-fill)]/5 px-4 py-3 text-sm">
           <span className="text-[var(--color-ink)]">
             Grounding next question in <strong>{selected.size}</strong>{" "}
             {selected.size === 1 ? "file" : "files"}: {selectedLabels.slice(0, 3).join(", ")}
@@ -475,7 +475,7 @@ export function StudioPage() {
           <button
             type="button"
             onClick={askAboutSelection}
-            className="border border-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-on-accent)]"
+            className="border border-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-accent)] hover:bg-[var(--color-fill)] hover:text-[var(--color-on-accent)]"
           >
             Ask about these →
           </button>
@@ -495,7 +495,7 @@ export function StudioPage() {
         <div className={sourcesDrawerClass}>
           {studioSourcesOpen ? (
             <div className="sticky top-0 z-10 -mx-4 mb-3 flex items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-paper)] px-4 py-2 lg:hidden">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+              <span className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
                 Sources
               </span>
               <button
@@ -515,7 +515,7 @@ export function StudioPage() {
             className="border border-[var(--color-line)] bg-[var(--color-surface)]/60 lg:col-start-1 lg:row-start-1"
           >
             <div className="flex items-center justify-between border-b border-[var(--color-line)] px-3 py-2">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+              <span className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
                 {tree?.space_name ? `${tree.space_name} · files` : "Files"}
               </span>
               <button
@@ -559,7 +559,7 @@ export function StudioPage() {
           data-testid="studio-preview"
           className="border border-[var(--color-line)] bg-[var(--color-surface)]/60 lg:col-start-2 lg:row-start-1"
         >
-          <div className="border-b border-[var(--color-line)] px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+          <div className="border-b border-[var(--color-line)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
             {activeId ? activeId.split(":").slice(1).join(":") : "Preview"}
           </div>
           {!activeId && (
@@ -595,7 +595,7 @@ export function StudioPage() {
       <PeopleMapPanel spaceId={activeSpaceId} />
 
       <div className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
           Certified question
         </p>
         <p className="mt-2 max-w-2xl text-sm text-[var(--color-ink-muted)]">
@@ -629,7 +629,7 @@ export function StudioPage() {
             type="button"
             disabled={vqBusy || !vqQuestion.trim() || !vqSql.trim()}
             onClick={() => void registerCertified()}
-            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
+            className="border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
             {vqBusy ? "Registering…" : "Register for this Space"}
           </button>
@@ -680,7 +680,7 @@ export function StudioPage() {
             <div className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
                 <thead>
-                  <tr className="border-b border-[var(--color-line)] text-[10px] uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+                  <tr className="border-b border-[var(--color-line)] text-xs uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
                     <th className="py-2 pr-3 font-semibold">File</th>
                     <th className="py-2 pr-3 font-semibold">Type</th>
                     <th className="py-2 pr-3 font-semibold">What we found</th>

@@ -217,14 +217,14 @@ function TreeRows({
               style={{ paddingLeft: pad }}
             >
               <span
-                className={`w-3 shrink-0 font-mono text-[10px] ${selected ? "text-[var(--color-ink)]" : "text-[var(--color-ink-muted)]"}`}
+                className={`w-3 shrink-0 font-mono text-xs ${selected ? "text-[var(--color-ink)]" : "text-[var(--color-ink-muted)]"}`}
               >
                 {isFolder ? (open ? "▾" : "▸") : "·"}
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">{n.label}</span>
               {typeof n.meta?.row_count === "number" && (
                 <span
-                  className={`tabular-nums text-[10px] ${selected ? "text-[var(--color-ink)]" : "text-[var(--color-ink-muted)]"}`}
+                  className={`tabular-nums text-xs ${selected ? "text-[var(--color-ink)]" : "text-[var(--color-ink-muted)]"}`}
                 >
                   {n.meta.row_count}
                 </span>
@@ -236,7 +236,7 @@ function TreeRows({
               ) && (
                 <span
                   data-testid="bronze-node-truncated"
-                  className="text-[10px] text-[var(--color-danger)]"
+                  className="text-xs text-[var(--color-danger)]"
                 >
                   capped at max_rows
                 </span>
@@ -254,7 +254,7 @@ function TreeRows({
             )}
             {isFolder && open && (!n.children || n.children.length === 0) && (
               <p
-                className="py-1 text-[11px] text-[var(--color-ink-muted)]"
+                className="py-1 text-xs text-[var(--color-ink-muted)]"
                 style={{ paddingLeft: pad + 14 }}
               >
                 Empty
@@ -442,10 +442,10 @@ export function LibraryPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 border-b border-[var(--color-line)] px-8 py-5 max-lg:px-4 max-lg:py-3 max-lg:short:flex max-lg:short:items-center max-lg:short:gap-3 max-lg:short:py-1">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)] max-lg:hidden">
+        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)] max-lg:hidden">
           Files
         </p>
-        <h1 className="mt-2 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight max-lg:mt-0 max-lg:text-2xl max-lg:short:text-xl">
+        <h1 className="mt-2 text-page font-semibold max-lg:mt-0">
           Library
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-[var(--color-ink-muted)] max-lg:hidden">
@@ -510,7 +510,7 @@ export function LibraryPage() {
           )}
           {active?.kind === "source" && (
             <div className="max-w-xl border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
-              <h2 className="text-lg font-semibold">{active.label}</h2>
+              <h2 className="text-sm font-medium">{active.label}</h2>
               <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
                 This is a source file. Excel and CSV stay as sources. A preview appears after the file is imported.
               </p>
@@ -544,7 +544,7 @@ export function LibraryPage() {
           )}
           {active?.kind === "promote" && (
             <div className="max-w-xl border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
-              <h2 className="text-lg font-semibold">{active.target}</h2>
+              <h2 className="text-sm font-medium">{active.target}</h2>
               {receiptBusy && (
                 <p className="mt-2 text-xs text-[var(--color-ink-muted)]">Loading receipt…</p>
               )}
@@ -562,7 +562,7 @@ export function LibraryPage() {
           {preview && (active?.kind === "bronze" || active?.kind === "warehouse") && (
             <>
               <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-lg font-semibold text-[var(--color-ink)]">{preview.table}</h2>
+                <h2 className="text-sm font-medium text-[var(--color-ink)]">{preview.table}</h2>
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="text-xs text-[var(--color-ink-muted)]">
                     {preview.row_count.toLocaleString()} rows · {preview.columns.length} columns

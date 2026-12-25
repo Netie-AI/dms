@@ -5,6 +5,11 @@ import "./index.css";
 import "./lib/tapPad";
 import { installApiBaseFetch } from "./lib/publicEnv";
 import { installSessionFetch } from "./lib/session";
+import { applyLook, storedLook, syncThemeColor } from "./lib/look";
+
+// Crew issue #13: a pinned light or dark is on <html> before the first React paint.
+applyLook(storedLook());
+window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => syncThemeColor());
 
 // Public prefix from window.__ENV, then Vite. Unset stays same-origin /api.
 installApiBaseFetch();

@@ -23,6 +23,7 @@ import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages"
 import { sourcesForPanel } from "@/lib/sourcePanel";
 import { FIXTURE_SPACES, starterQuestions } from "@/lib/fixtures";
 import { storedProductMode, type ProductMode } from "@/lib/productMode";
+import { syncThemeColor } from "@/lib/look";
 import {
   LG_MIN_WIDTH_PX,
   navStartsCollapsed,
@@ -36,7 +37,7 @@ const DESKTOP_MEDIA = () => ({ matches: true });
 
 export type ChatMessage =
   | { id: string; role: "user"; text: string }
-  | { id: string; role: "assistant"; envelope: AnswerEnvelope };
+  | { id: string; role: "assistant"; envelope: AnswerEnvelope; spaceId?: string | null };
 
 function newSessionId(): string {
   const rand =
@@ -241,11 +242,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = productMode;
     window.localStorage.setItem("dms-theme", productMode);
-    // The browser chrome around the page (Safari's tab bar, an installed app's status area) takes
-    // its colour from this tag. Static in index.html it stayed cream in Operate mode.
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--color-panel").trim());
+    // The mode no longer changes the colours (crew issue #13: one look, light or dark). The browser
+    // chrome follows the look; see lib/look.ts.
+    syncThemeColor();
   }, [productMode]);
 
   useEffect(() => {
@@ -417,6 +416,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSelectedValueId(null);
     setFocusedSourceId(null);
     const askId = crypto.randomUUID();
+    const spaceId = activeSpaceIdRef.current;
     const ctrl = new AbortController();
     askAbort.current = ctrl;
     setAskStreamId(askId);
@@ -424,7 +424,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const envelope = await postAsk(
         {
           question: trimmed,
-          space_id: activeSpaceIdRef.current,
+          space_id: spaceId,
           session_id: sessionIdRef.current,
           grounded_tables: groundedTablesRef.current,
         },
@@ -433,7 +433,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       setMessages((prev) => [
         ...prev,
-        { id: envelope.answer_id || `a_${Date.now()}`, role: "assistant", envelope },
+        { id: envelope.answer_id || `a_${Date.now()}`, role: "assistant", envelope, spaceId },
       ]);
       const width = typeof window === "undefined" ? LG_MIN_WIDTH_PX : window.innerWidth;
       if (shouldExpandSourcesDock(width)) {

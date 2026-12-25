@@ -134,7 +134,7 @@ export function ActionCardView({
           data-testid="action-apply"
           disabled={off}
           onClick={onApply}
-          className="h-8 bg-[var(--color-accent)] px-3 text-sm text-[var(--color-on-accent)]"
+          className="h-8 bg-[var(--color-fill)] px-3 text-sm text-[var(--color-on-accent)]"
         >
           Apply
         </button>

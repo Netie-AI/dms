@@ -198,7 +198,7 @@ export function InsightsPageView({
                       <p className="mt-1" data-testid="pin-replay-error">
                         {rs.error}
                         {rs.code ? (
-                          <span className="ml-1 text-[10px] opacity-60" title={rs.code}>
+                          <span className="ml-1 text-xs opacity-60" title={rs.code}>
                             ({rs.code})
                           </span>
                         ) : null}

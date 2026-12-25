@@ -202,10 +202,11 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await expect(page.getByText("Connected")).toBeVisible();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByTestId("ask-stages")).toBeVisible();
-    await expect(page.getByText("Understanding your question")).toBeVisible();
+    await expect(page.getByTestId("ask-now")).toHaveText("Understanding your question");
     await expect(page.getByTestId("ask-breath")).toBeVisible();
     await shot(page.getByTestId("ask-stages"), "ask-in-flight");
-    await expect(page.getByText("Retrieve")).toBeVisible({ timeout: 8_000 });
+    // Crew issue #13: the step list is folded under the one line; the step is in it.
+    await expect(page.getByTestId("ask-stage").filter({ hasText: "Retrieve" })).toBeAttached({ timeout: 8_000 });
   });
 
   test("an events-stream failure keeps the seeded ladder", async ({ page }) => {
@@ -214,12 +215,12 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await expect(page.getByText("Connected")).toBeVisible();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByTestId("ask-stages")).toBeVisible();
-    await expect(page.getByText("Understanding your question")).toBeVisible();
+    await expect(page.getByTestId("ask-now")).toHaveText("Understanding your question");
     await expect(page.getByTestId("ask-breath")).toBeVisible();
     await expect(page.getByTestId("ask-stages-cancel")).toBeVisible();
     await page.waitForTimeout(800);
     await expect(page.getByTestId("ask-stages")).toBeVisible();
-    await expect(page.getByText("Understanding your question")).toBeVisible();
+    await expect(page.getByTestId("ask-now")).toHaveText("Understanding your question");
   });
 
   test("a Create run shows animated steps until the session returns", async ({ page }) => {
@@ -233,7 +234,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await surface.getByLabel("Audience").fill("Founder");
     await surface.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByTestId("create-stages")).toBeVisible();
-    await expect(page.getByText("Opening")).toBeVisible();
+    await expect(page.getByTestId("create-stages").getByTestId("ask-now")).toHaveText("Opening");
     await expect(page.getByTestId("ask-breath")).toBeVisible();
     await shot(page.getByTestId("create-stages"), "create-in-flight");
     await expect(page.getByRole("button", { name: "Preview" })).toBeVisible({ timeout: 8_000 });
@@ -253,8 +254,8 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await page.getByRole("button", { name: "Preview" }).click();
     await expect(page.getByTestId("create-stages")).toBeVisible();
     await expect(page.getByTestId("ask-breath")).toBeVisible();
-    await expect(page.getByText("Reading the schema")).toBeVisible();
-    await expect(page.getByText("Generate")).toBeVisible();
+    await expect(page.getByTestId("ask-stage").filter({ hasText: "Reading the schema" })).toBeAttached();
+    await expect(page.getByTestId("ask-stage").filter({ hasText: "Generate" })).toBeAttached();
   });
 
   test("reduced motion keeps the ladder without the breath animation", async ({ page }) => {

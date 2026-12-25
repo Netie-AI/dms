@@ -28,7 +28,7 @@ function StageRow({ stage }: { stage: ConstraintStage }) {
         <p className="font-medium text-[var(--color-ink)]">{STAGE_LABELS[stage.type]}</p>
         <span
           data-testid={`cca-status-${stage.type}`}
-          className="border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em]"
+          className="border px-2 py-0.5 text-xs font-semibold uppercase tracking-[0.12em]"
           style={{ color: TONE_COLOR[tone], borderColor: TONE_COLOR[tone] }}
         >
           {stage.status}
@@ -81,7 +81,7 @@ export function ConstraintTracePanel({ trace }: { trace?: unknown }) {
 
   return (
     <section data-testid="cca-panel" className="mt-10">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
         Constraint cascade
       </p>
       <p

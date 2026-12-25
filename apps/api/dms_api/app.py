@@ -85,6 +85,7 @@ from dms_api.routes import (
     studio_knowledge,
     studio_sql_bind,
     studio_workflows,
+    suite,
     trust,
     web_insight,
     webhooks,
@@ -459,6 +460,8 @@ def create_app() -> FastAPI:
         app.include_router(learned_memory.router)
     if webhooks.enabled():
         app.include_router(webhooks.router)
+    if suite.enabled():
+        app.include_router(suite.router)
     if feedback.enabled():
         app.include_router(feedback.router)
     from dms_api.routes.onto_readiness import router as onto_readiness_router

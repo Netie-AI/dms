@@ -201,7 +201,11 @@ const DEMO_TOOLS = [
   "Audit log",
 ];
 
-/** [tag, name, x, y, width, height] relative to the answer card, in DOM order. */
+/**
+ * [tag, name, x, y, width, height] relative to the answer card, in DOM order.
+ * Boxes re-recorded for the Crew look (crew #13: Inter, 14px body): every outline entry, control and
+ * control order is the same as before; only positions moved by a few pixels.
+ */
 type Ref = {
   article: [number, number];
   outline: string[];
@@ -209,67 +213,67 @@ type Ref = {
 };
 const REF_1280: Record<string, Ref> = {
   "demo-cream": {
-    article: [768, 1545],
+    article: [768, 1551],
     outline: ["div::generated — check ", "p:answer-text:Total outbound rev", "div:answer-actions:Download ExcelChar", "div:answer-more-tools:Download CSVDownlo", "div:rows-block:#metricrevenue_myr", "div::Total outbound rev", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsoutbound tr"],
     focus: [
-      ["button", "generated — check sources", 17, 17, 196, 32],
-      ["button", "RM 25,654.50", 248, 61, 115, 29],
-      ["button", "Download Excel", 17, 106, 132, 32],
-      ["button", "Chart", 157, 106, 62, 32],
-      ["button", "View SQL", 227, 106, 90, 32],
-      ["button", "Share answer", 325, 106, 116, 32],
-      ["button", "More tools", 449, 106, 60, 32],
-      ["g", "total_revenue: 25,654.50", 216, 304, 336, 1036],
-      ["summary", "Details", 17, 1496, 734, 32],
+      ["button", "generated — check sources", 17, 17, 195, 32],
+      ["button", "RM 25,654.50", 225, 61, 103, 26],
+      ["button", "Download Excel", 17, 103, 130, 32],
+      ["button", "Chart", 155, 103, 62, 32],
+      ["button", "View SQL", 225, 103, 90, 32],
+      ["button", "Share answer", 323, 103, 115, 32],
+      ["button", "More tools", 446, 103, 60, 32],
+      ["g", "total_revenue: 25,654.50", 216, 306, 336, 1036],
+      ["summary", "Details", 17, 1502, 734, 32],
     ],
   },
   "demo-graphite": {
-    article: [672, 1565],
+    article: [672, 1572],
     outline: ["div::generated — check ", "p:answer-text:Total outbound rev", "div:answer-actions:Download ExcelChar", "div:answer-more-tools:Download CSVDownlo", "div:rows-block:#metricrevenue_myr", "div::Total outbound rev", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsoutbound tr"],
     focus: [
-      ["button", "generated — check sources", 17, 17, 196, 32],
-      ["button", "RM 25,654.50", 248, 61, 115, 29],
-      ["button", "Download Excel", 17, 106, 132, 32],
-      ["button", "Chart", 157, 106, 62, 32],
-      ["button", "View SQL", 227, 106, 90, 32],
-      ["button", "Share answer", 325, 106, 116, 32],
-      ["button", "More tools", 449, 106, 60, 32],
-      ["g", "total_revenue: 25,654.50", 168, 304, 336, 1036],
-      ["summary", "Details", 17, 1516, 638, 32],
+      ["button", "generated — check sources", 17, 17, 195, 32],
+      ["button", "RM 25,654.50", 225, 61, 103, 26],
+      ["button", "Download Excel", 17, 103, 130, 32],
+      ["button", "Chart", 155, 103, 62, 32],
+      ["button", "View SQL", 225, 103, 90, 32],
+      ["button", "Share answer", 323, 103, 115, 32],
+      ["button", "More tools", 446, 103, 60, 32],
+      ["g", "total_revenue: 25,654.50", 168, 306, 336, 1036],
+      ["summary", "Details", 17, 1523, 638, 32],
     ],
   },
   "abstain-cream": {
-    article: [768, 572],
+    article: [768, 573],
     outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "p:answer-text:I cannot certify a", "div::Try one of these i", "div:answer-actions:Share answerTrust ", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsinsights_be"],
     focus: [
-      ["button", "no answer — on purpose", 17, 17, 178, 32],
-      ["button", "What is our total spend by suppl", 30, 219, 314, 34],
-      ["button", "What is total stock value by cat", 350, 219, 273, 34],
-      ["button", "Top 5 selling SKUs by revenue", 30, 259, 223, 34],
-      ["button", "How many SKUs do we have in inve", 259, 259, 300, 34],
-      ["a", "Pick a table in Library", 30, 301, 142, 20],
-      ["a", "Ask about this table", 184, 301, 131, 20],
-      ["button", "Share answer", 17, 348, 116, 32],
-      ["a", "Trust runs", 141, 348, 93, 32],
-      ["a", "Audit log", 242, 348, 85, 32],
-      ["summary", "Details", 17, 523, 734, 32],
+      ["button", "no answer — on purpose", 17, 17, 175, 32],
+      ["button", "What is our total spend by suppl", 30, 213, 312, 35],
+      ["button", "What is total stock value by cat", 348, 213, 274, 35],
+      ["button", "Top 5 selling SKUs by revenue", 30, 254, 221, 35],
+      ["button", "How many SKUs do we have in inve", 257, 254, 297, 35],
+      ["a", "Pick a table in Library", 30, 297, 142, 21],
+      ["a", "Ask about this table", 184, 297, 131, 21],
+      ["button", "Share answer", 17, 345, 115, 32],
+      ["a", "Trust runs", 140, 345, 91, 32],
+      ["a", "Audit log", 239, 345, 85, 32],
+      ["summary", "Details", 17, 524, 734, 32],
     ],
   },
   "abstain-graphite": {
-    article: [672, 572],
+    article: [672, 573],
     outline: ["div::no answer — on pur", "div:abstain-reason:No credentials wer", "p:answer-text:I cannot certify a", "div::Try one of these i", "div:answer-actions:Share answerTrust ", "div:audit-receipt:Include / exclude ", "details:answer-details:Detailsinsights_be"],
     focus: [
-      ["button", "no answer — on purpose", 17, 17, 178, 32],
-      ["button", "What is our total spend by suppl", 30, 219, 314, 34],
-      ["button", "What is total stock value by cat", 350, 219, 273, 34],
-      ["button", "Top 5 selling SKUs by revenue", 30, 259, 223, 34],
-      ["button", "How many SKUs do we have in inve", 259, 259, 300, 34],
-      ["a", "Browse what can be asked", 30, 301, 178, 20],
-      ["a", "Attach the missing source", 220, 301, 171, 20],
-      ["button", "Share answer", 17, 348, 116, 32],
-      ["a", "Trust runs", 141, 348, 93, 32],
-      ["a", "Audit log", 242, 348, 85, 32],
-      ["summary", "Details", 17, 523, 638, 32],
+      ["button", "no answer — on purpose", 17, 17, 175, 32],
+      ["button", "What is our total spend by suppl", 30, 213, 312, 35],
+      ["button", "What is total stock value by cat", 348, 213, 274, 35],
+      ["button", "Top 5 selling SKUs by revenue", 30, 254, 221, 35],
+      ["button", "How many SKUs do we have in inve", 257, 254, 297, 35],
+      ["a", "Browse what can be asked", 30, 297, 177, 21],
+      ["a", "Attach the missing source", 219, 297, 170, 21],
+      ["button", "Share answer", 17, 345, 115, 32],
+      ["a", "Trust runs", 140, 345, 91, 32],
+      ["a", "Audit log", 239, 345, 85, 32],
+      ["summary", "Details", 17, 524, 638, 32],
     ],
   },
 };
@@ -573,16 +577,19 @@ test.describe("full tool sets", () => {
   });
 });
 
-type Strip = { overflow: boolean; more: boolean; mask: string; atEnd: boolean };
+// Crew look (crew #13): no gradients, so the cue is a thin line at the strip's right edge, not a fade.
+type Strip = { overflow: boolean; more: boolean; edge: string; atEnd: boolean };
 
 async function strip(answer: Locator): Promise<Strip> {
   return answer.getByTestId("answer-actions").evaluate((el) => {
     const cs = getComputedStyle(el);
+    const edge = cs.borderRightStyle === "none" || parseFloat(cs.borderRightWidth) === 0 ? "none" : cs.borderRightStyle;
     const mask = cs.maskImage || cs.webkitMaskImage || "none";
+    if (mask !== "none") throw new Error("the strip draws a gradient mask: " + mask);
     return {
       overflow: el.scrollWidth > el.clientWidth + 1,
       more: el.getAttribute("data-more") === "true",
-      mask,
+      edge,
       atEnd: el.scrollWidth - el.clientWidth - el.scrollLeft <= 1,
     };
   });
@@ -593,7 +600,7 @@ for (const size of [PHONE, SE]) {
     test.describe(`tools strip cue ${size.width}x${size.height} ${mode}`, () => {
       test.use({ viewport: size, hasTouch: true, isMobile: true });
 
-      test("a fade says the strip scrolls, and goes at the end", async ({ page }) => {
+      test("a line at the edge says the strip scrolls, and goes at the end", async ({ page }) => {
         const answer = await open(page, "demo", mode);
         const el = answer.getByTestId("answer-actions");
         await el.scrollIntoViewIfNeeded();
@@ -601,21 +608,21 @@ for (const size of [PHONE, SE]) {
         await expect.poll(async () => (await strip(answer)).more, "cue at the start").toBe(true);
         const start = await strip(answer);
         expect(start.overflow).toBe(true);
-        expect(start.mask, "the fade is drawn").not.toBe("none");
+        expect(start.edge, "the edge line is drawn").not.toBe("none");
 
         await el.evaluate((n) => {
           n.scrollLeft = n.scrollWidth / 3;
         });
         await expect.poll(async () => (await strip(answer)).atEnd).toBe(false);
         await expect.poll(async () => (await strip(answer)).more, "cue while more is to the right").toBe(true);
-        expect((await strip(answer)).mask).not.toBe("none");
+        expect((await strip(answer)).edge).not.toBe("none");
 
         await el.evaluate((n) => {
           n.scrollLeft = n.scrollWidth;
         });
         await expect.poll(async () => (await strip(answer)).atEnd).toBe(true);
         await expect.poll(async () => (await strip(answer)).more, "no cue at the end").toBe(false);
-        expect((await strip(answer)).mask).toBe("none");
+        expect((await strip(answer)).edge).toBe("none");
         await noPageOverflow(page);
       });
 
@@ -687,7 +694,7 @@ for (const size of [PHONE, SE]) {
         const s = await strip(answer);
         expect(s.overflow).toBe(false);
         expect(s.more).toBe(false);
-        expect(s.mask).toBe("none");
+        expect(s.edge).toBe("none");
       });
     });
   }
@@ -697,11 +704,11 @@ for (const mode of MODES) {
   test.describe(`desktop has no strip cue 1280x800 ${mode}`, () => {
     test.use({ viewport: DESKTOP });
 
-    test("no mask on the tools at lg", async ({ page }) => {
+    test("no cue and no mask on the tools at lg", async ({ page }) => {
       const answer = await open(page, "demo", mode);
       const s = await strip(answer);
       expect(s.more).toBe(false);
-      expect(s.mask).toBe("none");
+      expect(s.edge).toBe("none");
     });
   });
 }

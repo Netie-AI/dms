@@ -90,6 +90,7 @@ def app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
     patch.setenv("DMS_ACTOR_USER_ID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
     patch.setenv("DMS_ACTOR_ROLE", "steward")
     patch.setenv("DMS_WAREHOUSE_DB", str(tmp_path_factory.mktemp("lake") / "lake.duckdb"))
+    patch.setenv("DMS_SUITE_FILE", "suite.json")  # a name turns it on, not a digit
     get_settings.cache_clear()
     try:
         yield create_app()

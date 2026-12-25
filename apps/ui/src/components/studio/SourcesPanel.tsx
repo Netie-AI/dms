@@ -26,11 +26,11 @@ const FIELD =
   "mt-1 w-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-sm text-[var(--color-ink)]";
 const LABEL = "block text-xs text-[var(--color-ink-muted)]";
 const HEAD =
-  "text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]";
+  "text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]";
 const PLAIN =
   "border border-[var(--color-line)] px-3 py-1.5 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)] disabled:opacity-50 max-lg:min-h-11";
 const MAIN =
-  "border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-xs font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50 max-lg:min-h-11";
+  "border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1.5 text-xs font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50 max-lg:min-h-11";
 
 type Found = Extract<TestResult, { ok: true }>;
 

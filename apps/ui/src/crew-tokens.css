@@ -1,0 +1,95 @@
+/*
+ * The one Netie look: the tokens Netie Crew uses, copied as they are (crew issue #13).
+ * Every colour, size, radius and shadow the DMS UI draws comes from here, and
+ * src/lib/crewLook.test.ts fails on a colour, size or font that is not in this file.
+ *
+ * Light and dark follow the system. The look switch in the top bar writes
+ * data-look="light" or data-look="dark" on <html> to pin one; without it the system decides.
+ * The dark values are written twice (the system rule and the pinned rule) because CSS
+ * cannot share one block between a media query and an attribute.
+ */
+:root {
+  color-scheme: light dark;
+  /* grounds: flat, a breath of the logo green in them and no more */
+  --ground: #f6f7f6; --sheet: #fff; --lift: #fff; --raise: #f3f5f4; --sink: #fff;
+  --ink: #1a1d1c; --mute: #646b69; --line: #ebedec; --line-2: #d8dcda;
+  --lit-1: #f4f7f6; --lit-2: #dfe6e3; --lit-3: #d5dedb;
+  /* one thin line: --edge round what is raised, --well inside a field */
+  --edge: 0 0 0 1px var(--line-2); --well: inset 0 0 0 1px var(--line-2); --key: #fff;
+  /* one accent. --main is for words and marks, --fill is behind white words */
+  --main: #0d6b5c; --on-main: #fff; --fill: #0d6b5c; --fill-2: #0a5a4d; --on-fill: #fff; --soft: #d9ebe6; --mine: #d9ebe6;
+  /* states: amber needs you, the other two only say good or bad */
+  --ask: #7d4b00; --ask-soft: #fbeed4; --ask-line: #e4c284; --ask-dot: #f5b041;
+  --bad: #a02a2a; --bad-soft: #f9e6e4; --good: #17623e; --good-soft: #dceee3;
+  /* data */
+  --series: #00826a; --series-soft: rgb(0 130 106 / .15); --rule: #9cc4bb;
+  /* glass */
+  --glass: rgb(249 251 250 / .86); --glass-solid: #f6f8f7; --glass-edge: rgb(255 255 255 / .95); --glass-rim: rgb(16 28 24 / .12);
+  --glass-hover: rgb(16 28 24 / .07); --glass-mute: #465250; --glass-blur: blur(12px) saturate(1.7);
+  /* only what floats over the page (a menu, a dialog) has a shadow */
+  --shade-1: 0 0 #0000; --shade-2: 0 0 0 1px var(--line); --shade-3: 0 0 0 1px var(--line-2), 0 12px 32px -8px rgb(20 28 25 / .18);
+  --scrim: rgb(14 24 21 / .3);
+  /* type: 12 small, 13 table, 14 body and section, 15 talk, 20 page, 28 one figure. Nothing else;
+     a field is 16 on a phone so it does not zoom, a phone tab label 11. Weights: 600 page title, big figure, unread;
+     500 names and buttons; 400 the rest */
+  --sans: "Inter Crew", -apple-system, "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif; --show: var(--sans);
+  --s-table: 13px; --s-body: 14px; --s-section: 14px; --s-talk: 15px; --s-page: 20px; --s-hero: 28px;
+  /* shape */
+  --r-work: 6px; --r-control: 7px; --r-lift: 10px; --r-glass: 12px;
+  /* motion: one set (press, open, move), one ease out. Only transform and opacity move */
+  --t-press: 120ms; --t-open: 180ms; --t-page: 240ms; --ease: cubic-bezier(.2, .7, .2, 1);
+  --spring: var(--ease); --bounce: var(--ease);
+}
+
+:root[data-look="light"] {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-look="light"]) {
+    --lit-1: #232928; --lit-2: #161a19; --lit-3: #101413;
+    --ground: #111413; --sheet: #171a19; --lift: #1c201f; --raise: #212524; --sink: #171a19;
+    --ink: #eceeed; --mute: #9aa19f; --line: #262b29; --line-2: #363c3a; --key: #1f2322;
+    --main: #5cc9b2; --on-main: #04211b; --fill: #117564; --fill-2: #14836f; --on-fill: #fff; --soft: #1b322c; --mine: #1b3d34;
+    --ask: #f2c46c; --ask-soft: #2f2613; --ask-line: #63501f; --ask-dot: #f5b041; --bad: #f3a29a; --bad-soft: #3b1f1f; --good: #83d6aa; --good-soft: #17352a;
+    --series: #35a990; --series-soft: rgb(53 169 144 / .24); --rule: #35655a;
+    --glass: rgb(32 37 35 / .86); --glass-solid: #202523; --glass-edge: rgb(255 255 255 / .22); --glass-rim: rgb(255 255 255 / .09);
+    --glass-hover: rgb(255 255 255 / .08); --glass-mute: #b6bebb;
+    --shade-3: 0 0 0 1px var(--line-2), 0 16px 40px -8px rgb(0 0 0 / .6);
+    --scrim: rgb(2 8 6 / .55);
+  }
+}
+
+:root[data-look="dark"] {
+  color-scheme: dark;
+  --lit-1: #232928; --lit-2: #161a19; --lit-3: #101413;
+  --ground: #111413; --sheet: #171a19; --lift: #1c201f; --raise: #212524; --sink: #171a19;
+  --ink: #eceeed; --mute: #9aa19f; --line: #262b29; --line-2: #363c3a; --key: #1f2322;
+  --main: #5cc9b2; --on-main: #04211b; --fill: #117564; --fill-2: #14836f; --on-fill: #fff; --soft: #1b322c; --mine: #1b3d34;
+  --ask: #f2c46c; --ask-soft: #2f2613; --ask-line: #63501f; --ask-dot: #f5b041; --bad: #f3a29a; --bad-soft: #3b1f1f; --good: #83d6aa; --good-soft: #17352a;
+  --series: #35a990; --series-soft: rgb(53 169 144 / .24); --rule: #35655a;
+  --glass: rgb(32 37 35 / .86); --glass-solid: #202523; --glass-edge: rgb(255 255 255 / .22); --glass-rim: rgb(255 255 255 / .09);
+  --glass-hover: rgb(255 255 255 / .08); --glass-mute: #b6bebb;
+  --shade-3: 0 0 0 1px var(--line-2), 0 16px 40px -8px rgb(0 0 0 / .6);
+  --scrim: rgb(2 8 6 / .55);
+}
+
+/* Inter, self-hosted from @fontsource-variable/inter (OFL-1.1; the licence ships beside the
+   font files in the build as assets/Inter-OFL.txt). No CDN. */
+@font-face {
+  font-family: "Inter Crew";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../node_modules/@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Inter Crew";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}

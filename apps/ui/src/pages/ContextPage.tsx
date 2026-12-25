@@ -58,10 +58,10 @@ export function ContextPage() {
   return (
     <div className="biz h-full overflow-y-auto">
       <div className="mx-auto max-w-6xl px-4 py-7 lg:px-10 lg:py-12">
-        <h1 className="max-w-[22ch] text-[2rem] leading-[1.08] font-bold tracking-[-0.02em] text-balance lg:text-[3.1rem]">
+        <h1 className="max-w-[28ch] text-page font-semibold text-balance">
           The same AI, before and after it knows your business
         </h1>
-        {!activeSpaceId ? <p className="mt-4 text-[17px]">Choose a Space at the top of the screen to begin.</p> : null}
+        {!activeSpaceId ? <p className="mt-4 text-base">Choose a Space at the top of the screen to begin.</p> : null}
         {error ? <p className="mt-4 text-[var(--biz-bad)]" role="alert">{error}</p> : null}
         {activeSpaceId ? (
           <form onSubmit={(e: FormEvent) => { e.preventDefault(); void run(question); }} className="biz-sheet mt-7">
@@ -81,12 +81,12 @@ export function ContextPage() {
         {asked && without && withIt ? (
           <section aria-label="Two answers" className="mt-4 grid gap-4 lg:grid-cols-2">
             <div className="biz-sheet" data-testid="without">
-              <h2 className="text-lg font-bold">Without your context</h2>
+              <h2 className="text-sm font-medium">Without your context</h2>
               <p className="mt-1 mb-4 text-sm text-[var(--biz-soft)]">Sees table and column names, and can run queries.</p>
               <AnswerBlock side={without} waiting="Guessing its way through" />
             </div>
             <div className="biz-sheet" data-testid="with">
-              <h2 className="text-lg font-bold">With your context</h2>
+              <h2 className="text-sm font-medium">With your context</h2>
               <p className="mt-1 mb-4 text-sm text-[var(--biz-soft)]">Also knows your definitions, spellings and how tables join.</p>
               <AnswerBlock side={withIt} waiting="Checking your definitions" />
               {withIt.state === "done" && (read.length || spelled.length) ? (
@@ -116,8 +116,8 @@ function Knows({ map, used, labels }: { map: ContextMap; used: Set<string>; labe
   const key = new Map(map.tables.map((t) => [t.name.toLowerCase(), t.name]));
   return (
     <section className="mt-12">
-      <h2 className="text-2xl font-bold">What the AI knows about this business</h2>
-      <p className="mt-2 max-w-prose text-[17px] leading-relaxed">
+      <h2 className="text-page font-semibold">What the AI knows about this business</h2>
+      <p className="mt-2 max-w-prose text-base leading-relaxed">
         {map.tables.length} tables, {map.links.length} links between them, {map.terms.length} definitions and {map.spellings.length} sets of spellings.
         {used.size ? " The tables behind your last answer are filled in." : " Pick a table to look inside."}
       </p>
@@ -172,11 +172,11 @@ function Knows({ map, used, labels }: { map: ContextMap; used: Set<string>; labe
 function Terms({ map }: { map: ContextMap }) {
   return (
     <div>
-      <h3 className="text-lg font-bold">Definitions</h3>
+      <h3 className="text-sm font-medium">Definitions</h3>
       {map.terms.length ? (
         <dl className="mt-3 space-y-3 text-[15px]">{map.terms.map((t, i) => <div key={i}><dt className="font-semibold">{t.name}</dt><dd className="leading-snug text-[var(--biz-soft)]">{t.text}</dd></div>)}</dl>
       ) : <p className="mt-2 text-[15px] text-[var(--biz-soft)]">None yet. Add a sheet with two columns, a word and what it means here, and the AI follows it.</p>}
-      {map.spellings.length ? <h3 className="mt-6 text-lg font-bold">Written more than one way</h3> : null}
+      {map.spellings.length ? <h3 className="mt-6 text-sm font-medium">Written more than one way</h3> : null}
       <ul className="mt-2 space-y-1 text-[15px] text-[var(--biz-soft)]">{map.spellings.map((s, i) => <li key={i}>{s.values.join(", ")}</li>)}</ul>
     </div>
   );
@@ -188,7 +188,7 @@ function Inside({ table, map, labels }: { table: MapTable; map: ContextMap; labe
   const joins = map.links.filter((l) => same(l.from, table.name) || same(l.to, table.name));
   return (
     <div>
-      <h3 className="text-lg font-bold">{labels.get(table.name)}</h3>
+      <h3 className="text-sm font-medium">{labels.get(table.name)}</h3>
       <p className="text-sm text-[var(--biz-soft)]">{table.rows.toLocaleString("en-MY")} rows</p>
       {joins.length ? <p className="mt-3 text-[15px]">Links to {joins.map((l) => names.get((same(l.from, table.name) ? l.to : l.from).toLowerCase())).join(", ")}</p> : null}
       <ul className="mt-3 space-y-2 text-[15px]">

@@ -93,9 +93,12 @@ test.describe("STREAM-STAGES-01 demo Space", () => {
     await expect(page.locator("option", { hasText: "Finance" })).toBeAttached();
     await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
     await expect(page.getByTestId("ask-stages")).toBeVisible();
-    await expect(page.getByText("Retrieve")).toBeVisible();
-    await expect(page.getByText("Generate")).toBeVisible();
+    // Crew issue #13: the line says the step it is on; every step is in the folded list under it.
+    await expect(page.getByTestId("ask-stage").filter({ hasText: "Retrieve" })).toBeAttached();
+    await expect(page.getByTestId("ask-stage").filter({ hasText: "Generate" })).toBeAttached();
+    await expect(page.getByTestId("ask-now")).toBeVisible();
     await expect(page.getByTestId("ask-stages-cancel")).toBeVisible();
+    await expect(page.getByTestId("ask-stages-cancel")).toHaveText("Stop");
     expect(askHeaders["x-dms-ask-id"] || askHeaders["X-Dms-Ask-Id"]).toBeTruthy();
     await page.getByTestId("ask-stages-cancel").click();
     await expect(page.getByText("Cancelled.")).toBeVisible();

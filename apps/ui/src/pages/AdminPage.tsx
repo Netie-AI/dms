@@ -62,7 +62,7 @@ export function AdminPage() {
             <div className="overflow-x-auto border border-[var(--color-line)] bg-[var(--color-surface)]/60">
               <table className="w-full text-left text-sm">
                 <thead>
-                  <tr className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+                  <tr className="text-xs uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
                     <th className="px-3 py-2 font-semibold">Email</th>
                     <th className="px-3 py-2 font-semibold">Name</th>
                     <th className="px-3 py-2 font-semibold">Role</th>
@@ -121,7 +121,7 @@ export function AdminPage() {
             <div className="overflow-x-auto border border-[var(--color-line)] bg-[var(--color-surface)]/60">
               <table className="w-full text-left text-sm">
                 <thead>
-                  <tr className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+                  <tr className="text-xs uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
                     <th className="px-3 py-2 font-semibold">Principal</th>
                     <th className="px-3 py-2 font-semibold">Kind</th>
                     <th className="px-3 py-2 font-semibold">Resource</th>
@@ -135,7 +135,7 @@ export function AdminPage() {
                       <td className="px-3 py-1.5 text-xs text-[var(--color-ink-muted)]">
                         {g.principal_kind}
                       </td>
-                      <td className="px-3 py-1.5 font-mono text-[11px]">
+                      <td className="px-3 py-1.5 font-mono text-xs">
                         {g.resource_kind}:{g.resource_id.slice(0, 8)}…
                       </td>
                       <td className="px-3 py-1.5 text-xs">

@@ -192,20 +192,20 @@ export function LeftNav() {
   const content = (
     <>
       <div className="border-b border-[var(--color-line)] px-4 py-4">
-        <p className="font-[family-name:var(--font-display)] text-xl font-semibold tracking-tight text-[var(--color-ink)]">
+        <p className="text-sm font-medium text-[var(--color-ink)]">
           netie
         </p>
-        <p className="mt-0.5 text-[11px] font-medium uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+        <p className="mt-0.5 text-xs font-medium uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
           DMS
         </p>
-        <p className="mt-1 text-[10px] text-[var(--color-accent)]">
+        <p className="mt-1 text-xs text-[var(--color-accent)]">
           {productMode === "cream" ? "Ask mode" : "Operate mode"}
         </p>
       </div>
       <div className="flex flex-1 flex-col gap-3 p-2">
         {visible.map((group) => (
           <div key={group.title}>
-            <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-[var(--color-ink-muted)]">
+            <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-ink-muted)]">
               {group.title}
             </p>
             <ul className="flex flex-col gap-0.5">
@@ -245,14 +245,14 @@ export function LeftNav() {
             ))}
           </select>
           {role !== "admin" && (
-            <p className="mt-2 text-[10px] leading-snug text-[var(--color-ink-muted)]">
+            <p className="mt-2 text-xs leading-snug text-[var(--color-ink-muted)]">
               Admin is hidden for the {role} role.
             </p>
           )}
         </div>
       )}
       {productMode === "graphite" && role !== "admin" && (
-        <p className="hidden border-t border-[var(--color-line)] px-3 py-2 text-[10px] leading-snug text-[var(--color-ink-muted)] lg:block">
+        <p className="hidden border-t border-[var(--color-line)] px-3 py-2 text-xs leading-snug text-[var(--color-ink-muted)] lg:block">
           Admin is hidden for the {role} role.
         </p>
       )}
@@ -277,7 +277,7 @@ export function LeftNav() {
         type="button"
         data-testid="left-nav-backdrop"
         aria-label="Dismiss menu"
-        className="fixed inset-0 top-12 z-30 bg-black/40 lg:hidden"
+        className="fixed inset-0 top-12 z-30 bg-[var(--color-scrim)] lg:hidden"
         onClick={closeNavDrawer}
       />
       {/* Below lg the open nav is a modal dialog around the Primary landmark (role=dialog is not a
