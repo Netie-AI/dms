@@ -11,7 +11,7 @@ if [ ! -s "$R/questions.json" ]; then
 select json_agg(q) from (
   select question, space_id from (
     select distinct on (question) question, space_id, asked_at from dms.ask_audit
-    where abstain_reason is null and row_count > 0 and space_id is not null
+    where badge = 'validated' and row_count > 0 and space_id is not null
     order by question, asked_at desc
   ) d order by asked_at desc limit 3
 ) q
