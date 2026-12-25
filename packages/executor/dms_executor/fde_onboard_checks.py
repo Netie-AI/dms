@@ -411,7 +411,8 @@ def _whole_row(root: exp.Expression, columns: Mapping[str, Sequence[str]]) -> bo
         query = col.find_ancestor(exp.Select)
         if col.table or query is None:
             continue
-        joined = [query.args.get("from"), *(query.args.get("joins") or [])]
+        start = query.args.get("from") or query.args.get("from_")
+        joined = [start, *(query.args.get("joins") or [])]
         sources = {
             s.this.alias_or_name.casefold(): s.this
             for s in joined
