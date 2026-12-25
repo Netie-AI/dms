@@ -18,6 +18,7 @@ PORT=${PORT:-8080}
 BACKUP_ROOT=${BACKUP_ROOT:-/mnt/cache/netie-apps/backups}
 OLD_HEAD=${OLD_HEAD:-0019_onto_things}
 FAIL_CHECK=${FAIL_CHECK:-0} # 1 = pretend a check failed, to rehearse the rollback
+# FAIL_DOWNGRADE=1 rehearses the other way back: the dms schema from the dump.
 
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { say "STOP: $*"; exit 1; }
@@ -78,7 +79,7 @@ rollback() { # rollback DIR
   dc stop "$SERVICE" >/dev/null 2>&1 || true
   if [ "$(version)" != "$OLD_HEAD" ]; then
     say "ROLLBACK: database back to $OLD_HEAD (drops only what the new release added)"
-    if ! docker run --rm --network "$NET" --env-file "$ENVFILE" -w /app --entrypoint python "$new" -c \
+    if [ "${FAIL_DOWNGRADE:-0}" = 1 ] || ! docker run --rm --network "$NET" --env-file "$ENVFILE" -w /app --entrypoint python "$new" -c \
       "from alembic import command; from alembic.config import Config; command.downgrade(Config('alembic.ini'), '$OLD_HEAD')" \
       >"$B/downgrade.log" 2>&1; then
       say "ROLLBACK: downgrade failed, restoring the dms schema from the dump"
