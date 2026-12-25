@@ -16,6 +16,7 @@ _FLAGS = (
     "DMS_SKILLS",
     "DMS_SKILL_RUNNER",
     "DMS_ESTATE_CATALOG",
+    "DMS_SUITE_FILE",
 )
 
 
@@ -52,6 +53,7 @@ def test_features_default_off(monkeypatch) -> None:
         "skills": False,
         "skill_runner": False,
         "estate_catalog": False,
+        "suite": False,
     }
 
 
@@ -86,6 +88,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "skills": False,
         "skill_runner": False,
         "estate_catalog": False,
+        "suite": False,
     }
 
 
@@ -113,6 +116,7 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_SKILLS="1",
         DMS_SKILL_RUNNER="1",
         DMS_ESTATE_CATALOG="1",
+        DMS_SUITE_FILE="suite.json",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -129,4 +133,5 @@ def test_features_digit_one(monkeypatch) -> None:
         "skills": True,
         "skill_runner": True,
         "estate_catalog": True,
+        "suite": True,
     }

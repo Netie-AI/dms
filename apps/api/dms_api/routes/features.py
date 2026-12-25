@@ -17,7 +17,7 @@ from dms_core.skills.flag import enabled as skills_enabled
 from dms_core.skills.runner import enabled as skill_runner_enabled
 from fastapi import APIRouter
 
-from dms_api.routes import catalog, feedback
+from dms_api.routes import catalog, feedback, suite
 
 router = APIRouter(prefix="/v1/features", tags=["features"])
 
@@ -52,4 +52,6 @@ def read_features() -> dict[str, bool]:
         "skills": skills_enabled(),
         "skill_runner": skill_runner_enabled(),
         "estate_catalog": catalog.enabled(),
+        # APP-SWITCHER-01: on when DMS_SUITE_FILE names a file, not by the digit 1.
+        "suite": suite.enabled(),
     }

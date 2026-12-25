@@ -324,6 +324,7 @@ RULES: dict[str, Rule] = {
     "auth_sso.oidc_start": _LOGIN,
     "auth_sso.oidc_callback": _LOGIN,
     "freeroute.freeroute_providers": _open("names of model providers"),
+    "suite.read_suite": _open("names and addresses of the other Netie apps, by role"),
     "trust.trust_summary": _open("benchmark counts, no customer data"),
     "trust.trust_run": _open("benchmark outcomes, no question and no SQL"),
     "insights.insights_law": _open("the engine's fixed rules text"),
