@@ -38,6 +38,8 @@ ENV = {
 }
 PERSON = "lead_same"
 PUSH, HERE, STOP = "push", "here", "stop"
+#: A median or a continuous percentile. PostgreSQL has the aggregate, the others do not.
+MIDDLE = {"postgresql": PUSH, "*": HERE}
 
 
 @dataclass(frozen=True)
@@ -211,15 +213,15 @@ IDIOMS: list[Idiom] = [
     _a("standard deviation", "ROUND(STDDEV(amount), 4)"),
     _a("variance of one row", "VARIANCE(amount)", tail=" WHERE id = 1"),
     _a("sum of nothing", "SUM(amount)", tail=" WHERE id < 0"),
-    _a("median", "MEDIAN(qty)", HERE),
-    _a("median with a filter", "MEDIAN(score)", HERE, tail=" WHERE opened >= '2024-01-01'"),
-    _a("quantile_cont", "quantile_cont(score, 0.9)", HERE),
+    _a("median", "MEDIAN(qty)", MIDDLE),
+    _a("median with a filter", "MEDIAN(score)", MIDDLE, tail=" WHERE opened >= '2024-01-01'"),
+    _a("quantile_cont", "quantile_cont(score, 0.9)", MIDDLE),
     _a("arg_max", "arg_max(id, amount * 1000 + id)", HERE),
     Idiom(
         "median by group",
         f"SELECT customer_id, MEDIAN(date_diff('hour', opened, closed)) AS m FROM {T} "
         "GROUP BY customer_id ORDER BY customer_id",
-        HERE,
+        MIDDLE,
     ),
     _a("bool_and", "bool_and(amount > -5)", HERE),
     # -- text
@@ -304,7 +306,7 @@ IDIOMS: list[Idiom] = [
         "left join, no match, median",
         f"SELECT MEDIAN(t.qty) AS n FROM {T} t LEFT JOIN erp.customers c "
         "ON t.customer_id = c.id WHERE c.id IS NULL",
-        HERE,
+        MIDDLE,
     ),
     Idiom(
         "common table expression",
@@ -314,7 +316,7 @@ IDIOMS: list[Idiom] = [
     Idiom(
         "median over a subquery",
         f"SELECT MEDIAN(h) AS v FROM (SELECT date_diff('hour', opened, closed) AS h FROM {T}) q",
-        HERE,
+        MIDDLE,
     ),
     Idiom(
         "row_number",
@@ -404,7 +406,7 @@ EXTRAS: dict[str, tuple[list[tuple[str, str, str]], list[tuple[Any, ...]], list[
                 "SELECT date_trunc('month', began) AS m, "
                 "MEDIAN(date_diff('minute', began, ended)) AS v "
                 "FROM erp.extras GROUP BY 1 ORDER BY 1",
-                HERE,
+                MIDDLE,
             ),
             Idiom(
                 "enum label",
