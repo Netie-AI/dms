@@ -23,7 +23,8 @@ say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { say "STOP: $*"; exit 1; }
 DB=$(sed -n 's#^DATABASE_URL=.*@[^/]*/\([^?"'\'']*\).*#\1#p' "$ENVFILE" | head -1)
 [ -n "$DB" ] || die "no database name in DATABASE_URL"
-psql_() { docker exec -i "$PGC" psql -U postgres -d "$DB" -AtX -v ON_ERROR_STOP=1 "$@"; }
+PGSU=$(docker exec "$PGC" printenv POSTGRES_USER 2>/dev/null || echo postgres)
+psql_() { docker exec -i "$PGC" psql -U "$PGSU" -d "$DB" -AtX -v ON_ERROR_STOP=1 "$@"; }
 dc() { docker compose -f "$COMPOSE" "$@"; }
 
 counts() { # one "table|rows" line for every table in schema dms
@@ -81,7 +82,7 @@ rollback() { # rollback DIR
       "from alembic import command; from alembic.config import Config; command.downgrade(Config('alembic.ini'), '$OLD_HEAD')" \
       >"$B/downgrade.log" 2>&1; then
       say "ROLLBACK: downgrade failed, restoring the dms schema from the dump"
-      docker exec -i "$PGC" pg_restore -U postgres -d "$DB" -n dms --clean --if-exists --single-transaction <"$B/dms.dump"
+      docker exec -i "$PGC" pg_restore -U "$PGSU" -d "$DB" -n dms --clean --if-exists --single-transaction <"$B/dms.dump"
       psql_ -c "DROP TABLE IF EXISTS dms.sso_sessions" >/dev/null
     fi
   fi
@@ -134,7 +135,7 @@ STOPPED=1
 T0=$(date +%s)
 dc stop "$SERVICE" >/dev/null 2>&1
 counts >"$B/counts"
-docker exec "$PGC" pg_dump -U postgres -Fc "$DB" >"$B/dms.dump"
+docker exec "$PGC" pg_dump -U "$PGSU" -Fc "$DB" >"$B/dms.dump"
 docker exec -i "$PGC" pg_restore -l <"$B/dms.dump" >/dev/null || die "the dump does not read back"
 tar -C "$SVC" -cf "$B/svc.tar" .
 tar -C "$LAKE" -cf "$B/lake.tar" .

@@ -30,24 +30,29 @@ for f in dms cortex; do
   sed -E -e 's#^((NETIE_)?DATABASE_URL=[^@]*@)[^/]*/#\1127.0.0.1:15499/#' \
     -e 's#^VALKEY_URL=.*#VALKEY_URL=#' "$LIVE/secrets/$f.env" >"$R/secrets/$f.env"
 done
-printf 'POSTGRES_PASSWORD=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$R/secrets/pg.env"
+SU=$(docker exec netie-pg18 printenv POSTGRES_USER)
+{
+  printf 'POSTGRES_USER=%s\n' "$SU"
+  printf 'POSTGRES_PASSWORD=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  echo 'PGDATA=/var/lib/postgresql/data'
+  echo 'PGPORT=15499'
+} >"$R/secrets/pg.env"
+chown 1200:1200 "$R/pg"
 
-docker run -d --name rehearse-dms-pg --network "$NET" --env-file "$R/secrets/pg.env" \
+docker run -d --name rehearse-dms-pg --network "$NET" --user 1200:1200 --env-file "$R/secrets/pg.env" \
   -v "$R/pg:/var/lib/postgresql" "$(docker inspect -f '{{.Config.Image}}' netie-pg18)" \
   postgres -c listen_addresses=127.0.0.1 -c port=15499 >/dev/null
 for _ in $(seq 1 60); do
-  docker exec rehearse-dms-pg pg_isready -q -h 127.0.0.1 -p 15499 && break
+  docker exec rehearse-dms-pg pg_isready -q -h 127.0.0.1 && break
   sleep 2
 done
-export PGPORT=15499
-
 name() { sed -n "s#^$2=[^@]*@[^/]*/\([^?\"']*\).*#\1#p" "$1" | head -1; }
 user() { sed -n "s#^$2=[^/]*//\([^:@]*\).*#\1#p" "$1" | head -1; }
-into() { docker exec -i -e PGPORT=15499 rehearse-dms-pg psql -U postgres -q "$@"; }
+into() { docker exec -i rehearse-dms-pg psql -U "$SU" -d postgres -q "$@"; }
 
 U=$(user "$LIVE/secrets/dms.env" DATABASE_URL)
 CU=$(user "$LIVE/secrets/cortex.env" NETIE_DATABASE_URL)
-docker exec netie-pg18 pg_dumpall -U postgres --globals-only |
+docker exec netie-pg18 pg_dumpall -U "$SU" --globals-only |
   awk -v a="$U" -v b="${CU:-$U}" '/^(CREATE|ALTER) ROLE|^GRANT/ {
     l = $0; gsub(/"/, "", l); split(l, w, /[ ;]+/); r = (w[1] == "GRANT") ? w[2] : w[3]
     if (r == a || r == b || r ~ /^dms_/) print }' >"$R/globals.sql"
@@ -61,14 +66,14 @@ for pair in "dms.env DATABASE_URL" "cortex.env NETIE_DATABASE_URL"; do
   [ -n "$db" ] || continue
   case " $done_ " in *" $db "*) continue ;; esac
   done_="$done_ $db"
-  owner=$(docker exec netie-pg18 psql -U postgres -AtXc \
+  owner=$(docker exec netie-pg18 psql -U "$SU" -d postgres -AtXc \
     "select pg_get_userbyid(datdba) from pg_database where datname = '$db'")
-  into -c "select 1" >/dev/null
   into -c "create role \"$owner\"" >/dev/null 2>&1 || true
+  into -c "drop database if exists \"$db\"" >/dev/null 2>&1 || true
   into -c "create database \"$db\" owner \"$owner\"" >/dev/null
-  docker exec netie-pg18 pg_dump -U postgres -Fc "$db" |
-    docker exec -i -e PGPORT=15499 rehearse-dms-pg pg_restore -U postgres -d "$db" --exit-on-error
-  echo "database copied: $(docker exec -e PGPORT=15499 rehearse-dms-pg psql -U postgres -d "$db" -AtXc \
+  docker exec netie-pg18 pg_dump -U "$SU" -Fc "$db" |
+    docker exec -i rehearse-dms-pg pg_restore -U "$SU" -d "$db" --exit-on-error
+  echo "database copied: $(docker exec rehearse-dms-pg psql -U "$SU" -d "$db" -AtXc \
     "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')") tables"
 done
 
