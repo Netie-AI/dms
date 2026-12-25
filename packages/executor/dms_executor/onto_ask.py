@@ -20,6 +20,7 @@ fall-back to free SQL, to inferred keys or to the demo ontology.
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
@@ -62,6 +63,35 @@ DATE_BUCKETS = (exp.DateTrunc, exp.TimestampTrunc)
 TIE_LOOK = 50
 
 
+def rest_as_before() -> bool:
+    """``DMS_ONTO_ASK_REST=1``: what is confirmed answers first, the rest goes to the old lanes.
+
+    For a DMS that already answers people. Off, a question past what is confirmed is refused.
+    On, it is handed on, and the answer says that no confirmed definition stood behind it.
+    """
+    return os.environ.get("DMS_ONTO_ASK_REST") == "1"
+
+
+#: Refusals that mean "nobody confirmed this yet". A plan that does not hold, an ontology that
+#: cannot be read and a link that is unclear stay refusals: those are faults, not gaps.
+_GAPS = frozenset({NO_ONTOLOGY, NO_MEASURE, NO_LINK, NO_OBJECT})
+NOT_CONFIRMED_LINE = (
+    "This rests on the data itself. Your company has not confirmed a definition for it yet."
+)
+
+
+def say_not_confirmed(env: dict[str, Any], refused: Mapping[str, Any]) -> dict[str, Any]:
+    """An answer of an old lane, marked: which gap it went round. The figures are untouched."""
+    env["text"] = f"{str(env.get('text') or '').rstrip()}\n\n{NOT_CONFIRMED_LINE}"
+    env["assumptions"] = [
+        *(env.get("assumptions") or []),
+        f"not_confirmed:{refused['abstain_reason']}",
+    ]
+    if refused.get("not_confirmed") is not None:
+        env["not_confirmed"] = refused["not_confirmed"]
+    return env
+
+
 def take_onto_ask(
     question: str,
     *,
@@ -72,8 +102,12 @@ def take_onto_ask(
     session_id: str | None,
     chat: pp.Chat | None = None,
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
+    handed_on: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """The envelope, or None when this lane does not own the question."""
+    """The envelope, or None when this lane does not own the question.
+
+    ``handed_on`` gets the refusal that was not given, when ``rest_as_before`` passes it on.
+    """
     if not enabled():
         return None
     from dms_executor.demo_grants import is_demo_space
@@ -92,6 +126,9 @@ def take_onto_ask(
     )
     # Every reply of this lane says so, refusals too: nothing after it may offer another.
     env["plan_origin"] = PLAN_ORIGIN
+    if handed_on is not None and rest_as_before() and env.get("abstain_reason") in _GAPS:
+        handed_on.append(env)
+        return None
     return env
 
 

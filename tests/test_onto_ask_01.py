@@ -59,6 +59,60 @@ def test_nothing_confirmed_is_said_before_any_model_call(shop: Any) -> None:
     assert rig.model.sent == []
 
 
+def test_with_rest_a_space_moves_over_only_when_something_is_confirmed(
+    shop: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, company, space = shop
+    other = rig.land(logistics())
+    rig.seed(company, space)
+    _script(rig, SALES)
+    monkeypatch.setenv("DMS_ONTO_ASK_REST", "1")
+    assert rig.ask(SALES.text, space).get("plan_origin") == "ontology_plan"
+    # Nothing confirmed there: the next lane is asked. The rig has no model for it, so it is
+    # caught at its door.
+    went: list[str | None] = []
+
+    def plain(question: str, **kw: Any) -> None:
+        went.append(kw["space_id"])
+        raise LookupError("the old lane was asked")
+
+    monkeypatch.setattr("dms_executor.plain_path.take_plain", plain)
+    with pytest.raises((AssertionError, LookupError), match="the old lane was asked"):
+        rig.ask(SALES.text, other)
+    assert len(went) == 1
+    monkeypatch.setenv("DMS_ONTO_ASK_REST", "true")
+    _refused(rig.ask(SALES.text, other), "no_confirmed_ontology")
+
+
+def test_with_rest_a_gap_goes_to_the_old_lane_and_the_answer_says_so(
+    shop: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, company, space = shop
+    rig.seed(company, space)
+    gap = next(q for q in company.questions if "average order value" in q.text)
+    _script(rig, SALES, gap)
+    monkeypatch.setenv("DMS_ONTO_ASK_REST", "1")
+    sure = rig.ask(SALES.text, space)
+    assert "not confirmed a definition" not in sure["text"]
+    old: list[dict[str, Any]] = []
+
+    def plain(question: str, **_kw: Any) -> dict[str, Any]:
+        env = {k: v for k, v in sure.items() if k not in ("plan_origin", "not_confirmed")}
+        old.append({**env, "assumptions": list(env.get("assumptions") or [])})
+        return dict(old[-1])
+
+    monkeypatch.setattr("dms_executor.plain_path.take_plain", plain)
+    env = rig.ask(gap.text, space)
+    assert_envelope_valid(env)
+    assert len(old) == 1 and env["rows"] == sure["rows"] and not env["abstained"]
+    assert env["text"].endswith("Your company has not confirmed a definition for it yet.")
+    assert "not_confirmed:no_declared_measure" in env["assumptions"]
+    # The old lane has nothing either: the reply that names the gap is the useful one.
+    refused = rig.ask("nothing", space)
+    monkeypatch.setattr("dms_executor.plain_path.take_plain", lambda q, **_k: dict(refused))
+    _refused(rig.ask(gap.text, space), "no_declared_measure")
+
+
 def test_another_spaces_ontology_is_not_ours(shop: Any) -> None:
     rig, company, space = shop
     other = rig.land(logistics())

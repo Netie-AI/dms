@@ -138,3 +138,13 @@ def test_lab_companies_serve_no_wrong_link(company, monkeypatch):
     for variant in ("declared", "nokeys", "lies"):
         result = onto_lab.score(company, variant, True)
         assert result["wrong_served"] == [], (company, variant)
+
+
+def test_a_word_inside_a_glued_landed_name_is_not_a_link(tmp_path, monkeypatch):
+    """A connector lands ``SalesVisits`` as ``public_salesvisits``: "sales" is not its name."""
+    tables = {
+        "public_salesvisits": "SELECT i AS visit_id, 'n' || i AS note FROM range(1, 41) t(i)",
+        "public_orders": 'SELECT i AS order_id, 1 + i % 8 AS "salesRepId" FROM range(1, 61) t(i)',
+    }
+    _, served = _derive(tmp_path, tables, monkeypatch=monkeypatch)
+    assert not [s for s in served if s[1] == "salesRepId"]

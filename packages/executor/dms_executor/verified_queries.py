@@ -1388,7 +1388,8 @@ def run_gated_sql(
     """Model SQL gates, then one read-only run. No feature flag of its own.
 
     ``validate_compiled_sql`` is the grant, hostile, statement-count, and
-    EXPLAIN check. ``run_readonly`` is the read-only execute. A refusal is
+    EXPLAIN check. ``replay_join_reason`` is rule 16 (verified links, no
+    fan-out). ``run_readonly`` is the read-only execute. A refusal is
     ``ValueError`` whose text is that checker code. Rows are masked.
 
     ``model_checks`` is for SQL a caller or a model wrote (RULE-16-CALLER-SQL-01):

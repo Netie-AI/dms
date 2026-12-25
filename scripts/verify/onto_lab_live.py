@@ -274,6 +274,23 @@ def _norm(value: Any) -> Any:
         return text.removesuffix("T00:00:00").casefold()
 
 
+def name_codes(company: Any) -> dict[str, str]:
+    """A dimension row's name and its key say the same thing: name -> key, from the data."""
+    out: dict[str, str] = {}
+    for table in company.tables:
+        heads = [c for c, _ in table.columns]
+        if len(table.pk) != 1:
+            continue
+        key = heads.index(table.pk[0])
+        for i, head in enumerate(heads):
+            names = [str(r[i]).strip().casefold() for r in table.rows if r[i] is not None]
+            if head.casefold().endswith("name") and len(set(names)) == len(table.rows) > 0:
+                out.update(
+                    {n: str(r[key]).casefold() for n, r in zip(names, table.rows, strict=True)}
+                )
+    return out
+
+
 def rows_match(got: list[dict[str, Any]], gold: list[tuple[Any, ...]]) -> bool:
     """Same row count, and each gold column appears as a column of the answer, row-aligned.
 
@@ -315,11 +332,19 @@ def judge(expect: str, gold: list[tuple[Any, ...]] | None, rec: dict[str, Any]) 
 
 
 def report(arms: list[str]) -> None:
+    """Strict is the raw row match. "named" also accepts a name where gold has that row's key."""
     table: dict[str, Any] = {}
+    totals: dict[str, dict[str, int]] = {}
     for name, items in QUESTIONS.items():
+        company = lab.build(name)
         con = duckdb.connect()
-        lab.load_duckdb(con, lab.build(name), "main")
+        lab.load_duckdb(con, company, "main")
         golds = [None if g in (ASK, REFUSE) else con.execute(g).fetchall() for _, g in items]
+        codes = name_codes(company)
+
+        def coded(value: Any, codes: dict[str, str] = codes) -> Any:
+            return codes.get(value.strip().casefold(), value) if isinstance(value, str) else value
+
         for arm in arms:
             answers = load(f"ans-{arm}-{name}.json", {})
             tally: dict[str, int] = {}
@@ -327,14 +352,27 @@ def report(arms: list[str]) -> None:
             for i, (_q, gold_sql) in enumerate(items):
                 if str(i) not in answers:
                     continue
-                verdict = judge(gold_sql, golds[i], answers[str(i)])
+                rec = answers[str(i)]
+                verdict = judge(gold_sql, golds[i], rec)
+                kind = "trap" if gold_sql in (ASK, REFUSE) else "answerable"
+                named = verdict
+                if verdict == "wrong" and kind == "answerable":
+                    rows = [{k: coded(v) for k, v in r.items()} for r in rec["rows"]]
+                    gold = [tuple(coded(v) for v in r) for r in golds[i] or []]
+                    named = "right" if rows_match(rows, gold) else "wrong"
                 tally[verdict] = tally.get(verdict, 0) + 1
                 cases[i] = verdict
+                for key in (f"{arm} strict {kind} {verdict}", f"{arm} named {kind} {named}"):
+                    bucket, _, label = key.rpartition(" ")
+                    totals.setdefault(bucket, {}).setdefault(label, 0)
+                    totals[bucket][label] += 1
             table[f"{arm}:{name}"] = {"tally": tally, "cases": cases}
             print(
                 f"{arm:<5} {name:<10} n {sum(tally.values()):<3} "
                 + " ".join(f"{k} {v}" for k, v in sorted(tally.items()))
             )
+    for bucket, tally in sorted(totals.items()):
+        print(f"total {bucket:<24} " + " ".join(f"{k} {v}" for k, v in sorted(tally.items())))
     save("report.json", table)
 
 

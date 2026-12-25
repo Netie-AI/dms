@@ -62,6 +62,15 @@ many-to-one link (`--max-groups`, default 1). It builds them from the Space onto
 the asks are served from. For each ask it prints the badge, the rendered text, the
 rows, and the oracle rows from the source. They must be equal.
 
+## Large Spaces
+
+Every ask on a Space re-measures its ontology: a key check per object and an orphan
+check per link, read from the landed rows. On a 61-table Space with a 2M-row fact that
+takes about 3.3 s per ask. `DMS_ONTO_VERIFY_MEMO=1` (ONTO-VERIFY-MEMO-01, default off)
+keeps that measurement until a write changes the lake, and then measures again. A link
+that breaks is still refused on the next ask. To size a landing, run
+`python scripts/verify/onto_verify_memo_bench.py --fact-rows <n> --dims <links>`.
+
 ## Not yet on main
 
 - **Grants for a SQL landing.** The grant API (`POST /v1/connect/sources/{id}/grants`,
