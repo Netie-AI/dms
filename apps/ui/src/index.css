@@ -114,7 +114,7 @@ body {
     border-radius: var(--r-control);
   }
 
-  :where(main, aside, dialog, [role="dialog"]) :where(div, section, article, p, ul, ol, pre, details, label, a)[class~="border"] {
+  :where(main, aside, dialog, [role="dialog"]) :where(div, section, article, form, p, ul, ol, pre, details, label, a)[class~="border"] {
     border-radius: var(--r-work);
   }
 
