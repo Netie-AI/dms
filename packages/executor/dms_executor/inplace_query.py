@@ -736,9 +736,10 @@ def _too_many(tables: Sequence[str] = (), why: str = "") -> InplaceQueryError:
         # One source, and a form it does not run with DuckDB's meaning (``same_meaning``).
         return InplaceQueryError(
             "too_many_rows",
-            f"{why} is worked out here, which would read more than {FETCH_CAP:,} rows of "
-            f"{', '.join(tables)}. Filter them, a date range for example, or write it with what "
-            "the database runs itself: COUNT, SUM, AVG, MIN, MAX, ROW_NUMBER, date_diff",
+            f"{why} cannot be worked out on this kind of database with the same meaning, so "
+            f"more than {FETCH_CAP:,} rows of {', '.join(tables)} would have to be read. Filter "
+            "them, a date range for example, or write it with what the database runs itself: "
+            "COUNT, SUM, AVG, MIN, MAX, ROW_NUMBER, date_diff",
         )
     if not tables:
         return InplaceQueryError(
