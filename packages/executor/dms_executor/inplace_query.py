@@ -48,7 +48,7 @@ from dms_core.people_map import (
 from dms_core.pii import Masker
 from sqlglot import exp
 
-from dms_executor import mysql_dialect
+from dms_executor import mysql_dialect, proven_join
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.drivers.limits import STATEMENT_TIMEOUT_S
 from dms_executor.lake_registry import connect_readonly_file, open_lake
@@ -1935,6 +1935,9 @@ def _check_cross_source_joins(
                     existing_pairs.add((child.casefold(), pk_low, parent_name.casefold()))
                 except (KeyError, ValueError):
                     continue
+
+    if proven_join.enabled():
+        proven_join.add_proven_links(sql, onto, catalog)
 
     violations: list[Violation] = []
     for lname, link in onto.links.items():
