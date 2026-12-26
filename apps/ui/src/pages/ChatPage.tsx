@@ -3,12 +3,21 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { AnswerMessage } from "@/components/AnswerMessage";
 import { CreatePanel, type CreateKind } from "@/components/CreatePanel";
 import { InstallHint } from "@/components/InstallHint";
+import { ComposerMenu } from "@/components/slides/ComposerMenu";
+import { StepGlyph } from "@/components/slides/glyphs";
+import { NextSteps } from "@/components/slides/NextSteps";
+import { SlidesStudio, type SlideSeed } from "@/components/slides/SlidesStudio";
+import { isAbstain } from "@/components/studio/abstainReason";
 import { ResultView } from "@/components/studio/ResultView";
 import { ScopeChip } from "@/components/ScopeChip";
 import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { SourcesOpenButton } from "@/components/SourcePanel";
 import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppContext";
-import { useIsLg, useIsNarrowPhone } from "@/lib/viewport";
+import { fetchContextMap } from "@/lib/contextLens";
+import { useFeature } from "@/lib/features";
+import { starters, type Starter } from "@/lib/nextSteps";
+import { useIsLg } from "@/lib/viewport";
+import "@/components/slides/slides.css";
 
 function askedBefore(messages: ChatMessage[], index: number): string {
   for (let i = index - 1; i >= 0; i -= 1) {
@@ -16,6 +25,16 @@ function askedBefore(messages: ChatMessage[], index: number): string {
     if (item.role === "user") return item.text;
   }
   return "";
+}
+
+/** The answers of this chat that a deck can be made of: a figure was given and its query is known. */
+function slideSeeds(messages: ChatMessage[], space: string | null): SlideSeed[] {
+  return messages
+    .map((m, i) => (m.role === "assistant" && !isAbstain(m.envelope) && m.envelope.sql_used && (m.envelope.space_id ?? space) === space
+      ? { question: askedBefore(messages, i), text: m.envelope.text, sql: m.envelope.sql_used }
+      : null))
+    .filter((x): x is SlideSeed => x !== null)
+    .slice(-12);
 }
 
 export function ChatPage() {
@@ -46,11 +65,28 @@ export function ChatPage() {
   } = useApp();
   const isLg = useIsLg();
   const sourcePanelOpen = useSourcePanelOpen();
-  const narrow = useIsNarrowPhone();
   const location = useLocation();
   const navigate = useNavigate();
   const [draft, setDraft] = useState("");
   const [createKind, setCreateKind] = useState<CreateKind | null>(null);
+  const [studio, setStudio] = useState<{ seeds: SlideSeed[]; business: boolean } | null>(null);
+  const [starts, setStarts] = useState<Starter[]>([]);
+  const slidesOn = useFeature("slides");
+  const mapOn = useFeature("context_lens");
+  const businessOn = useFeature("business_view");
+  const spaceId = activeSpace?.id ?? null;
+  const seeds = slideSeeds(messages, spaceId);
+  const makeSlides = (business = false) => {
+    if (spaceId) setStudio({ seeds: business ? [] : seeds, business });
+  };
+  // What a new chat offers comes from the tables of this Space, so it is never a question they cannot answer.
+  useEffect(() => {
+    setStarts([]);
+    if (!mapOn || !spaceId) return;
+    const ctrl = new AbortController();
+    fetchContextMap(spaceId, ctrl.signal).then((m) => setStarts(starters(m.tables))).catch(() => undefined);
+    return () => ctrl.abort();
+  }, [mapOn, spaceId]);
   const closeCreate = useCallback(() => setCreateKind(null), []);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -66,13 +102,13 @@ export function ChatPage() {
   }, []);
   useEffect(() => {
     const el = composerRef.current;
-    if (el) fitComposer(el, draft, !isLg);
+    if (el) fitComposer(el, draft, true);
   }, [draft, isLg, asking, fitComposer]); // `asking` swaps the placeholder, which can wrap
   // A rotation changes the width without changing the draft: the same text wraps to a different
   // number of lines, so the height measured for the old width is wrong (clipped, or too tall).
   useEffect(() => {
     const el = composerRef.current;
-    if (!el || isLg || typeof ResizeObserver === "undefined") return;
+    if (!el || typeof ResizeObserver === "undefined") return;
     let width = el.clientWidth;
     let raf = 0;
     const ro = new ResizeObserver(() => {
@@ -91,16 +127,16 @@ export function ChatPage() {
   }, [isLg, fitComposer]);
 
   useEffect(() => {
-    // Phone: a finished answer is read from its top (badge, then the figure).
+    // A finished answer is read from its top (badge, then the figure).
     // Scrolling to its end put both above the screen on every ask.
     const last = messages[messages.length - 1];
-    if (!isLg && !asking && last?.role === "assistant") {
+    if (!asking && last?.role === "assistant") {
       const answers = scrollRef.current?.querySelectorAll('[data-testid="answer-message"]');
       answers?.[answers.length - 1]?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, askError, asking, askQueueDepth, isLg]);
+  }, [messages, askError, asking, askQueueDepth]);
 
   // Studio hands the selection / buyer-walk question through router state.
   // Consume it once and clear it, so a later back-navigation does not silently
@@ -140,6 +176,15 @@ export function ChatPage() {
     void ask(trimmed);
   };
 
+  // "+ New, Create slides" opens the studio where this deployment has it, else the old panel.
+  const showSlides = createKind === "slides" && slidesOn && seeds.length > 0 && spaceId !== null;
+  useEffect(() => {
+    if (!showSlides) return;
+    setCreateKind(null);
+    setStudio({ seeds, business: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showSlides]);
+
   const empty = messages.length === 0 && !askError;
   const chatWidth = productMode === "cream" ? "max-w-3xl" : "max-w-2xl";
 
@@ -172,7 +217,7 @@ export function ChatPage() {
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-6 max-lg:px-4 max-lg:py-4"
       >
         {empty ? (
-          <div className={`mx-auto ${chatWidth}`}>
+          <div className={`hello mx-auto ${chatWidth}`}>
             <h1 className="font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight text-[var(--color-ink)]">
               {productMode === "cream" ? "Ask your company's data" : "Ask about your data"}
             </h1>
@@ -182,7 +227,7 @@ export function ChatPage() {
                 : "Company-wide data. Pick a Space in the top bar to narrow what a question can see."}
             </p>
             <InstallHint />
-            {productMode === "cream" && (
+            {productMode === "cream" && starts.length === 0 && (
               <p className="mt-2 text-sm text-[var(--color-ink-muted)] max-lg:hidden">
                 If we cannot stand behind a figure, we say so. Open Library, pick a
                 table, Ask about this table. Share the CSV from any answer.
@@ -214,13 +259,30 @@ export function ChatPage() {
                 Sign-in trust is not ready, so a question may not run.
               </p>
             )}
-            {suggestions.length > 0 && (
+            {starts.length > 0 && (
+              <ul className="starts" data-testid="starters" aria-label="Good first questions">
+                {starts.map((x) => (
+                  <li key={x.question}>
+                    <button type="button" className="start" onClick={() => submit(x.question)}>
+                      <b><StepGlyph name={x.icon} /> {x.topic}</b>
+                      <span>{x.question}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {starts.length > 0 && slidesOn && businessOn && (
+              <div className="steps mt-4"><div className="steps__row">
+                <button type="button" className="step step--main" onClick={() => makeSlides(true)}><StepGlyph name="slides" /> Make a business review deck</button>
+              </div></div>
+            )}
+            {suggestions.length > 0 && starts.length === 0 && (
               <p className="mt-8 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
                 Suggested
               </p>
             )}
             <ul className="mt-3 grid gap-2 sm:grid-cols-2">
-              {suggestions.map((q) => (
+              {(starts.length ? [] : suggestions).map((q) => (
                 <li key={q}>
                   <button
                     type="button"
@@ -263,17 +325,18 @@ export function ChatPage() {
               m.role === "user" ? (
                 <div
                   key={m.id}
-                  className="ml-8 border border-[var(--color-line)] bg-[var(--color-paper-2)]/50 px-3 py-2 text-sm"
+                  className="say"
                 >
                   {m.text}
                 </div>
               ) : (
-                <AnswerMessage
-                  key={m.id}
-                  envelope={m.envelope}
-                  question={askedBefore(messages, index)}
-                  seeds={seedsFromMessages(messages)}
-                />
+                <div key={m.id} className="arrive">
+                  <AnswerMessage
+                    envelope={m.envelope}
+                    question={askedBefore(messages, index)}
+                    seeds={seedsFromMessages(messages)}
+                  />
+                </div>
               ),
             )}
             {askError && (
@@ -288,40 +351,26 @@ export function ChatPage() {
                 onCancel={asking ? cancelAsk : undefined}
               />
             ) : null}
-            {suggestions.length > 0 &&
-              latestAnswer?.badge !== "ABSTAIN" &&
-              messages.some((m) => m.role === "assistant") &&
-              !messages.some(
-                (m) => m.role === "assistant" && m.envelope?.plan_origin === "ontology_plan",
-              ) && (
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
-                  Continue
-                </p>
-                <ul
-                  data-testid="continue-chips"
-                  className="mt-2 flex flex-wrap gap-2 max-lg:-mx-4 max-lg:flex-nowrap max-lg:overflow-x-auto max-lg:px-4 max-lg:pb-1"
-                >
-                  {suggestions.slice(0, 4).map((q) => (
-                    <li key={q} className="max-lg:shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => submit(q)}
-                        className="border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] max-lg:whitespace-nowrap"
-                      >
-                        {q}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+            {latestAnswer && !asking && !isAbstain(latestAnswer) && latestAnswer.plan_origin !== "ontology_plan" && (
+              <NextSteps
+                question={askedBefore(messages, messages.length)}
+                envelope={latestAnswer}
+                offered={suggestions}
+                onSlides={() => {
+                  const last = seeds.at(-1);
+                  if (spaceId && last) setStudio({ seeds: [last], business: false });
+                }}
+              />
             )}
             <div ref={bottomRef} />
           </div>
         )}
       </div>
 
-      {createKind && (
+      {studio && spaceId && (
+        <SlidesStudio spaceId={spaceId} seeds={studio.seeds} business={studio.business} onClose={() => setStudio(null)} />
+      )}
+      {createKind && !showSlides && (
         <CreatePanel
           kind={createKind}
           answer={latestAnswer}
@@ -336,7 +385,14 @@ export function ChatPage() {
       <div className="shrink-0 border-t border-[var(--color-line)] bg-[var(--color-panel)]/80 px-4 py-3 max-lg:py-2 max-lg:short:py-1">
         <div className={`mx-auto flex ${chatWidth} flex-col gap-2`}>
           {/* Desktop: the chip spans the composer. Phone: the top bar names the Space and Sources carries the count. */}
-          {isLg && <ScopeChip />}
+          {(isLg || (slidesOn && spaceId && seeds.length > 1)) && (
+            <div className="scope">
+              {isLg && <ScopeChip />}
+              {slidesOn && spaceId && seeds.length > 1 && !asking && (
+                <button type="button" className="step step--main pop" onClick={() => makeSlides()} data-testid="chat-slides"><StepGlyph name="slides" /> Slides from {seeds.length} answers</button>
+              )}
+            </div>
+          )}
           {composerPaused && composerPauseReason && (
             <p className="border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-sm text-[var(--color-warn)]">
               {composerPauseReason}
@@ -349,12 +405,20 @@ export function ChatPage() {
             </p>
           )}
           <form
-            className="flex gap-2 max-lg:gap-1.5"
+            className="box"
             onSubmit={(e) => {
               e.preventDefault();
               if (draft.trim()) submit(draft.trim());
             }}
           >
+            <ComposerMenu
+              slides={slidesOn && spaceId !== null}
+              answers={seeds.length}
+              business={businessOn}
+              onSlides={() => makeSlides()}
+              onReview={() => makeSlides(true)}
+              onNew={messages.length ? clearThread : undefined}
+            />
             <textarea
               ref={composerRef}
               value={draft}
@@ -370,24 +434,22 @@ export function ChatPage() {
               placeholder={
                 isLg
                   ? asking
-                    ? "Type next question — it will queue…"
-                    : "Ask about your data… (Shift+Enter for newline)"
+                    ? "Type the next question. It waits its turn"
+                    : "Ask about your data"
                   : asking
-                    ? "Next question…"
-                    : narrow
-                      ? "Ask a question…"
-                      : "Ask about your data…"
+                    ? "Next question"
+                    : "Ask about your data"
               }
               aria-label={isLg ? undefined : "Ask about your data"}
               enterKeyHint="send"
-              rows={isLg ? 2 : 1}
-              className="min-h-[2.75rem] min-w-0 flex-1 resize-y border max-lg:resize-none border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-ink)] caret-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)] max-lg:px-2.5"
+              rows={1}
+              className="caret-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]"
             />
             {!isLg && !sourcePanelOpen && <SourcesOpenButton />}
             <button
               type="submit"
               disabled={!draft.trim()}
-              className="h-11 shrink-0 self-end bg-[var(--color-accent)] px-4 max-lg:px-3 text-sm font-medium text-[var(--color-on-accent)] disabled:opacity-50"
+              className="step step--main"
             >
               {asking ? "Queue" : "Ask"}
             </button>

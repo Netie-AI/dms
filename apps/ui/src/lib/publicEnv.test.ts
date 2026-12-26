@@ -95,13 +95,15 @@ describe("env.js writer", () => {
     );
   }
 
-  function write(value: string | undefined): string {
+  function write(value: string | undefined, crew?: string): string {
     const dir = mkdtempSync(join(tmpdir(), "dms-envjs-"));
     const out = join(dir, "env.js");
     const env: NodeJS.ProcessEnv = { ...process.env, DMS_ENVJS_OUT: out };
     delete env.DMS_ENVJS_LIB;
     if (value === undefined) delete env.DMS_API_BASE;
     else env.DMS_API_BASE = value;
+    if (crew === undefined) delete env.DMS_CREW_URL;
+    else env.DMS_CREW_URL = crew;
     try {
       execFileSync("sh", [script], { env });
       return readFileSync(out, "utf8");
@@ -121,10 +123,10 @@ describe("env.js writer", () => {
     expect(quote("a</script>&b")).toBe("a\\u003c/script\\u003e\\u0026b");
   });
 
-  it("writes only the allowlisted key, or an empty object when unset", () => {
+  it("writes only the allowlisted keys, or an empty object when unset", () => {
     const src = readFileSync(script, "utf8");
     const names = [...src.matchAll(/\$\{([A-Z0-9_]+)/g)].map((match) => match[1]);
-    expect([...new Set(names)].sort()).toEqual(["DMS_API_BASE", "DMS_ENVJS_LIB", "DMS_ENVJS_OUT"].sort());
+    expect([...new Set(names)].sort()).toEqual(["DMS_API_BASE", "DMS_CREW_URL", "DMS_ENVJS_LIB", "DMS_ENVJS_OUT"].sort());
     expect(src).not.toMatch(/AIRGPT|airgpt/);
 
     expect(parsed(write(undefined))).toEqual({});
@@ -132,6 +134,9 @@ describe("env.js writer", () => {
     const hostile = '");alert(1);</script>';
     expect(parsed(write(hostile))).toEqual({ DMS_API_BASE: hostile });
     expect(write(hostile)).not.toContain("</script>");
+    expect(parsed(write(`${ORIGIN}/api`, hostile))).toEqual({ DMS_API_BASE: `${ORIGIN}/api`, DMS_CREW_URL: hostile });
+    expect(parsed(write(undefined, "https://crew.example"))).toEqual({ DMS_CREW_URL: "https://crew.example" });
+    expect(parsed(write("x".repeat(600)))).toEqual({});
   });
 });
 

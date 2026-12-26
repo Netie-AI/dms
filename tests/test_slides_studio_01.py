@@ -1,0 +1,164 @@
+"""SLIDES-STUDIO-01: figures come from rows that were read again, and the model cannot add one."""
+
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any
+
+import pytest
+from dms_core import deck_design, deck_engine, slides
+from dms_core.create_generator import GeneratorError
+
+ROWS = [
+    {"customer": "Alpha", "sales_rm": "200025.14"},
+    {"customer": "Beta", "sales_rm": "119442.10"},
+    {"customer": "Gamma", "sales_rm": "111843.11"},
+]
+SQL = "SELECT customer, sales_rm FROM bronze.sales WHERE year = 2026 LIMIT 3"
+SAID = "Alpha led 2026 with RM 200,025.14, ahead of Beta. Next year it will reach RM 900,000."
+
+
+def _spec(n: int = 3) -> dict[str, Any]:
+    layouts = ["cover", "auto", "closing", "auto"]
+    return {
+        "kind": "deck",
+        "meta": {"title": "T", "lang": "en"},
+        "style": {"pack": "light-executive-insight"},
+        "slides": [
+            {"layout": layouts[i], "title": f"Alpha part {'abcd'[i]}", "items": [{"title": "x"}]}
+            for i in range(n)
+        ],
+    }
+
+
+@pytest.fixture()
+def engine(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The deck engine's four answers, with no browser behind them."""
+    seen: dict[str, Any] = {"fails": 0, "composed": None}
+
+    def compose(evidence: dict[str, Any]) -> dict[str, Any]:
+        seen["composed"] = evidence
+        return {"spec": _spec(), "notes": []}
+
+    def preview(spec: dict[str, Any], *, width: int = 1600) -> tuple[dict[str, Any], list[str]]:
+        return {"fails": seen["fails"], "score": 90, "repair": ["too long"]}, [
+            f"data:{i}" for i, _ in enumerate(spec["slides"])
+        ]
+
+    monkeypatch.setattr(deck_engine, "compose", compose)
+    monkeypatch.setattr(deck_engine, "preview", preview)
+    monkeypatch.setattr(deck_engine, "fetch_skills", lambda kind: {"prompt": "p", "version": "1"})
+    return seen
+
+
+def _run(text: str = SAID) -> dict[str, Any]:
+    ask = {"question": "Top 3 customers in 2026?", "text": text, "sql": SQL}
+    parts, left = slides.collect([ask], space_id="s", run_sql=lambda **_: {"rows": ROWS})
+    assert left == []
+    return slides.new_run(parts, title="", org="Demo", space_id="s", maker="a@b.example")
+
+
+def _reply(spec: dict[str, Any]) -> dict[str, Any]:
+    return {"choices": [{"message": {"content": json.dumps(spec)}}]}
+
+
+def test_a_sentence_with_a_figure_that_is_not_in_the_rows_is_left_out(engine: Any) -> None:
+    part = _run()["evidence"]["sections"][0]
+    assert part["title"] == "Alpha led 2026 with RM 200,025.14, ahead of Beta"
+    assert "900,000" not in json.dumps(part)
+
+
+def test_a_chart_is_made_of_the_rows_that_were_read_again(engine: Any) -> None:
+    chart = _run()["evidence"]["sections"][0]["charts"][0]
+    assert chart["x"] == "customer" and chart["series"] == ["sales_rm"]
+    assert chart["rows"][0]["sales_rm"] == 200025.14
+
+
+def test_an_answer_that_cannot_be_read_again_is_named_and_no_figures_is_said() -> None:
+    def refuse(**_: Any) -> dict[str, Any]:
+        raise ValueError("not granted")
+
+    parts, left = slides.collect(
+        [{"question": "Salaries?", "sql": SQL, "text": "RM 5"}], space_id="s", run_sql=refuse
+    )
+    assert (parts, left) == ([], ["Salaries?"])
+    with pytest.raises(slides.SlidesError, match="no_figures"):
+        slides.new_run(parts, title="", org="", space_id="s", maker="")
+
+
+def test_the_first_deck_needs_no_model_and_a_change_is_kept_with_a_way_back(engine: Any) -> None:
+    run = _run()
+    first = list(slides.start(run))
+    assert [e["type"] for e in first] == ["deck", "slide", "slide", "slide"]
+    assert first[0]["by"] == "engine"
+    asked: list[str] = []
+
+    def shorter(body: dict[str, Any], _key: str) -> Any:
+        asked.append(body["messages"][1]["content"])
+        return _reply(_spec(2))
+
+    out = list(slides.design(run, api_key="ov_x", ask="Make it shorter", transport=shorter))
+    assert out[0]["by"] == "model" and len(out) == 3
+    assert "<change_request>" in asked[0] and "Make it shorter" in asked[0]
+    back = list(slides.undo(run))
+    assert back[0]["by"] == "engine" and len(back) == 4
+    with pytest.raises(slides.SlidesError, match="nothing_to_undo"):
+        list(slides.undo(run))
+
+
+@pytest.mark.parametrize("why", ["figure", "unreadable", "engine", "busy"])
+def test_a_refused_design_leaves_the_deck_as_it_was(engine: Any, why: str) -> None:
+    run = _run()
+    list(slides.start(run))
+    before = copy.deepcopy(slides.current(run))
+    tries: list[int] = []
+
+    def send(_body: dict[str, Any], _key: str) -> Any:
+        tries.append(1)
+        if why == "busy":
+            raise GeneratorError("ov_busy")
+        if why == "unreadable":
+            return {"choices": [{"message": {"content": "sorry"}}]}
+        spec = _spec(2)
+        if why == "figure":
+            spec["slides"][0]["title"] = "Sales will be RM 9,999,999"
+        else:
+            engine["fails"] = 1
+        return _reply(spec)
+
+    out = list(slides.design(run, api_key="ov_x", transport=send))
+    code = {"figure": "figure_not_in_data", "busy": "ov_busy"}.get(why, "design_refused")
+    assert out == [{"type": "kept", "code": code}]
+    assert len(tries) == (1 if why == "busy" else 2)
+    assert slides.current(run) == before
+
+
+def test_the_engines_own_ids_are_not_figures(engine: Any) -> None:
+    run = _run()
+    spec = _spec()
+    spec["slides"][1]["result_id"] = "part-1"
+    assert deck_design.spec_issues(spec, run["evidence"]) == []
+    spec["slides"][1]["title"] = "Alpha is part 1 of 7,777"
+    assert deck_design.spec_issues(spec, run["evidence"]) != []
+
+
+def test_a_look_changes_the_pack_and_an_unknown_one_is_refused(engine: Any) -> None:
+    run = _run()
+    list(slides.start(run))
+    out = list(slides.change_look(run, "dark"))
+    assert out[0]["look"] == "dark"
+    assert slides.current(run)["style"]["pack"] == slides.LOOKS["dark"]
+    with pytest.raises(slides.SlidesError, match="look_unknown"):
+        list(slides.change_look(run, "../x"))
+
+
+def test_off_unless_the_digit_1_and_the_engine_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_CREATE_DECK_ENGINE", "1")
+    monkeypatch.setenv("DECK_ENGINE_URL", "http://127.0.0.1:1")
+    for value, on in (("1", True), ("true", False), ("", False), (" 1", False)):
+        monkeypatch.setenv("DMS_SLIDES", value)
+        assert slides.enabled() is on
+    monkeypatch.setenv("DMS_SLIDES", "1")
+    monkeypatch.delenv("DMS_CREATE_DECK_ENGINE")
+    assert slides.enabled() is False
