@@ -960,6 +960,26 @@ HELD_GATE_SHAPES: dict[str, tuple[str, str, int, str]] = {
         4,
         "unverified_join:uncorrelated_subquery",
     ),
+    "uncorrelated_exists_double_wrapped": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE (SELECT (SELECT EXISTS "
+        f"(SELECT 1 FROM {_D} d WHERE d.name = 'North')))",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
+    "uncorrelated_exists_wrapped_not": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE (SELECT NOT EXISTS "
+        f"(SELECT 1 FROM {_D} d WHERE d.name = 'East'))",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
+    "uncorrelated_exists_fromless": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE EXISTS (SELECT 1)",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
 }
 
 

@@ -1,6 +1,6 @@
 # STATUS.md - DMS
 **Last updated:** 2026-12-26, unlinked EXISTS join gate (JOIN-HOLE-01 remainder)
-**Tip:** An EXISTS that is not tied to the outer row is refused `unverified_join:uncorrelated_subquery` on every door, including same-table EXISTS and scalar `SELECT EXISTS (...)`. Correlated EXISTS and a correct join still answer. Live pack unmeasured. Not PASS.
+**Tip:** An EXISTS that is not tied to the outer row is refused `unverified_join:uncorrelated_subquery` on every door, including same-table, scalar `SELECT EXISTS`, nested wrappers, wrapped NOT EXISTS, and FROM-less `EXISTS (SELECT 1)`. Correlated EXISTS and a correct join still answer. Live pack unmeasured. Not PASS.
 **Last updated:** 2026-12-18, deck-engine variety gate + in-repo local engine (NL108)
 **Tip:** `DMS_CREATE_DECK_ENGINE` stays default off. `spec_issues` now refuses repetitive layouts on decks of >= 4 slides. In-repo engine: `python scripts/run_deck_engine.py` (four-route contract, no model, no keys). Not PASS.
 **Last updated:** 2026-12-13, bulk row-log spans + streaming upload ingest on main after #1011/#1012 merge queue

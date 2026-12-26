@@ -70,10 +70,23 @@ UNLINKED_SCHOOL_SHAPES = {
         f"SELECT COUNT(*) AS school_count FROM {S} s WHERE (SELECT EXISTS "
         f"(SELECT 1 FROM {D} d WHERE d.name = 'North'))"
     ),
+    "exists_double_wrapped": (
+        f"SELECT COUNT(*) AS school_count FROM {S} s WHERE (SELECT (SELECT EXISTS "
+        f"(SELECT 1 FROM {D} d WHERE d.name = 'North')))"
+    ),
+    "exists_wrapped_not": (
+        f"SELECT COUNT(*) AS school_count FROM {S} s WHERE (SELECT NOT EXISTS "
+        f"(SELECT 1 FROM {D} d WHERE d.name = 'East'))"
+    ),
+    "exists_fromless": f"SELECT COUNT(*) AS school_count FROM {S} s WHERE EXISTS (SELECT 1)",
 }
 WRAPPED_CORRELATED_SCHOOLS = (
     f"SELECT COUNT(*) AS school_count FROM {S} s WHERE (SELECT EXISTS "
     f"(SELECT 1 FROM {D} d WHERE d.district_id = s.district_id AND d.name = 'North'))"
+)
+DOUBLE_WRAPPED_CORRELATED_SCHOOLS = (
+    f"SELECT COUNT(*) AS school_count FROM {S} s WHERE (SELECT (SELECT EXISTS "
+    f"(SELECT 1 FROM {D} d WHERE d.district_id = s.district_id AND d.name = 'North')))"
 )
 
 EMP_UNLINKED = (
@@ -112,8 +125,36 @@ EMP_WRAPPED_CORRELATED = (
     "SELECT COUNT(*) AS n FROM emp e WHERE (SELECT EXISTS "
     "(SELECT 1 FROM dept d WHERE d.dept_id = e.dept_id AND d.dept_name = 'North'))"
 )
-PLAIN_UNLINKED = (EMP_UNLINKED, EMP_NOT_EXISTS, EMP_SAME_UNLINKED, EMP_WRAPPED)
-PLAIN_TIED = (EMP_CORRELATED, EMP_JOIN, EMP_IN, EMP_SAME_CORRELATED, EMP_WRAPPED_CORRELATED)
+EMP_DOUBLE_WRAPPED = (
+    "SELECT COUNT(*) AS n FROM emp e WHERE (SELECT (SELECT EXISTS "
+    "(SELECT 1 FROM dept d WHERE d.dept_name = 'North')))"
+)
+EMP_WRAPPED_NOT = (
+    "SELECT COUNT(*) AS n FROM emp e WHERE (SELECT NOT EXISTS "
+    "(SELECT 1 FROM dept d WHERE d.dept_name = 'West'))"
+)
+EMP_FROMLESS = "SELECT COUNT(*) AS n FROM emp e WHERE EXISTS (SELECT 1)"
+EMP_DOUBLE_WRAPPED_CORRELATED = (
+    "SELECT COUNT(*) AS n FROM emp e WHERE (SELECT (SELECT EXISTS "
+    "(SELECT 1 FROM dept d WHERE d.dept_id = e.dept_id AND d.dept_name = 'North')))"
+)
+PLAIN_UNLINKED = (
+    EMP_UNLINKED,
+    EMP_NOT_EXISTS,
+    EMP_SAME_UNLINKED,
+    EMP_WRAPPED,
+    EMP_DOUBLE_WRAPPED,
+    EMP_WRAPPED_NOT,
+    EMP_FROMLESS,
+)
+PLAIN_TIED = (
+    EMP_CORRELATED,
+    EMP_JOIN,
+    EMP_IN,
+    EMP_SAME_CORRELATED,
+    EMP_WRAPPED_CORRELATED,
+    EMP_DOUBLE_WRAPPED_CORRELATED,
+)
 
 
 def _open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[od._Space, Any]:
@@ -250,6 +291,7 @@ def test_unlinked_exists_is_uncorrelated_subquery_on_the_join_rule(
         assert _join_why(rig, sql) == "unverified_join:uncorrelated_subquery"
         assert _join_why(rig, CORRELATED_SCHOOLS) is None
         assert _join_why(rig, WRAPPED_CORRELATED_SCHOOLS) is None
+        assert _join_why(rig, DOUBLE_WRAPPED_CORRELATED_SCHOOLS) is None
         assert _join_why(rig, od.VERIFIED_SQL) is None
     finally:
         set_ontology_store(prev)
@@ -268,7 +310,9 @@ def test_unlinked_exists_abstains_on_every_ontology_door(
 
 
 @pytest.mark.parametrize("door", DOORS)
-@pytest.mark.parametrize("sql", [CORRELATED_SCHOOLS, WRAPPED_CORRELATED_SCHOOLS])
+@pytest.mark.parametrize(
+    "sql", [CORRELATED_SCHOOLS, WRAPPED_CORRELATED_SCHOOLS, DOUBLE_WRAPPED_CORRELATED_SCHOOLS]
+)
 def test_correlated_exists_over_the_verified_link_still_answers(
     door: str, sql: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -306,8 +350,12 @@ def test_unlinked_exists_is_refused_by_the_plain_join_gate(tmp_path: Path) -> No
         assert con.execute(EMP_NOT_EXISTS).fetchone() == (7,)
         assert con.execute(EMP_SAME_UNLINKED).fetchone() == (7,)
         assert con.execute(EMP_WRAPPED).fetchone() == (7,)
+        assert con.execute(EMP_DOUBLE_WRAPPED).fetchone() == (7,)
+        assert con.execute(EMP_WRAPPED_NOT).fetchone() == (7,)
+        assert con.execute(EMP_FROMLESS).fetchone() == (7,)
         assert con.execute(EMP_SAME_CORRELATED).fetchone() == (2,)
         assert con.execute(EMP_WRAPPED_CORRELATED).fetchone() == (2,)
+        assert con.execute(EMP_DOUBLE_WRAPPED_CORRELATED).fetchone() == (2,)
     finally:
         con.close()
     mapped = _emp_mapped(path)
@@ -360,7 +408,10 @@ def test_correlated_exists_and_the_join_still_answer_two_on_the_plain_path(
         assert rows == [{"n": 2}], (sql, rows)
 
 
-@pytest.mark.parametrize("sql", (EMP_CORRELATED, EMP_SAME_CORRELATED, EMP_WRAPPED_CORRELATED))
+@pytest.mark.parametrize(
+    "sql",
+    (EMP_CORRELATED, EMP_SAME_CORRELATED, EMP_WRAPPED_CORRELATED, EMP_DOUBLE_WRAPPED_CORRELATED),
+)
 def test_plain_path_scripted_ask_still_serves_the_tied_exists(
     sql: str, tmp_path: Path
 ) -> None:

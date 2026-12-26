@@ -3075,7 +3075,7 @@ def _evaluate_join_and_union(
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
-    from dms_executor.space_ontology import _in_query, _times_outer_count
+    from dms_executor.space_ontology import _exists_predicate, _in_query, _times_outer_count
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
@@ -3459,13 +3459,12 @@ def _evaluate_join_and_union(
         return False
 
     def _exists_from(sub: exp.Select) -> exp.Select:
-        """The FROM-bearing SELECT inside a scalar ``SELECT EXISTS (...)`` wrapper."""
-        if len(sub.expressions) != 1:
+        """The FROM-bearing SELECT inside nested scalar ``SELECT [NOT] EXISTS`` wrappers."""
+        hit = _exists_predicate(sub)
+        if hit is None:
             return sub
-        proj = _unwrap_expr(sub.expressions[0])
-        if not isinstance(proj, exp.Exists):
-            return sub
-        inner = _unwrap_expr(proj.this)
+        body, _wrapper = hit
+        inner = _unwrap_expr(body.this)
         return inner if isinstance(inner, exp.Select) else sub
 
     def _correlated(
@@ -3477,13 +3476,11 @@ def _evaluate_join_and_union(
     ) -> tuple[str, str] | str | None:
         """The table pair a correlated subquery relates without a key, else None.
 
-        Uncorrelated ``EXISTS`` (same table or a second table) is
-        ``uncorrelated_subquery``: it is one constant TRUE or FALSE and
-        filters nothing.
+        Uncorrelated ``EXISTS`` (same table, a second table, or FROM-less
+        ``SELECT 1``) is ``uncorrelated_subquery``: it is one constant TRUE
+        or FALSE and filters nothing.
         """
         inner = _sources(sub, 1)
-        if not inner:
-            return None
         inner_tables = {t for src in inner for t in src.tables}
 
         def _side(col: exp.Column) -> tuple[bool, _Origin | None] | None:
@@ -3495,6 +3492,10 @@ def _evaluate_join_and_union(
             return None
 
         outward = [c for c in sub.find_all(exp.Column) if (_side(c) or (False, None))[0]]
+        if exists and outer_tables and not inner:
+            return None if outward else "uncorrelated_subquery"
+        if not inner:
+            return None
         if not outward:
             if exists and outer_tables and inner_tables:
                 return "uncorrelated_subquery"
