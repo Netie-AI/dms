@@ -127,6 +127,7 @@ def rewrite_duckdb_table_form(tree: Any) -> Any:
             tbl.set("alias", exp.TableAlias(this=exp.to_identifier(alias)))
         return tbl
 
+    rewritten: set[int] = set()
     for node in reversed(list(tree.walk())):
         named = duckdb_table_form_name(node)
         if not named:
@@ -138,6 +139,7 @@ def rewrite_duckdb_table_form(tree: Any) -> Any:
             else:
                 node.set("this", exp.to_identifier(named))
                 node.set("alias", None)
+                rewritten.add(id(node))
             continue
         parent = node.parent
         if isinstance(parent, exp.CTE) or parent is None:
@@ -149,6 +151,8 @@ def rewrite_duckdb_table_form(tree: Any) -> Any:
         inner = sub.this
         while isinstance(inner, exp.Paren):
             inner = inner.this
+        if id(inner) not in rewritten:
+            continue
         if not isinstance(inner, exp.Table) or not isinstance(inner.this, exp.Identifier):
             continue
         if inner.args.get("db") or inner.args.get("catalog"):
@@ -160,21 +164,19 @@ def rewrite_duckdb_table_form(tree: Any) -> Any:
     return tree
 
 
-def _copy_out(found: tuple[str, Any], *, many: bool, dialect: str = "") -> Any:
+def _copy_out(found: tuple[str, Any], *, many: bool) -> Any:
     if found[0] == "err":
         message = found[1][0] if many else found[1]
         raise SqlglotError(str(message))
     with _COPY:
         if many:
             trees = [None if tree is None else tree.copy() for tree in found[1]]
-            if str(dialect).casefold() == "duckdb":
-                for tree in trees:
-                    if tree is not None:
-                        rewrite_duckdb_table_form(tree)
+            for tree in trees:
+                if tree is not None:
+                    rewrite_duckdb_table_form(tree)
             return trees
         copied = found[1].copy()
-        if str(dialect).casefold() == "duckdb":
-            rewrite_duckdb_table_form(copied)
+        rewrite_duckdb_table_form(copied)
         return copied
 
 
@@ -190,10 +192,10 @@ def parse_cached(sql: str, dialect: str) -> list[Any]:
     key = ("many", sql, dialect)
     slot = _ASK.get()
     if slot is not None and key in slot:
-        return _copy_out(slot[key], many=True, dialect=dialect)
+        return _copy_out(slot[key], many=True)
     found = _cached_parse(sql, dialect)
     _remember(key, found)
-    return _copy_out(found, many=True, dialect=dialect)
+    return _copy_out(found, many=True)
 
 
 def parse_one_cached(sql: str, dialect: str) -> Any:
@@ -202,10 +204,10 @@ def parse_one_cached(sql: str, dialect: str) -> Any:
     key = ("one", sql, dialect)
     slot = _ASK.get()
     if slot is not None and key in slot:
-        return _copy_out(slot[key], many=False, dialect=dialect)
+        return _copy_out(slot[key], many=False)
     found = _cached_one(sql, dialect)
     _remember(key, found)
-    return _copy_out(found, many=False, dialect=dialect)
+    return _copy_out(found, many=False)
 
 
 def one_statement(sql: str, dialect: str) -> Any | None:

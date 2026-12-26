@@ -3642,13 +3642,39 @@ def _evaluate_join_and_union(
                 slot.setdefault(i1, set()).add(o1)
                 slot.setdefault(i2, set()).add(o2)
                 grouped_basis[key] = matched_basis
+            def _origins_unique(origins: set[_Origin]) -> bool:
+                by: dict[str, set[str]] = {}
+                for table, col in origins:
+                    by.setdefault(table, set()).add(col)
+                if len(by) != 1:
+                    return False
+                table, cols = next(iter(by.items()))
+                if not cols:
+                    return False
+                info = tables.get(table)
+                if _dim_keys_unique_in_catalog(
+                    info if isinstance(info, Mapping) else None, cols
+                ):
+                    return True
+                path = mapped.get("path")
+                if path is None:
+                    return False
+                name = str(info["name"]) if isinstance(info, Mapping) else table
+                return _unique_among_keys(Path(path), dialect_raw, name, sorted(cols))
+
             for key, have in grouped_eq.items():
                 where_held, a, b = key
                 ok = True
                 for idx in (a, b):
                     needed = src_entries[idx].group_keys
-                    if needed is not None and (not needed or not needed <= have.get(idx, set())):
-                        ok = False
+                    if needed is None:
+                        continue
+                    got = have.get(idx, set())
+                    if needed and needed <= got:
+                        continue
+                    if got and _origins_unique(got):
+                        continue
+                    ok = False
                 if not ok:
                     ta = sorted(src_entries[a].tables)[0] if src_entries[a].tables else "?"
                     tb = sorted(src_entries[b].tables)[0] if src_entries[b].tables else "?"

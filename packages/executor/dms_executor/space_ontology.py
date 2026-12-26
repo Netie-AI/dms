@@ -2452,20 +2452,29 @@ class _JoinRule:
             if grouped is not None:
                 parent, child = grouped
             else:
-                for na, _ca, nb, _cb in rows:
-                    for node in (na, nb):
-                        shape = self.shape(node)
-                        if shape is not None and shape.kind == "grouped":
-                            raise _Refuse(
-                                "grouped_join_not_on_key "
-                                f"({self.label(node, root)} is grouped; "
-                                "join on every grouping key)"
-                            )
                 spelled = []
                 for na, ca, nb, cb in rows:
                     ra = _real(root, na[1], ca, self.columns_of)
                     rb = _real(root, nb[1], cb, self.columns_of)
                     spelled.append((na, ra, nb, rb))
+                for node in {item[0] for item in spelled} | {item[2] for item in spelled}:
+                    shape = self.shape(node)
+                    if shape is None or shape.kind != "grouped":
+                        continue
+                    joined_real = set()
+                    for na, ra, nb, rb in spelled:
+                        if na == node:
+                            joined_real.add(ra[1])
+                        if nb == node:
+                            joined_real.add(rb[1])
+                    unique = {k for k in self.keys.get(shape.base, set()) if k}
+                    if unique and unique <= joined_real:
+                        continue
+                    raise _Refuse(
+                        "grouped_join_not_on_key "
+                        f"({self.label(node, root)} is grouped; "
+                        "join on every grouping key)"
+                    )
                 link = self.link_for({(ra[0], ra[1], rb[0], rb[1]) for _na, ra, _nb, rb in spelled})
                 na, ra, nb, rb = spelled[0]
                 parent, child = (na, nb) if ra[0] == link.to_object.lower() else (nb, na)
