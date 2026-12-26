@@ -397,37 +397,176 @@ def _union_has_star(node: Any) -> bool:
     return _select_has_star(cur)
 
 
-# DuckDB ``TABLE ident`` is a star arm. sqlglot cannot parse it as a query.
-_TABLE_ARM = re.compile(
-    r"(?i)\bTABLE\s+"
-    r"((?:\"[^\"]+\"|\w+)(?:\s*\.\s*(?:\"[^\"]+\"|\w+))*)"
-    r"(?!\s*\()"
+_DDL_BEFORE_TABLE = frozenset(
+    {"create", "drop", "alter", "truncate", "replace", "temp", "temporary"}
 )
-_SQL_STRING = re.compile(r"'(?:''|[^'])*'")
-_TABLE_DDL_PREFIX = re.compile(
-    r"(?i)\b(?:CREATE|DROP|ALTER|TRUNCATE|REPLACE|TEMP|TEMPORARY)\s+$"
+_QUAL_IDENT = re.compile(
+    r'(?:"[^"]+"|[A-Za-z_]\w*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_]\w*))*'
 )
 
 
-def _normalize_table_union_arms(sql: str) -> str:
-    """Rewrite ``TABLE ident`` arms to ``SELECT * FROM ident`` (not in strings)."""
-    if "table" not in sql.lower():
-        return sql
-    strings = [(m.start(), m.end()) for m in _SQL_STRING.finditer(sql)]
+def _skip_ws_comments(sql: str, i: int) -> int:
+    n = len(sql)
+    while i < n:
+        if sql[i] in " \t\r\n":
+            i += 1
+            continue
+        if sql.startswith("--", i):
+            nl = sql.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+            continue
+        if sql.startswith("/*", i):
+            end = sql.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        break
+    return i
+
+
+def _skip_string(sql: str, i: int) -> int:
+    q = sql[i]
+    i += 1
+    n = len(sql)
+    while i < n:
+        if sql[i] == q:
+            if i + 1 < n and sql[i + 1] == q:
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return n
+
+
+def _keyword_at(sql: str, i: int) -> tuple[str, int]:
+    n = len(sql)
+    if i >= n or not (sql[i].isalpha() or sql[i] == "_"):
+        return "", i
+    j = i + 1
+    while j < n and (sql[j].isalnum() or sql[j] == "_"):
+        j += 1
+    return sql[i:j].lower(), j
+
+
+def _copy_ws_comments(sql: str, i: int, out: list[str]) -> int:
+    j = _skip_ws_comments(sql, i)
+    if j > i:
+        out.append(sql[i:j])
+    return j
+
+
+def _take_union_tail(sql: str, i: int, out: list[str]) -> tuple[int, str]:
+    """Copy optional ALL/DISTINCT after UNION. Return (index, next keyword)."""
+    i = _copy_ws_comments(sql, i, out)
+    nxt, nk = _keyword_at(sql, i)
+    if nxt in {"all", "distinct"}:
+        out.append(sql[i:nk])
+        i = _copy_ws_comments(sql, nk, out)
+        nxt, nk = _keyword_at(sql, i)
+        if nxt in {"all", "distinct"}:
+            out.append(sql[i:nk])
+            i = _copy_ws_comments(sql, nk, out)
+            nxt, _ = _keyword_at(sql, i)
+    return i, nxt
+
+
+def _normalize_star_union_arms(sql: str) -> str:
+    """FROM-first and TABLE ident arms become ``SELECT * FROM ident``."""
     out: list[str] = []
-    pos = 0
-    for m in _TABLE_ARM.finditer(sql):
-        if any(a <= m.start() < b for a, b in strings):
+    i = 0
+    n = len(sql)
+    arm_start = True
+    last_word = ""
+    while i < n:
+        i = _copy_ws_comments(sql, i, out)
+        if i >= n:
+            break
+        if sql[i] in "'\"":
+            k = _skip_string(sql, i)
+            out.append(sql[i:k])
+            i = k
+            arm_start = False
             continue
-        prefix = sql[max(0, m.start() - 24) : m.start()]
-        if _TABLE_DDL_PREFIX.search(prefix):
+        word, k = _keyword_at(sql, i)
+        if word == "union":
+            out.append(sql[i:k])
+            i, nxt = _take_union_tail(sql, k, out)
+            if nxt == "by":
+                nk = _keyword_at(sql, i)[1]
+                out.append(sql[i:nk])
+                i = _copy_ws_comments(sql, nk, out)
+                nxt, nk = _keyword_at(sql, i)
+                if nxt == "name":
+                    out.append(sql[i:nk])
+                    i = nk
+            arm_start = True
+            last_word = "union"
             continue
-        out.append(sql[pos : m.start()])
-        out.append(f"SELECT * FROM {m.group(1)}")
-        pos = m.end()
-    if not out:
-        return sql
-    out.append(sql[pos:])
+        if word == "from" and arm_start:
+            out.append("SELECT * ")
+            out.append(sql[i:k])
+            i = k
+            arm_start = False
+            last_word = "from"
+            continue
+        if word == "table" and arm_start and last_word not in _DDL_BEFORE_TABLE:
+            after = _skip_ws_comments(sql, k)
+            if after < n and sql[after] != "(":
+                ident = _QUAL_IDENT.match(sql, after)
+                if ident is not None:
+                    out.append("SELECT * FROM ")
+                    out.append(ident.group(0))
+                    i = ident.end()
+                    arm_start = False
+                    last_word = "table"
+                    continue
+        if word:
+            out.append(sql[i:k])
+            i = k
+            last_word = word
+            arm_start = False
+            continue
+        if sql[i] == "(":
+            out.append("(")
+            i += 1
+            arm_start = True
+            continue
+        out.append(sql[i])
+        i += 1
+        arm_start = False
+    return "".join(out)
+
+
+def _insert_union_by_name(sql: str) -> str:
+    """Insert ``BY NAME`` after each ``UNION [ALL|DISTINCT]`` that lacks it."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        i = _copy_ws_comments(sql, i, out)
+        if i >= n:
+            break
+        if sql[i] in "'\"":
+            k = _skip_string(sql, i)
+            out.append(sql[i:k])
+            i = k
+            continue
+        word, k = _keyword_at(sql, i)
+        if word != "union":
+            if word:
+                out.append(sql[i:k])
+                i = k
+            else:
+                out.append(sql[i])
+                i += 1
+            continue
+        out.append(sql[i:k])
+        i, nxt = _take_union_tail(sql, k, out)
+        if nxt != "by":
+            out.append(" BY NAME")
+            continue
+        peek = _skip_ws_comments(sql, _keyword_at(sql, i)[1])
+        if _keyword_at(sql, peek)[0] != "name":
+            out.append(" BY NAME")
     return "".join(out)
 
 
@@ -440,6 +579,8 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     matches names. A true recursive CTE union (right arm reads that CTE)
     and arms with no star stay as written. Dialects without ``BY NAME``
     (SQLite) are left alone. ``FROM t`` and ``TABLE t`` are star arms.
+    An unparseable DuckDB UNION is rewritten to ``BY NAME``, never run
+    positionally.
     """
     if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
         return sql
@@ -449,11 +590,11 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
         return sql
     from sqlglot import exp, parse_one
 
-    source = _normalize_table_union_arms(sql)
+    source = _normalize_star_union_arms(sql)
     try:
         tree = parse_one(source, read=dialect)
     except Exception:
-        return sql
+        return _insert_union_by_name(source)
     changed = False
     for union in tree.find_all(exp.Union):
         if union.args.get("by_name") or _is_recursive_cte_union(union):
@@ -467,7 +608,7 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     try:
         return tree.sql(dialect=dialect)
     except Exception:
-        return sql
+        return _insert_union_by_name(source)
 
 
 def run_readonly(

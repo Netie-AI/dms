@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-26 - Unparseable DuckDB star unions match by name
+
+- **Fixed.** ``FROM t WHERE ... UNION ALL FROM u``, ``FROM t USING SAMPLE ...``, and ``TABLE /*x*/ t`` (or ``--`` comments) now match by name (1,120). Comments between ``TABLE`` and the ident are skipped. An unparseable DuckDB ``UNION`` is rewritten to ``BY NAME``, never run positionally.
+
 ## 2026-12-26 - Star-union rewrite covers FROM-first, COLUMNS(...), and TABLE arms
 
 - **Fixed.** Fast skip is only ``UNION``. ``FROM t UNION ALL FROM t``, ``COLUMNS(c -> true)``, ``COLUMNS([...])``, and ``TABLE t UNION ALL TABLE t`` now match by name (1,120). ``TABLE ident`` arms become ``SELECT * FROM ident`` before parse.

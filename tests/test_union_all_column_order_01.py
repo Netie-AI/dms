@@ -114,6 +114,36 @@ NO_STAR_CHAR_UNIONS = (
     COLUMNS_LIST_UNION,
     TABLE_UNION,
 )
+FROM_WHERE_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "FROM bronze.jan_sheet WHERE true "
+    "UNION ALL FROM bronze.feb_sheet WHERE true"
+    ") u"
+)
+FROM_SAMPLE_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "FROM bronze.jan_sheet USING SAMPLE 100% "
+    "UNION ALL FROM bronze.feb_sheet"
+    ") u"
+)
+TABLE_BLOCK_COMMENT_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "TABLE /*x*/ bronze.jan_sheet "
+    "UNION ALL TABLE /*x*/ bronze.feb_sheet"
+    ") u"
+)
+TABLE_LINE_COMMENT_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "TABLE --x\n bronze.jan_sheet "
+    "UNION ALL TABLE --x\n bronze.feb_sheet"
+    ") u"
+)
+UNPARSEABLE_STAR_UNIONS = (
+    FROM_WHERE_UNION,
+    FROM_SAMPLE_UNION,
+    TABLE_BLOCK_COMMENT_UNION,
+    TABLE_LINE_COMMENT_UNION,
+)
 EXPLICIT_UNION = (
     "SELECT SUM(amount) AS total FROM ("
     "SELECT sku, amount, units FROM bronze.jan_sheet "
@@ -202,6 +232,7 @@ def test_align_rewrites_star_union_and_leaves_controls() -> None:
         COMPACT_STAR_UNION,
         *REVIEW_STAR_UNIONS,
         *NO_STAR_CHAR_UNIONS,
+        *UNPARSEABLE_STAR_UNIONS,
     ):
         assert "UNION ALL BY NAME" in align_star_union_sql(sql).upper().replace("\n", " ")
 
@@ -515,3 +546,58 @@ def test_demo_warehouse_no_star_char_unions_return_the_true_total(
     )
     rows = execute_sql(sql, path=path)
     assert rows == [{"total": TRUE_TOTAL}]
+
+
+@pytest.mark.parametrize("sql", list(UNPARSEABLE_STAR_UNIONS))
+def test_run_readonly_unparseable_star_unions_return_the_true_total(
+    tmp_path: Path, sql: str
+) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows, err = run_readonly(sql, path)
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+@pytest.mark.parametrize("sql", list(UNPARSEABLE_STAR_UNIONS))
+def test_demo_warehouse_unparseable_star_unions_return_the_true_total(
+    tmp_path: Path, sql: str
+) -> None:
+    from dms_executor.demo_warehouse import execute_sql
+
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows = execute_sql(sql, path=path)
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+@pytest.mark.parametrize("sql", list(UNPARSEABLE_STAR_UNIONS))
+def test_db_run_unparseable_star_unions_return_the_true_total(
+    tmp_path: Path, sql: str
+) -> None:
+    from dms_executor.ai_floor_direct import Db
+
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    db = Db(path, "duckdb")
+    try:
+        cols, raw, _capped = db.run(sql)
+    finally:
+        db.close()
+    assert cols == ["total"]
+    assert raw == [(TRUE_TOTAL,)]
