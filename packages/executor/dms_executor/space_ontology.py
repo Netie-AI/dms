@@ -2457,6 +2457,24 @@ class _JoinRule:
                     ra = _real(root, na[1], ca, self.columns_of)
                     rb = _real(root, nb[1], cb, self.columns_of)
                     spelled.append((na, ra, nb, rb))
+                for node in {item[0] for item in spelled} | {item[2] for item in spelled}:
+                    shape = self.shape(node)
+                    if shape is None or shape.kind != "grouped":
+                        continue
+                    joined_real = set()
+                    for na, ra, nb, rb in spelled:
+                        if na == node:
+                            joined_real.add(ra[1])
+                        if nb == node:
+                            joined_real.add(rb[1])
+                    unique = {k for k in self.keys.get(shape.base, set()) if k}
+                    if unique and unique <= joined_real:
+                        continue
+                    raise _Refuse(
+                        "grouped_join_not_on_key "
+                        f"({self.label(node, root)} is grouped; "
+                        "join on every grouping key)"
+                    )
                 link = self.link_for({(ra[0], ra[1], rb[0], rb[1]) for _na, ra, _nb, rb in spelled})
                 na, ra, nb, rb = spelled[0]
                 parent, child = (na, nb) if ra[0] == link.to_object.lower() else (nb, na)
@@ -2635,6 +2653,9 @@ def unverified_join_reason(
     if len(roots) != 1:
         return f"{REASON_UNVERIFIED_JOIN}:statements"
     root = roots[0]
+    from dms_executor.sql_parse import rewrite_duckdb_table_form
+
+    rewrite_duckdb_table_form(root)
     try:
         scopes = traverse_scope(root)
     except Exception:  # noqa: BLE001

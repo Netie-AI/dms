@@ -75,6 +75,9 @@ class Grain:
         table: Callable[[exp.Table], tuple[str, list[str], Unique]],
         one_row: Callable[[exp.Select], bool],
     ) -> None:
+        from dms_executor.sql_parse import rewrite_duckdb_table_form
+
+        rewrite_duckdb_table_form(tree)
         self._table = table
         self._one_row = one_row
         self._ctes = {_name(c): c for c in tree.find_all(exp.CTE)}

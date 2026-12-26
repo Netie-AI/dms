@@ -1711,17 +1711,18 @@ def join_fanout_reason(
     Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
     map: the 2x class.
     """
-    from sqlglot import exp, parse_one
+    from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
     from dms_executor.join_grain import Fanout, Grain
+    from dms_executor.sql_parse import parse_one_cached
     from dms_executor.total_guard import one_row_select
 
     if warehouse is None or not Path(warehouse).is_file():
         return None
     read_dialect = "sqlite" if str(dialect) == "sqlite" else SERVING_DIALECT
     try:
-        tree = parse_one(sql, read=read_dialect)
+        tree = parse_one_cached(sql, read_dialect)
     except Exception:  # noqa: BLE001
         return None
     totals = any(not isinstance(a, (exp.Min, exp.Max)) for a in tree.find_all(exp.AggFunc))
@@ -3050,6 +3051,8 @@ class _Source(NamedTuple):
     cols: dict[str, _Origin | None]
     open: bool
     single: bool
+    #: Origins of GROUP BY columns. Join keys on this source must cover them.
+    group_keys: frozenset[_Origin] | None = None
 
 
 def _is_outer_join(join: Any) -> bool:
@@ -3072,15 +3075,16 @@ def _evaluate_join_and_union(
     that must hold. The one other shape is a CAST between a number and text that is
     one-to-one on the data now. A comma join and a subquery are checked the same way.
     """
-    from sqlglot import exp, parse_one
+    from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.sql_parse import parse_one_cached
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
     read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
     try:
-        tree = parse_one(sql, read=read_dialect)
+        tree = parse_one_cached(sql, read_dialect)
     except Exception:  # noqa: BLE001
         return ("unverified_join:parse" if space_id else None), []
 
@@ -3337,8 +3341,8 @@ def _evaluate_join_and_union(
             return unknown
         if renamed:
             # A column list renames by position, so no name says which column it is.
-            return _Source(alias, out.tables, {}, True, out.single)
-        return _Source(alias, out.tables, out.cols, out.open, out.single)
+            return _Source(alias, out.tables, {}, True, out.single, out.group_keys)
+        return _Source(alias, out.tables, out.cols, out.open, out.single, out.group_keys)
 
     def _sources(select: exp.Select, depth: int) -> list[_Source]:
         frm = select.args.get("from") or select.args.get("from_")
@@ -3405,10 +3409,39 @@ def _evaluate_join_and_union(
             if origin and target and not _one_to_one(*origin, target):
                 origin = None
             _add(str(proj.alias_or_name or "").lower(), origin)
+        grouped: frozenset[_Origin] | None = None
+        group = q.args.get("group")
+        if group is not None:
+            origins: set[_Origin] = set()
+            complete = True
+            exprs: list[Any] = list(group.expressions)
+            if group.args.get("all"):
+                exprs = list(q.expressions)
+            for item in exprs:
+                inner = item.this if isinstance(item, exp.Alias) else item
+                key_origin: _Origin | None = None
+                if isinstance(inner, exp.Literal) and inner.is_int:
+                    at = int(inner.name) - 1
+                    if 0 <= at < len(q.expressions):
+                        name = str(q.expressions[at].alias_or_name or "").lower()
+                        key_origin = out.get(name)
+                elif isinstance(inner, exp.Expression):
+                    found = _side_of(inner, sources)
+                    if found is not None:
+                        key_origin = found[1]
+                    else:
+                        name = str(getattr(inner, "name", "") or "").lower()
+                        key_origin = out.get(name)
+                if key_origin:
+                    origins.add(key_origin)
+                else:
+                    complete = False
+            # Empty keys: grouped, but uniqueness is unproven, so a join must refuse.
+            grouped = frozenset(origins) if complete and origins else frozenset()
         if opened:
             # Only a qualified, explicitly named column can still be trusted: none here.
-            return _Source("", used, {}, True, bool(one_row_select(q)))
-        return _Source("", used, out, False, bool(one_row_select(q)))
+            return _Source("", used, {}, True, bool(one_row_select(q)), grouped)
+        return _Source("", used, out, False, bool(one_row_select(q)), grouped)
 
     def _not_a_key(ta: str, tb: str) -> str:
         return (
@@ -3549,6 +3582,11 @@ def _evaluate_join_and_union(
                 matched_basis = _match_col_pair(*o1, *o2)
                 if not matched_basis:
                     attempted_unmatched.append((o1[0], o2[0]))
+                elif (
+                    src_entries[i1].group_keys is not None or src_entries[i2].group_keys is not None
+                ):
+                    # A grouped subquery is unique only on every grouping key.
+                    pass
                 elif held_in in outer_joins:
                     # An outer join's ON only says which rows of the new side attach.
                     if held_in in (i1, i2):
@@ -3580,6 +3618,75 @@ def _evaluate_join_and_union(
                             parent_uf[_find(i1)] = _find(i2)
                         else:
                             on_outer.append((where_held, i1, i2, basis))
+
+            grouped_eq: dict[tuple[int | None, int, int], dict[int, set[_Origin]]] = {}
+            grouped_basis: dict[tuple[int | None, int, int], str] = {}
+            for held_in, i1, o1, i2, o2 in eq_pairs:
+                if src_entries[i1].group_keys is None and src_entries[i2].group_keys is None:
+                    continue
+                if i1 not in parent_uf or i2 not in parent_uf:
+                    continue
+                matched_basis = _match_col_pair(*o1, *o2)
+                if not matched_basis:
+                    continue
+                if held_in in outer_joins:
+                    if held_in not in (i1, i2):
+                        continue
+                    held: int | None = held_in
+                else:
+                    if held_in is not None and max(i1, i2) > held_in:
+                        continue
+                    held = None
+                key = (held, min(i1, i2), max(i1, i2))
+                slot = grouped_eq.setdefault(key, {i1: set(), i2: set()})
+                slot.setdefault(i1, set()).add(o1)
+                slot.setdefault(i2, set()).add(o2)
+                grouped_basis[key] = matched_basis
+
+            def _origins_unique(origins: set[_Origin]) -> bool:
+                by: dict[str, set[str]] = {}
+                for table, col in origins:
+                    by.setdefault(table, set()).add(col)
+                if len(by) != 1:
+                    return False
+                table, cols = next(iter(by.items()))
+                if not cols:
+                    return False
+                info = tables.get(table)
+                if _dim_keys_unique_in_catalog(
+                    info if isinstance(info, Mapping) else None, cols
+                ):
+                    return True
+                path = mapped.get("path")
+                if path is None:
+                    return False
+                name = str(info["name"]) if isinstance(info, Mapping) else table
+                return _unique_among_keys(Path(path), dialect_raw, name, sorted(cols))
+
+            for key, got_by in grouped_eq.items():
+                held_at, a, b = key
+                ok = True
+                for idx in (a, b):
+                    needed = src_entries[idx].group_keys
+                    if needed is None:
+                        continue
+                    got = got_by.get(idx, set())
+                    if needed and needed <= got:
+                        continue
+                    if got and _origins_unique(got):
+                        continue
+                    ok = False
+                if not ok:
+                    ta = sorted(src_entries[a].tables)[0] if src_entries[a].tables else "?"
+                    tb = sorted(src_entries[b].tables)[0] if src_entries[b].tables else "?"
+                    attempted_unmatched.append((ta, tb))
+                    continue
+                basis = grouped_basis[key]
+                if held_at is None:
+                    _record_basis(basis)
+                    parent_uf[_find(a)] = _find(b)
+                else:
+                    on_outer.append((held_at, a, b, basis))
 
             # It attaches the side it introduces, once: it never links two earlier sources.
             attached: set[int] = set()
@@ -3701,14 +3808,15 @@ def _normalize_left_join_sql(
         return sql, []
     from functools import reduce
 
-    from sqlglot import exp, parse_one
+    from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.sql_parse import parse_one_cached
 
     dialect_raw = str(mapped.get("dialect") or "")
     read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
     try:
-        tree = parse_one(sql, read=read_dialect)
+        tree = parse_one_cached(sql, read_dialect)
     except Exception:  # noqa: BLE001
         return sql, []
     if not isinstance(tree, exp.Expression):

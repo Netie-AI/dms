@@ -476,11 +476,12 @@ def _engine_only_source(tree: Any, sql: str) -> str | None:
 
 def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
     """None when the SQL is one read-only SELECT over granted tables."""
-    import sqlglot
     from sqlglot import exp
 
+    from dms_executor.sql_parse import parse_cached
+
     try:
-        trees = [t for t in sqlglot.parse(sql, read=dialect) if t is not None]
+        trees = [t for t in parse_cached(sql, dialect) if t is not None]
     except Exception as exc:  # noqa: BLE001
         return f"sql_not_analyzable: {str(exc)[:200]}"
     if len(trees) != 1:
