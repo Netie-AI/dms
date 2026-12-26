@@ -202,3 +202,68 @@ def test_skill_run_returns_and_sends_no_personal_value(
     blob += json.dumps(returned, default=str)
     for secret in SECRETS:
         assert secret not in blob
+
+
+# ---- uploaded files: every table of theirs is "bronze.<name>" ----------------------------------
+def _in_bronze(db: Path, monkeypatch: pytest.MonkeyPatch, *more: str) -> None:
+    con = duckdb.connect(str(db))
+    con.execute("create schema bronze")
+    con.execute("create table bronze.customers as select * from customers")
+    con.execute("create table bronze.staff(staff_name varchar, team varchar, basic_salary int)")
+    con.execute("insert into bronze.staff values (?, 'A', 4100), (?, 'B', 5200)", list(NAMES))
+    for statement in more:
+        con.execute(statement)
+    con.close()
+    names = {"bronze.customers", "bronze.staff", *(["raw.customers"] if more else [])}
+    monkeypatch.setattr(vq, "_grantable", lambda space_id, wh: names)
+
+
+@pytest.mark.parametrize("sql", CARRIES)
+def test_no_personal_value_of_an_uploaded_file_survives(
+    warehouse: Path, monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    _in_bronze(warehouse, monkeypatch)
+    try:
+        rows = _run(warehouse, sql.replace("FROM customers", "FROM bronze.customers"))
+    except ValueError:
+        return
+    sent = json.dumps(rows, default=str)
+    assert not [s for s in SECRETS if s in sent]
+
+
+def test_plain_figures_of_an_uploaded_file_are_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "files.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("create schema bronze")
+    con.execute("create table bronze.orders(region varchar, customer_name varchar, spend int)")
+    con.execute("insert into bronze.orders values ('North', ?, 500), ('South', ?, 300)", list(NAMES))
+    con.close()
+    monkeypatch.setattr(vq, "_grantable", lambda space_id, wh: {"bronze.orders"})
+    hidden = json.dumps(_run(db, "SELECT customer_name AS who, spend FROM bronze.orders"))
+    assert not [s for s in SECRETS if s in hidden]
+    sql = "SELECT region, sum(spend) AS spend FROM bronze.orders GROUP BY 1 ORDER BY 2 DESC"
+    assert [(r["region"], int(r["spend"])) for r in _run(db, sql)] == [
+        ("North", 500),
+        ("South", 300),
+    ]
+
+
+def test_one_persons_pay_of_an_uploaded_file_stays_hidden(
+    warehouse: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_bronze(warehouse, monkeypatch)
+    rows = _run(warehouse, "SELECT team, max(basic_salary) AS top FROM bronze.staff GROUP BY 1")
+    sent = json.dumps(rows, default=str)
+    assert "4100" not in sent and "5200" not in sent
+
+
+def test_two_tables_with_one_last_name_stay_masked(
+    warehouse: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = "create table raw.customers(region varchar, spend int)"
+    _in_bronze(warehouse, monkeypatch, "create schema raw", other)
+    rows = _run(warehouse, "SELECT customer_name AS who, spend FROM bronze.customers")
+    sent = json.dumps(rows, default=str)
+    assert not [s for s in SECRETS if s in sent]

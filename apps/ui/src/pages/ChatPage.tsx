@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerMessage } from "@/components/AnswerMessage";
 import { CreatePanel, type CreateKind } from "@/components/CreatePanel";
 import { InstallHint } from "@/components/InstallHint";
@@ -16,7 +16,7 @@ import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppConte
 import { fetchContextMap } from "@/lib/contextLens";
 import { useFeature } from "@/lib/features";
 import { starters, type Starter } from "@/lib/nextSteps";
-import { useIsLg } from "@/lib/viewport";
+import { useIsLg, useIsNarrowPhone } from "@/lib/viewport";
 import "@/components/slides/slides.css";
 
 function askedBefore(messages: ChatMessage[], index: number): string {
@@ -64,6 +64,7 @@ export function ChatPage() {
     productMode,
   } = useApp();
   const isLg = useIsLg();
+  const narrow = useIsNarrowPhone();
   const sourcePanelOpen = useSourcePanelOpen();
   const location = useLocation();
   const navigate = useNavigate();
@@ -275,9 +276,14 @@ export function ChatPage() {
                 ))}
               </ul>
             )}
-            {starts.length > 0 && slidesOn && businessOn && (
+            {starts.length > 0 && (
               <div className="steps mt-4"><div className="steps__row">
-                <button type="button" className="step step--main" onClick={() => makeSlides(true)}><StepGlyph name="slides" /> Make a business review deck</button>
+                {slidesOn && businessOn && (
+                  <button type="button" className="step step--main" onClick={() => makeSlides(true)}><StepGlyph name="slides" /> Make a business review deck</button>
+                )}
+                {!isLg && (
+                  <Link className="step" to="/studio"><StepGlyph name="upload" /> Upload Excel or CSV</Link>
+                )}
               </div></div>
             )}
             {suggestions.length > 0 && starts.length === 0 && (
@@ -415,14 +421,17 @@ export function ChatPage() {
               if (draft.trim()) submit(draft.trim());
             }}
           >
-            <ComposerMenu
-              slides={slidesOn && spaceId !== null}
-              answers={seeds.length}
-              business={businessOn}
-              onSlides={() => makeSlides()}
-              onReview={() => makeSlides(true)}
-              onNew={messages.length ? clearThread : undefined}
-            />
+            {/* A phone keeps the width for the question: there, these are on the new chat and under an answer. */}
+            {isLg && (
+              <ComposerMenu
+                slides={slidesOn && spaceId !== null}
+                answers={seeds.length}
+                business={businessOn}
+                onSlides={() => makeSlides()}
+                onReview={() => makeSlides(true)}
+                onNew={messages.length ? clearThread : undefined}
+              />
+            )}
             <textarea
               ref={composerRef}
               value={draft}
@@ -441,8 +450,10 @@ export function ChatPage() {
                     ? "Type the next question. It waits its turn"
                     : "Ask about your data"
                   : asking
-                    ? "Next question"
-                    : "Ask about your data"
+                    ? "Next question…"
+                    : narrow
+                      ? "Ask a question…"
+                      : "Ask about your data…"
               }
               aria-label={isLg ? undefined : "Ask about your data"}
               enterKeyHint="send"

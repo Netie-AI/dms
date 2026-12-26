@@ -1318,15 +1318,24 @@ def _source_kinds(
     keys = list(rows[0]) if rows else []
     try:
         mapped = schema_map(db, allowed, dialect=dialect, space_id=None, ontology_items=None)
+        # The lineage finds a table by its last name. Under "bronze.invoices" it found none, and
+        # every column of every uploaded file came back masked. Two tables with one last name
+        # keep their full names, so they stay masked.
+        full = [str(info["name"]) for info in mapped["tables"].values()]
+        last = [name.rsplit(".", 1)[-1].casefold() for name in full]
+        real = {
+            name.rsplit(".", 1)[-1] if last.count(end) == 1 else name: name
+            for name, end in zip(full, last, strict=True)
+        }
         tables = {
-            str(info["name"]): [str(col["name"]) for col in info.get("columns") or []]
-            for info in mapped["tables"].values()
+            short: [str(col["name"]) for col in info.get("columns") or []]
+            for short, info in zip(real, mapped["tables"].values(), strict=True)
         }
         seen: dict[tuple[str, str], str | None] = {}
 
         def kind_of(table: str, column: str) -> str | None:
             if (table, column) not in seen:
-                quoted = ".".join(_quoted(part) for part in table.split("."))
+                quoted = ".".join(_quoted(part) for part in real[table].split("."))
                 name = _quoted(column)
                 sql_sample = f"SELECT {name} FROM {quoted} WHERE {name} IS NOT NULL LIMIT 50"
                 try:
@@ -1335,7 +1344,7 @@ def _source_kinds(
                         values = [row[0] for row in con.execute(sql_sample).fetchall()]
                     finally:
                         con.close()
-                    seen[(table, column)] = classify_column(column, values, table=table)
+                    seen[(table, column)] = classify_column(column, values, table=real[table])
                 except Exception:
                     seen[(table, column)] = UNKNOWN
             return seen[(table, column)]
@@ -1349,7 +1358,8 @@ def _source_kinds(
             finally:
                 con.close()
 
-        held = pay_withheld(sql, tables, keys, run, dialect=dialect or SERVING_DIALECT)
+        by_full = {real[short]: columns for short, columns in tables.items()}
+        held = pay_withheld(sql, by_full, keys, run, dialect=dialect or SERVING_DIALECT)
     except Exception:
         logger.warning("adjust_sql_source_kinds_unavailable")
         kinds = None

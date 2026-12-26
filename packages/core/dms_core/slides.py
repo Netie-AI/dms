@@ -42,6 +42,7 @@ MAX_ANSWERS = 12
 MAX_ROWS = 40
 MAX_PARTS = 10
 _TITLE = 110
+_HIDDEN = "(hidden)"
 _TRIES = 3
 _MAX_TOKENS = 16_000
 _NO_DATES = (
@@ -94,13 +95,18 @@ def collect(
         except Exception:  # noqa: BLE001 - one answer that cannot be read again is left out, by name
             left_out.append(question)
             continue
-        rows = [dict(r) for r in found.get("rows") or [] if isinstance(r, dict)][:MAX_ROWS]
-        if not rows:
+        rows = [_shown(r) for r in found.get("rows") or [] if isinstance(r, dict)][:MAX_ROWS]
+        if all(value == _HIDDEN for row in rows for value in row.values()):
             left_out.append(question)
             continue
         n = len(sections) + 1
         sections.append(_section(n, question, str(item.get("text") or ""), rows, sql))
     return sections, left_out
+
+
+def _shown(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A cell this person may not see says so. The mask's own code is no text for a slide."""
+    return {k: _HIDDEN if str(v).startswith("DMSMASK_") else v for k, v in row.items()}
 
 
 def from_tiles(tiles: Sequence[Mapping[str, Any]], start: int = 1) -> list[dict[str, Any]]:

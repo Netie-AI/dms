@@ -8,6 +8,7 @@ Append-only. Never edited, only added to. Newest first.
 - **Judge.** Rows from the browser are not taken. A sentence is kept only when its figures trace to the rows. A design that shows any other figure is refused, and the deck on the screen stays.
 - **Added.** Under an answer: Create slides, Word report, hand over to Crew (where `env.js` names `DMS_CREW_URL`), and follow-up questions made from the answer's own rows. A new chat offers questions that the Space's tables can answer. A + menu beside the question box.
 - **Changed.** At every width a finished answer is shown from its top. The question box grows with the text.
+- **Fixed.** SQL run again by DMS (Adjust preview, decks, workflows) came back with every cell of an uploaded file masked, because the lineage did not find `bronze.<table>`. Personal columns and pay stay masked.
 - **Fixed.** The deck check read the engine's `result_id` ("part-1") as a claimed figure, so a correct design could be refused.
 
 ## 2026-12-25 - No second reviewer, and a version tested by a simulated team

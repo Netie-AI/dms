@@ -247,3 +247,16 @@ def test_a_design_may_say_top_5_when_the_person_did_and_no_sum_from_a_question()
     assert deck_design.spec_issues(deck, judged) == []
     deck["slides"][0]["title"] = "We sold RM 9,999,999"
     assert deck_design.spec_issues(deck, judged) != []
+
+
+def test_a_hidden_cell_says_so_and_an_answer_of_hidden_cells_is_left_out() -> None:
+    held = {
+        "a": [{"who": "DMSMASK_name_01", "sales": 9}, {"who": "DMSMASK_name_02", "sales": 4}],
+        "b": [{"who": "DMSMASK_unknown_01", "sales": "DMSMASK_unknown_02"}],
+    }
+    asked = [{"question": q, "text": "", "sql": q} for q in held]
+    sections, left_out = slides.collect(
+        asked, space_id="sp", run_sql=lambda space_id, sql: {"rows": held[sql]}
+    )
+    assert left_out == ["b"]
+    assert "DMSMASK" not in json.dumps(sections) and "(hidden)" in json.dumps(sections)
