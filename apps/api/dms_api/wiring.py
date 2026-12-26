@@ -3433,8 +3433,13 @@ def inplace_direct_query(
     space_id: str,
     sql: str,
     caller_person_id: str | None,
+    served: bool = False,
 ) -> dict[str, Any]:
-    """Execute one read-only pushed-down SQL query in ``space_id`` enforcing caller permissions."""
+    """Execute one read-only pushed-down SQL query in ``space_id`` enforcing caller permissions.
+
+    ``served`` is for the SQL an answer showed. That is always in the serving dialect, also in
+    a MySQL Space whose model writes MySQL: read as MySQL, its "type" would be a text.
+    """
     from dms_core.people_map import bind_caller, reset_caller
 
     iq = dms_executor.inplace_query
@@ -3464,6 +3469,9 @@ def inplace_direct_query(
         caller_person_id=caller_person_id,
         secret_resolver=_resolve_secret if ask is not None else None,
     )
+    if served and catalog.get("mysql_dialect"):
+        written = {**catalog["mysql_dialect"], "read": dms_executor.SERVING_DIALECT}
+        catalog = {**catalog, "mysql_dialect": written}
     try:
         res = iq.execute_space_sql(sql, catalog)
     except iq.InplaceQueryError as exc:
@@ -3493,6 +3501,8 @@ def rows_again(ask: Any, *, space_id: str, sql: str, caller: str | None) -> dict
 
     if not space_map_store().has_space_ops(space_id):
         return run_gated_sql(space_id=space_id, sql=sql)
-    found = inplace_direct_query(ask, space_id=space_id, sql=sql, caller_person_id=caller)
+    found = inplace_direct_query(
+        ask, space_id=space_id, sql=sql, caller_person_id=caller, served=True
+    )
     masked = dms_executor.verified_queries.mask_served_rows(found["sql_used"], found["rows"])
     return {"ok": True, "rows": masked, "row_count": len(masked)}
