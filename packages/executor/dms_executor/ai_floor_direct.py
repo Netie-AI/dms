@@ -482,6 +482,9 @@ def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
     import sqlglot
     from sqlglot import exp
 
+    from dms_executor.sql_loop import align_star_union_sql
+
+    sql = align_star_union_sql(sql, dialect)
     try:
         trees = [t for t in sqlglot.parse(sql, read=dialect) if t is not None]
     except Exception as exc:  # noqa: BLE001

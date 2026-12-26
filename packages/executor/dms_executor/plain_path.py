@@ -3075,10 +3075,12 @@ def _evaluate_join_and_union(
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.sql_loop import align_star_union_sql
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
     read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
+    sql = align_star_union_sql(sql, read_dialect)
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001

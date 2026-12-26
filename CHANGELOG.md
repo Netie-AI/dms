@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-26 - Star-union rewrite covers FROM-first, COLUMNS(...), and TABLE arms
+
+- **Fixed.** Fast skip is only ``UNION``. ``FROM t UNION ALL FROM t``, ``COLUMNS(c -> true)``, ``COLUMNS([...])``, and ``TABLE t UNION ALL TABLE t`` now match by name (1,120). ``TABLE ident`` arms become ``SELECT * FROM ident`` before parse.
+
 ## 2026-12-26 - Star-union rewrite covers quoted stars, COLUMNS(*), and WITH RECURSIVE stacks
 
 - **Fixed.** Fast skip is ``UNION`` plus ``*``, then the AST decides. ``"a".*``, ``COLUMNS(*)``, and a star stack inside ``WITH RECURSIVE`` whose right arm does not read that CTE now match by name (1,120). A true recursive CTE union stays positional.

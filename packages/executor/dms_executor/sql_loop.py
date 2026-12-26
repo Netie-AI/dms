@@ -397,6 +397,40 @@ def _union_has_star(node: Any) -> bool:
     return _select_has_star(cur)
 
 
+# DuckDB ``TABLE ident`` is a star arm. sqlglot cannot parse it as a query.
+_TABLE_ARM = re.compile(
+    r"(?i)\bTABLE\s+"
+    r"((?:\"[^\"]+\"|\w+)(?:\s*\.\s*(?:\"[^\"]+\"|\w+))*)"
+    r"(?!\s*\()"
+)
+_SQL_STRING = re.compile(r"'(?:''|[^'])*'")
+_TABLE_DDL_PREFIX = re.compile(
+    r"(?i)\b(?:CREATE|DROP|ALTER|TRUNCATE|REPLACE|TEMP|TEMPORARY)\s+$"
+)
+
+
+def _normalize_table_union_arms(sql: str) -> str:
+    """Rewrite ``TABLE ident`` arms to ``SELECT * FROM ident`` (not in strings)."""
+    if "table" not in sql.lower():
+        return sql
+    strings = [(m.start(), m.end()) for m in _SQL_STRING.finditer(sql)]
+    out: list[str] = []
+    pos = 0
+    for m in _TABLE_ARM.finditer(sql):
+        if any(a <= m.start() < b for a, b in strings):
+            continue
+        prefix = sql[max(0, m.start() - 24) : m.start()]
+        if _TABLE_DDL_PREFIX.search(prefix):
+            continue
+        out.append(sql[pos : m.start()])
+        out.append(f"SELECT * FROM {m.group(1)}")
+        pos = m.end()
+    if not out:
+        return sql
+    out.append(sql[pos:])
+    return "".join(out)
+
+
 def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     """Match ``UNION ALL SELECT *`` by column name, not position.
 
@@ -405,18 +439,19 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     ``SUM(amount)`` can return 460 for a true 1,120. ``UNION ALL BY NAME``
     matches names. A true recursive CTE union (right arm reads that CTE)
     and arms with no star stay as written. Dialects without ``BY NAME``
-    (SQLite) are left alone.
+    (SQLite) are left alone. ``FROM t`` and ``TABLE t`` are star arms.
     """
     if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
         return sql
-    # Most asks are not unions. Parse only when both UNION and * appear;
-    # the AST decides whether * is a projection (SELECT *, alias.*, COLUMNS(*)).
-    if "union" not in sql.lower() or "*" not in sql:
+    # Most asks are not unions. The AST decides whether an arm is a star
+    # (SELECT *, FROM t, TABLE t, COLUMNS(...)).
+    if "union" not in sql.lower():
         return sql
     from sqlglot import exp, parse_one
 
+    source = _normalize_table_union_arms(sql)
     try:
-        tree = parse_one(sql, read=dialect)
+        tree = parse_one(source, read=dialect)
     except Exception:
         return sql
     changed = False
