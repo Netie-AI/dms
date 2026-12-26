@@ -3437,8 +3437,7 @@ def inplace_direct_query(
 ) -> dict[str, Any]:
     """Execute one read-only pushed-down SQL query in ``space_id`` enforcing caller permissions.
 
-    ``served`` is for the SQL an answer showed. That is always in the serving dialect, also in
-    a MySQL Space whose model writes MySQL: read as MySQL, its "type" would be a text.
+    ``served`` is for the SQL an answer showed (``execute_served_sql``).
     """
     from dms_core.people_map import bind_caller, reset_caller
 
@@ -3469,11 +3468,9 @@ def inplace_direct_query(
         caller_person_id=caller_person_id,
         secret_resolver=_resolve_secret if ask is not None else None,
     )
-    if served and catalog.get("mysql_dialect"):
-        written = {**catalog["mysql_dialect"], "read": dms_executor.SERVING_DIALECT}
-        catalog = {**catalog, "mysql_dialect": written}
+    run = iq.execute_served_sql if served else iq.execute_space_sql
     try:
-        res = iq.execute_space_sql(sql, catalog)
+        res = run(sql, catalog)
     except iq.InplaceQueryError as exc:
         if exc.code == "source_permission_denied":
             raise PermissionError(exc.detail) from exc

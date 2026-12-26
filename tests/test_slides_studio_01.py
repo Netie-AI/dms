@@ -262,26 +262,26 @@ def test_a_hidden_cell_says_so_and_an_answer_of_hidden_cells_is_left_out() -> No
     assert "DMSMASK" not in json.dumps(sections) and "(hidden)" in json.dumps(sections)
 
 
-def test_the_sql_an_answer_showed_is_not_read_as_mysql(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_sql_an_answer_showed_goes_back_to_mysql(monkeypatch: pytest.MonkeyPatch) -> None:
     """In MySQL "type" is a text, so the same SQL grouped nothing and the answer was left out."""
-    from types import SimpleNamespace
-
-    from dms_api import wiring
     from dms_executor import inplace_query as iq
 
     plan = {"mysql_dialect": {"read": "mysql", "target": "mysql"}, "tables": {}}
-    read: list[str] = []
+    ran: list[tuple[str, str]] = []
 
-    def execute(_sql: str, catalog: Any) -> Any:
-        read.append(iq._read_dialect(catalog))
-        empty: dict[str, Any] = {"columns": [], "rows": [], "sql_used": "", "pushed_queries": []}
-        return SimpleNamespace(**empty, sources_touched=[], drillthrough_token=None)
+    def execute(sql: str, catalog: Any) -> Any:
+        ran.append((iq._read_dialect(catalog), sql))
+        if sql.startswith("SELECT bad") and len(ran) == 1:
+            raise iq.InplaceQueryError("sql_not_analyzable", "")
+        return "rows"
 
-    monkeypatch.setattr(iq, "build_space_catalog", lambda **_: plan)
     monkeypatch.setattr(iq, "execute_space_sql", execute)
-    ask = SimpleNamespace(_warehouse=None)
-    for served in (False, True):
-        wiring.inplace_direct_query(
-            ask, space_id="sp", sql="select 1", caller_person_id=None, served=served
-        )
-    assert read == ["mysql", "duckdb"]
+    sql = 'SELECT "type", COUNT(*) AS n FROM rfam.family AS family GROUP BY "type"'
+    assert iq.execute_served_sql(sql, plan) == "rows"
+    assert ran == [("mysql", sql.replace('"', "`"))]
+    ran.clear()
+    assert iq.execute_served_sql("SELECT bad", plan) == "rows"
+    assert [read for read, _ in ran] == ["mysql", "duckdb"]
+    ran.clear()
+    iq.execute_served_sql(sql, {"tables": {}})
+    assert ran == [("duckdb", sql)]
