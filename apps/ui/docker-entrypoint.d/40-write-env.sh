@@ -33,13 +33,19 @@ fi
 
 OUT="${DMS_ENVJS_OUT:-/usr/share/nginx/html/env.js}"
 
-if [ -n "${DMS_API_BASE+x}" ] && [ "${#DMS_API_BASE}" -le 512 ]; then
-  quoted=$(json_string "$DMS_API_BASE")
-  # The value is data for %s, never the format string.
-  printf 'window.__ENV={"DMS_API_BASE":"%s"};\n' "$quoted" > "$OUT"
-elif [ -n "${DMS_API_BASE+x}" ]; then
-  echo "DMS_API_BASE is too long; env.js left empty" >&2
-  printf 'window.__ENV={};\n' > "$OUT"
-else
-  printf 'window.__ENV={};\n' > "$OUT"
-fi
+pairs=""
+
+# add NAME IS_SET VALUE. The value is data for %s, never the format string.
+add() {
+  [ -n "$2" ] || return 0
+  if [ "${#3}" -gt 512 ]; then
+    echo "$1 is too long; left out of env.js" >&2
+    return 0
+  fi
+  pairs="$pairs${pairs:+,}\"$1\":\"$(json_string "$3")\""
+}
+
+add DMS_API_BASE "${DMS_API_BASE+x}" "${DMS_API_BASE-}"
+# Address of Netie Crew, for "Hand over to Crew" under an answer. Unset: the button is not there.
+add DMS_CREW_URL "${DMS_CREW_URL+x}" "${DMS_CREW_URL-}"
+printf 'window.__ENV={%s};\n' "$pairs" > "$OUT"

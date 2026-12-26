@@ -86,6 +86,8 @@ _SKIP_KEYS = frozenset(
         "org",
         "issuer",
         "id",
+        # The engine's own link from a block to its result ("part-1"). The 1 is not a figure.
+        "result_id",
         "palette",
         "hero",
         "legend",

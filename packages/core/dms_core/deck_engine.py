@@ -87,6 +87,17 @@ def check(spec: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+def preview(spec: dict[str, Any], *, width: int = 1600) -> tuple[dict[str, Any], list[str]]:
+    """``(report, slides)``: the governance report and one JPEG data URL per slide, in order."""
+    body = _json("POST", "/preview", json={"spec": spec, "width": width})
+    report, images = body.get("report"), body.get("images")
+    if not isinstance(report, dict) or not isinstance(report.get("fails"), int):
+        raise DeckEngineError("preview_unreadable")
+    if not isinstance(images, dict) or not images:
+        raise DeckEngineError("preview_unreadable")
+    return report, [str(images[key]) for key in sorted(images, key=int)]
+
+
 def render(spec: dict[str, Any], fmt: str) -> tuple[bytes, dict[str, str]]:
     """File bytes plus the engine's X-Deck-* headers. ``strict`` so a failing spec never renders."""
     if fmt not in _FORMATS:

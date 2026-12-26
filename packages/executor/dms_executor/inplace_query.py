@@ -3015,6 +3015,23 @@ def execute_space_sql(
     return _run_validated(validate_space_sql(sql, catalog), catalog)
 
 
+def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecutionResult:
+    """Run the SQL that an answer showed once more, the way that answer ran.
+
+    ``sql_used`` is always in the serving dialect. In a MySQL Space the model wrote MySQL, so the
+    text goes back to MySQL first: read as it is, its "type" would be a text there, and read as
+    the serving dialect, a GROUP BY that only MySQL allows is refused.
+    """
+    if _read_dialect(catalog) != mysql_dialect.MYSQL:
+        return execute_space_sql(sql, catalog)
+    try:
+        back = sqlglot.transpile(sql, read=SERVING_DIALECT, write=mysql_dialect.MYSQL)
+        return execute_space_sql("; ".join(back), catalog)
+    except (InplaceQueryError, sqlglot.errors.SqlglotError):
+        plan = {**catalog["mysql_dialect"], "read": SERVING_DIALECT}
+        return execute_space_sql(sql, {**catalog, "mysql_dialect": plan})
+
+
 def _run_validated(
     qualified_tree: exp.Expression, catalog: Mapping[str, Any]
 ) -> InplaceExecutionResult:

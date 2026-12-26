@@ -420,6 +420,13 @@ def _source_is_birth(source: str) -> bool:
     return False
 
 
+def date_may_be_birth(column: str, table: str | None) -> bool:
+    """For a date whose stored column is known: its name, a notes column or a table of people."""
+    col = str(column or "").strip()
+    named = _source_is_birth(col) or _FREE_TEXT_COL.fullmatch(col) is not None
+    return named or _table_points_to_birth(table)
+
+
 def _date_lineage_status(
     column: str,
     column_sources: Mapping[str, frozenset[str]] | None,
