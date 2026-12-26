@@ -3078,8 +3078,8 @@ def _evaluate_join_and_union(
     from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
-    from dms_executor.sql_parse import parse_one_cached
     from dms_executor.space_ontology import _in_query, _times_outer_count
+    from dms_executor.sql_parse import parse_one_cached
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
