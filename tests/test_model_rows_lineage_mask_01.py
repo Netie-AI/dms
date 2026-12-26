@@ -238,7 +238,8 @@ def test_plain_figures_of_an_uploaded_file_are_readable(
     con = duckdb.connect(str(db))
     con.execute("create schema bronze")
     con.execute("create table bronze.orders(region varchar, customer_name varchar, spend int)")
-    con.execute("insert into bronze.orders values ('North', ?, 500), ('South', ?, 300)", list(NAMES))
+    rows = "('North', ?, 500), ('South', ?, 300)"
+    con.execute(f"insert into bronze.orders values {rows}", list(NAMES))
     con.close()
     monkeypatch.setattr(vq, "_grantable", lambda space_id, wh: {"bronze.orders"})
     hidden = json.dumps(_run(db, "SELECT customer_name AS who, spend FROM bronze.orders"))
