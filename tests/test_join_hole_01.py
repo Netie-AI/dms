@@ -268,6 +268,71 @@ def test_total_guard_proof_abstains_name_the_reason_on_generate(
         set_ontology_store(prev)
 
 
+def test_count_parent_ordered_inside_an_aggregate_abstains_on_generate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """COUNT(parent ORDER BY child) served 4 for a true 2. Fan trap, every door."""
+    sql = (
+        f"SELECT COUNT(d.name ORDER BY s.name) AS total FROM {od.SCHOOLS} s "
+        f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id"
+    )
+    true_sql = (
+        f"SELECT COUNT(DISTINCT d.district_id) AS total FROM {od.SCHOOLS} s "
+        f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id"
+    )
+    shape = {"sql": sql, "true_sql": true_sql, "wrong": 4, "true": 2}
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        _state_figures(rig, shape)
+        env = rig.ask(_Q, {"query_sql": sql, "plan_source": "ontology_plan"})
+        _assert_no_figure(env, shape, "unverified_join")
+        assert sql not in rig.cortex.executed
+    finally:
+        set_ontology_store(prev)
+
+
+def test_unnest_in_a_join_listing_abstains_on_generate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UNNEST([1, 2]) in a joined listing served 6 North rows for a true 3."""
+    sql = (
+        f"SELECT s.name, UNNEST([1, 2]) AS u FROM {od.SCHOOLS} s "
+        f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id WHERE d.name = 'North'"
+    )
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        served = od._oracle(rig.lake, sql)
+        assert len(served) == 6
+        env = rig.ask(_Q, {"query_sql": sql, "plan_source": "ontology_plan"})
+        assert_envelope_valid(env)
+        text = od._assert_abstain(env, "unverified_join")
+        assert sql not in (env.get("sql_used") or "")
+        assert sql not in rig.cortex.executed
+        assert "Alder" not in text
+    finally:
+        set_ontology_store(prev)
+
+
+def test_parent_column_in_the_statements_order_by_still_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ordering the result by a parent column repeats nothing: it still answers."""
+    sql = (
+        f"SELECT d.name AS district, COUNT(*) AS n FROM {od.SCHOOLS} s JOIN {od.DISTRICTS} d "
+        "ON s.district_id = d.district_id GROUP BY d.name ORDER BY d.name"
+    )
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        env = rig.ask(
+            "How many schools are in each district?",
+            {"query_sql": sql, "plan_source": "ontology_plan"},
+        )
+        _assert_serves(env, rig, sql)
+        assert sql in rig.cortex.executed
+    finally:
+        set_ontology_store(prev)
+
+
 def test_values_and_unnest_joins_still_abstain(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
