@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-26 - UNION ALL of SELECT * matches columns by name
+
+- **Fixed.** Two monthly files with the same names in a different order no longer mix columns under ``UNION ALL SELECT *``. Ingest groups by the name set and projects by name. Execute rewrites a star union to ``UNION ALL BY NAME`` (DuckDB). Explicit-column unions stay positional. Same-order stacks still total correctly. A swapped-header pair that used to serve 460 now serves 1,120.
+
 ## 2026-12-25 - No second reviewer, and a version tested by a simulated team
 
 - **Changed.** No merge waits for a second reviewer or a second model (DR-0013). CI on the exact head decides.

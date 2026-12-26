@@ -331,6 +331,78 @@ def _fetch(con: Any, sql: str) -> tuple[list[dict[str, Any]] | None, str | None]
         return None, typed_db_error(exc, written_names(con, sql))
 
 
+def _in_recursive_with(node: Any) -> bool:
+    from sqlglot import exp
+
+    cur = node
+    while cur is not None:
+        if isinstance(cur, exp.With) and cur.args.get("recursive"):
+            return True
+        cur = cur.parent
+    return False
+
+
+def _select_has_star(select: Any) -> bool:
+    from sqlglot import exp
+
+    if not isinstance(select, exp.Select):
+        return False
+    for proj in select.expressions:
+        if isinstance(proj, exp.Star):
+            return True
+        if isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+            return True
+    return False
+
+
+def _union_has_star(node: Any) -> bool:
+    from sqlglot import exp
+
+    cur = node
+    while isinstance(cur, (exp.Paren, exp.Subquery)):
+        cur = cur.this
+    if isinstance(cur, exp.Union):
+        return _union_has_star(cur.this) or _union_has_star(cur.expression)
+    return _select_has_star(cur)
+
+
+def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
+    """Match ``UNION ALL SELECT *`` by column name, not position.
+
+    DuckDB binds a positional ``UNION ALL`` of stars by ordinal. Two tables
+    with the same names in a different order then mix columns, so
+    ``SUM(amount)`` can return 460 for a true 1,120. ``UNION ALL BY NAME``
+    matches names. Recursive CTEs and arms with no star stay as written.
+    Dialects without ``BY NAME`` (SQLite) are left alone.
+    """
+    if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
+        return sql
+    # Most asks are not unions. Skip the parse unless a star arm is possible.
+    compact = " ".join(sql.lower().split())
+    if "union" not in compact or "select *" not in compact:
+        return sql
+    from sqlglot import exp, parse_one
+
+    try:
+        tree = parse_one(sql, read=dialect)
+    except Exception:
+        return sql
+    changed = False
+    for union in tree.find_all(exp.Union):
+        if union.args.get("by_name") or _in_recursive_with(union):
+            continue
+        if not _union_has_star(union):
+            continue
+        union.set("by_name", True)
+        changed = True
+    if not changed:
+        return sql
+    try:
+        return tree.sql(dialect=dialect)
+    except Exception:
+        return sql
+
+
 def run_readonly(
     sql: str,
     warehouse: Path,
@@ -360,6 +432,7 @@ def run_readonly(
     """
     from dms_core.harness_sec import enabled as harness_enabled
 
+    run_sql = align_star_union_sql(sql, EXTRACT_DIALECT)
     scope = None
     guarded = False
     if harness_enabled():
@@ -386,18 +459,18 @@ def run_readonly(
             from dms_executor.harness_sql import audit_run, cited_tables, fetch_capped
 
             try:
-                rows, err = fetch_capped(con, sql)
+                rows, err = fetch_capped(con, run_sql)
             except SERVING_ERRORS:
                 raise
             except Exception as exc:  # noqa: BLE001
-                return None, typed_db_error(exc, written_names(con, sql))
+                return None, typed_db_error(exc, written_names(con, run_sql))
             if err is None and rows is not None:
                 audit_run(prompt=prompt, tables=cited_tables(sql, EXTRACT_DIALECT))
             return rows, err
-        gate = _one_select(con, sql)
+        gate = _one_select(con, run_sql)
         if gate is not None:
             return None, gate
-        return _fetch(con, sql)
+        return _fetch(con, run_sql)
     finally:
         con.close()
 
