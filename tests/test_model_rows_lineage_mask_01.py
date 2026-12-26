@@ -268,3 +268,22 @@ def test_two_tables_with_one_last_name_stay_masked(
     rows = _run(warehouse, "SELECT customer_name AS who, spend FROM bronze.customers")
     sent = json.dumps(rows, default=str)
     assert not [s for s in SECRETS if s in sent]
+
+
+def test_a_date_of_business_is_readable_and_a_birthday_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "files.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("create schema bronze")
+    con.execute("create table bronze.invoices(issued_on date, dob date, total int)")
+    con.execute("insert into bronze.invoices values (DATE '2026-02-03', DATE '1990-04-01', 7)")
+    con.execute("create table bronze.staff(staff_name varchar, seen_on date)")
+    con.execute("insert into bronze.staff values (?, DATE '1990-11-23')", [NAMES[0]])
+    con.close()
+    monkeypatch.setattr(vq, "_grantable", lambda s, w: {"bronze.invoices", "bronze.staff"})
+    quarter = "SELECT 'Q' || quarter(issued_on) AS quarter, sum(total) AS s FROM bronze.invoices"
+    assert _run(db, f"{quarter} GROUP BY 1")[0]["quarter"] == "Q1"
+    born = _run(db, "SELECT year(dob) AS y, dob AS d FROM bronze.invoices")
+    seen = _run(db, "SELECT seen_on AS d FROM bronze.staff")
+    assert "1990" not in json.dumps([born, seen], default=str)

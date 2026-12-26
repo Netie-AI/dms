@@ -1309,7 +1309,7 @@ def _source_kinds(
     sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
 ) -> dict[str, str]:
     """Row column -> PII kind from the source columns it reads (PII-LINEAGE-02)."""
-    from dms_core.pii import classify_column
+    from dms_core.pii import classify_column, date_may_be_birth
 
     from dms_executor.demo_warehouse import connect_serving
     from dms_executor.output_lineage import UNKNOWN, output_kinds
@@ -1344,7 +1344,11 @@ def _source_kinds(
                         values = [row[0] for row in con.execute(sql_sample).fetchall()]
                     finally:
                         con.close()
-                    seen[(table, column)] = classify_column(column, values, table=real[table])
+                    kind = classify_column(column, values, table=real[table])
+                    # The stored column is known here: "issued_on" is no birthday for being a date.
+                    if kind == "dob" and not date_may_be_birth(column, real[table]):
+                        kind = None
+                    seen[(table, column)] = kind
                 except Exception:
                     seen[(table, column)] = UNKNOWN
             return seen[(table, column)]
