@@ -1492,41 +1492,16 @@ def _times_outer_count(root: exp.Expression) -> bool:
     return False
 
 
-def _exists_predicate(node: exp.Expression) -> tuple[exp.Exists, exp.Select | None] | None:
-    """The EXISTS inside a WHERE conjunct, however nested.
-
-    Unwraps ``Paren``, ``Not``, and FROM-less single-projection ``Select`` /
-    ``Subquery`` until ``Exists``. ``WHERE (SELECT (SELECT EXISTS (...)))``
-    and ``WHERE (SELECT NOT EXISTS (...))`` are the same constant as EXISTS.
-    Returns ``(exists, outermost FROM-less wrapper Select or None)``.
-    """
+def _fromless_select(node: exp.Expression) -> exp.Select | None:
+    """Outermost FROM-less Select wrapping a WHERE conjunct, else None."""
     cur: exp.Expression | None = node
-    wrapper: exp.Select | None = None
-    seen: set[int] = set()
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        while isinstance(cur, (exp.Paren, exp.Subquery, exp.Not, exp.Alias)):
-            nxt = cur.this
-            if nxt is None:
-                return None
-            cur = nxt
-        if isinstance(cur, exp.Exists):
-            return cur, wrapper
-        if (
-            isinstance(cur, exp.Select)
-            and len(cur.expressions) == 1
-            and not (cur.args.get("from") or cur.args.get("from_"))
-        ):
-            proj = _unwrap(cur.expressions[0])
-            if not isinstance(
-                proj, (exp.Paren, exp.Not, exp.Subquery, exp.Exists, exp.Select)
-            ):
-                return None
-            if wrapper is None:
-                wrapper = cur
-            cur = proj
-            continue
-        return None
+    while isinstance(cur, (exp.Paren, exp.Subquery, exp.Not, exp.Alias)):
+        nxt = cur.this
+        if nxt is None:
+            return None
+        cur = nxt
+    if isinstance(cur, exp.Select) and not (cur.args.get("from") or cur.args.get("from_")):
+        return cur
     return None
 
 
@@ -2135,10 +2110,9 @@ class _JoinRule:
       predicate (``SUM(CASE WHEN d.name = 'North' ...)``) is not;
     * WHERE may hold only these subqueries, each over ONE table with no
       grouping or nesting: ``[NOT] EXISTS`` correlated only by verified-link
-      equalities (an EXISTS with none of those, including a scalar
-      ``SELECT EXISTS (...)``, nested ``SELECT (SELECT EXISTS (...))``,
-      ``SELECT NOT EXISTS (...)``, and FROM-less ``EXISTS (SELECT 1)``, is
-      ``uncorrelated_subquery``);
+      equalities (every ``EXISTS`` anywhere in WHERE, including inside
+      CASE / AND / OR / IS / COALESCE / nested FROM-less SELECT, with no
+      verified-link tie is ``uncorrelated_subquery``);
       ``col IN (SELECT col ...)`` uncorrelated on a verified link;
       ``col <op> (SELECT AGG(same col) ...)`` uncorrelated.
 
@@ -2308,47 +2282,53 @@ class _JoinRule:
                 raise _Refuse("correlated_subquery")
 
     def where_subquery(self, c: exp.Expression, root: Scope) -> exp.Select:
-        hit = _exists_predicate(c)
-        if hit is not None:
-            body, wrapper = hit
-            inner_sel = _inner_select(body.this)
-            if inner_sel is None:
-                raise _Refuse("subquery_shape")
-            if not (inner_sel.args.get("from") or inner_sel.args.get("from_")):
-                # EXISTS (SELECT 1) is one constant TRUE: it filters nothing.
-                raise _Refuse("uncorrelated_subquery")
-            sub, inner = self._simple_inner(body.this)
-            if sub.find(exp.AggFunc):
-                raise _Refuse("subquery_shape")
-            inner_node = (id(inner), next(iter(_sources(inner))))
-            for proj in sub.expressions:
-                for col in proj.find_all(exp.Column):
-                    if self.col(col, inner)[0] != inner_node:
+        exists_nodes = list(c.find_all(exp.Exists))
+        if exists_nodes:
+            wrapper = _fromless_select(c)
+            last: exp.Select | None = None
+            for body in exists_nodes:
+                inner_sel = _inner_select(body.this)
+                if inner_sel is None:
+                    raise _Refuse("subquery_shape")
+                if not (inner_sel.args.get("from") or inner_sel.args.get("from_")):
+                    # EXISTS (SELECT 1) is one constant TRUE: it filters nothing.
+                    raise _Refuse("uncorrelated_subquery")
+                sub, inner = self._simple_inner(body.this)
+                if sub.find(exp.AggFunc):
+                    raise _Refuse("subquery_shape")
+                inner_node = (id(inner), next(iter(_sources(inner))))
+                for proj in sub.expressions:
+                    for col in proj.find_all(exp.Column):
+                        if self.col(col, inner)[0] != inner_node:
+                            raise _Refuse("correlated_subquery")
+                where = sub.args.get("where")
+                linked = False
+                for conj in _conjuncts(where.this if where is not None else None):
+                    owners = [self.col(x, inner) for x in conj.find_all(exp.Column)]
+                    nodes = {o[0] for o in owners}
+                    if nodes <= {inner_node}:
+                        continue
+                    if (
+                        len(nodes) != 2
+                        or inner_node not in nodes
+                        or not isinstance(conj, exp.EQ)
+                        or not isinstance(conj.this, exp.Column)
+                        or not isinstance(conj.expression, exp.Column)
+                    ):
                         raise _Refuse("correlated_subquery")
-            where = sub.args.get("where")
-            linked = False
-            for conj in _conjuncts(where.this if where is not None else None):
-                owners = [self.col(x, inner) for x in conj.find_all(exp.Column)]
-                nodes = {o[0] for o in owners}
-                if nodes <= {inner_node}:
-                    continue
-                if (
-                    len(nodes) != 2
-                    or inner_node not in nodes
-                    or not isinstance(conj, exp.EQ)
-                    or not isinstance(conj.this, exp.Column)
-                    or not isinstance(conj.expression, exp.Column)
-                ):
-                    raise _Refuse("correlated_subquery")
-                (_na, ra), (_nb, rb) = self.col(conj.this, inner), self.col(conj.expression, inner)
-                self.link_for({(ra[0], ra[1], rb[0], rb[1])})
-                linked = True
-            if not linked:
-                # Not tied to the outer row by a verified link, the EXISTS is one
-                # constant TRUE or FALSE: it filters nothing, and the second table
-                # it reads answers for a relationship no link proves.
-                raise _Refuse("uncorrelated_subquery")
-            return wrapper if wrapper is not None else sub
+                    (_na, ra), (_nb, rb) = self.col(conj.this, inner), self.col(
+                        conj.expression, inner
+                    )
+                    self.link_for({(ra[0], ra[1], rb[0], rb[1])})
+                    linked = True
+                if not linked:
+                    # Not tied to the outer row by a verified link, the EXISTS is one
+                    # constant TRUE or FALSE: it filters nothing, and the second table
+                    # it reads answers for a relationship no link proves.
+                    raise _Refuse("uncorrelated_subquery")
+                last = sub
+            assert last is not None
+            return wrapper if wrapper is not None else last
         in_q = _in_query(c) if isinstance(c, exp.In) else None
         if in_q is not None:
             left = c.this

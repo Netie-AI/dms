@@ -3075,7 +3075,7 @@ def _evaluate_join_and_union(
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
-    from dms_executor.space_ontology import _exists_predicate, _in_query, _times_outer_count
+    from dms_executor.space_ontology import _in_query, _times_outer_count
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
@@ -3459,12 +3459,11 @@ def _evaluate_join_and_union(
         return False
 
     def _exists_from(sub: exp.Select) -> exp.Select:
-        """The FROM-bearing SELECT inside nested scalar ``SELECT [NOT] EXISTS`` wrappers."""
-        hit = _exists_predicate(sub)
-        if hit is None:
+        """The FROM-bearing SELECT of the first EXISTS anywhere under ``sub``."""
+        found = next(iter(sub.find_all(exp.Exists)), None)
+        if found is None:
             return sub
-        body, _wrapper = hit
-        inner = _unwrap_expr(body.this)
+        inner = _unwrap_expr(found.this)
         return inner if isinstance(inner, exp.Select) else sub
 
     def _correlated(
@@ -3671,6 +3670,21 @@ def _evaluate_join_and_union(
         if not src_entries:
             continue
         outer_tables = {t for src in src_entries for t in src.tables}
+        where_node = sel.args.get("where")
+        if space_id and isinstance(where_node, exp.Where) and where_node.this is not None:
+            # Every EXISTS in WHERE, whatever scalar expression wraps it
+            # (CASE, AND, OR, IS, COALESCE, nested FROM-less SELECT).
+            for ex in where_node.this.find_all(exp.Exists):
+                inner_q: exp.Expression | None = ex.this
+                while isinstance(inner_q, (exp.Paren, exp.Subquery)):
+                    inner_q = inner_q.this
+                if not isinstance(inner_q, exp.Select):
+                    return "unverified_join:uncorrelated_subquery", []
+                why = _correlated(inner_q, src_entries, outer_tables, exists=True)
+                if why == "uncorrelated_subquery":
+                    return "unverified_join:uncorrelated_subquery", []
+                if why:
+                    return _not_a_key(*why), []
         for semi in sel.find_all(exp.In, exp.Any):
             if semi.find_ancestor(exp.Select) is not sel:
                 continue
