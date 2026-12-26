@@ -1,6 +1,256 @@
-# PARKING_LOT.md — DMS
+# PARKING_LOT.md - DMS
 
 **Deferred until condition is met.**
+
+Lane 8 (2 Dec 2026) parked the table's STALE-PARK and SUPERSEDED rows as recommendations. Nothing below was closed, deleted or merged by that lane. Unlock is a founder "close" or "keep" on `/workspace/nl58/parking-recommendations.md`. DIRTY PRs that were rebased onto new draft PRs are not parked here.
+
+## PARK-DMS-601: UX-SIGNIN-01 in-app sign-in (`DMS_APP_LOGIN`)
+
+https://github.com/Netie-AI/dms/pull/601. Draft, still open. Studio already has sign-in. This is a second in-app login surface behind a default-off flag.
+
+**Why parked:** stale against current main; UI lane 1 does not own it; founder has not named a customer who needs in-app login besides Studio.
+
+**Unlock:** a named customer asks for in-app login, the flag stays digit-1 only, and the founder says keep. Otherwise close.
+
+## PARK-DMS-672: SCIM-01 (`DMS_SCIM`)
+
+https://github.com/Netie-AI/dms/pull/672. Open. SCIM 2.0 user and group provisioning.
+
+**Why parked:** no buyer has named SCIM deprovision. Auth changes need the 1-hour founder-objection window. Overlaps READY-02 leftover (SAML/SCIM).
+
+**Unlock:** a buyer names SCIM, founder GO for auth, no IdP secret in the repo (OpenVault `cred_ref` only).
+
+## PARK-DMS-690: CREATE-DECK-ENGINE-01 model-designed deck
+
+https://github.com/Netie-AI/dms/pull/690. Open. A model designs the deck; DMS and the engine govern it.
+
+**Why parked:** held on a fake KPI and unmasked rows (playbook 9.4). Not customer-day-1.
+
+**Unlock:** deck figures come only from proven insights, FDE review of every number, and a steward GO. Rebase onto current main on a new branch first.
+
+## PARK-DMS-713: FORECAST-TOOL-01 backtested forecast
+
+https://github.com/Netie-AI/dms/pull/713. Open. Forecast from governed history, or it says naive wins.
+
+**Why parked:** playbook 9.3 is MISSING on main. Do not promise forecasts. Needs a runner that beats a naive baseline on held-out data.
+
+**Unlock:** the DMS-ML-01 leftover runner exists, leakage/split/row/time gates pass, and the founder says keep. Rebase onto current main on a new branch first.
+
+## PARK-DMS-739: handoff state refresh
+
+https://github.com/Netie-AI/dms/pull/739. Open. Handoff state snapshot.
+
+**Why parked:** STATUS.md and handoff/STATE.md move every hour. A stale state PR is noise.
+
+**Unlock:** close unless the founder wants that snapshot kept as history. Do not rebase.
+
+## PARK-DMS-805: HANDOFF-CONTRACT-01 north star / auto-dispatch
+
+https://github.com/Netie-AI/dms/pull/805. Open. North star, Grok/Claude contract, auto-dispatch design.
+
+**Why parked:** docs-only; conflicts with the live handoff files; Claude-role language is now forbidden in live runs (founder 2 Dec, no Claude API).
+
+**Unlock:** rewrite without a Claude live-run role, rebase onto current main on a new branch, founder says keep.
+
+## PARK-DMS-806: FDE-PLAYBOOK-2W-01 two-week playbook pack
+
+https://github.com/Netie-AI/dms/pull/806. Open. Playbook, must-fix list, access letter, sensor guide, customer setup.
+
+**Why parked:** the playbook file is refreshed on the lane 8 docs PR against `0b8fbc0b`. The rest of the pack (MUST_FIX, DATA_ACCESS, HARDWARE_SENSORS, CUSTOMER_SETUP, README links) still lives only on #806.
+
+**Unlock:** land the remaining #806 files after the docs PR, or close #806 if the docs PR fully supersedes the playbook file and the founder files the rest as new PRs.
+
+## PARK-DMS-808: SCALE-11 unmarked operator DuckDB guard
+
+https://github.com/Netie-AI/dms/pull/808. Open. Guard `ensure_demo_warehouse` against unmarked operator DuckDB files.
+
+**Why parked:** demo-warehouse safety; not on the customer must-fix list; DIRTY against main.
+
+**Unlock:** rebase onto current main on a new branch, add an offline test that refuses an unmarked file, founder says keep.
+
+## PARK-CORTEX-497: INSIGHTS-NO-SELECT-01 reasoning preamble hides SQL
+
+https://github.com/Netie-AI/cortex/pull/497. Open. AGREE at `b5d1a176` but DIRTY. Customer must-fix #5.
+
+**Why parked:** this lane's scope is DMS rebase only. Cortex edits are out of band. DIRTY means the AGREE is void on a rebase.
+
+**Unlock:** Cortex owner rebases onto current Cortex main on a new branch, restores AGREE at the new head, CI green. Founder says keep (must-fix #5).
+
+## PARK-OV-217: Cursor API as an opt-in OpenVault provider
+
+https://github.com/Netie-AI/OpenVault/pull/217. Open, keep draft. Cursor provider.
+
+**Why parked:** waits for the founder's `CURSOR_API_KEY` import via the vault and the customer-data-via-Cursor GO. Do not run it.
+
+**Unlock:** founder imports the key through the vault form (never a commit) and says GO for customer data via Cursor.
+
+## PARK-OV-214: OpenVault deploy image
+
+https://github.com/Netie-AI/OpenVault/pull/214. Open.
+
+**Why parked:** deploy-image work is not a DMS rebase. No customer-day-1 block named in the playbook for this PR.
+
+**Unlock:** OpenVault owner rebases, founder says keep for a named install topology.
+
+## PARK-OV-171: superapp planner (founder decision)
+
+https://github.com/Netie-AI/OpenVault/pull/171. Open draft.
+
+**Why parked:** marked DRAFT (founder decision). Superapp planner is out of DMS two-week scope.
+
+**Unlock:** founder decision to keep or close. Do not rebase until that decision.
+
+## PARK-OV-99: FreeRoute and FreeBuild fork (DR-0018)
+
+https://github.com/Netie-AI/OpenVault/pull/99. Open. Fork OmniRoute and Openship into OpenVault.
+
+**Why parked:** large product fork, not a customer must-fix, stale.
+
+**Unlock:** founder GO on DR-0018 landing, then rebase on a new OpenVault branch.
+
+## PARK-NETIE-67: PRD ledger rows F-TBD-45..
+
+https://github.com/Netie-AI/Netie/pull/67. Open. Ledger rows F-TBD-45 to F-TBD-78, 87 to 96 and 100 to 107. Governed-docs check is red.
+
+**Why parked:** this lane's scope is DMS rebase only. Ledger format fix is a Netie-repo edit.
+
+**Unlock:** Netie owner fixes the ledger format so the governed-docs check is green, then founder says keep.
+
+## PARK-NETIE-66: PRD-001 F-TBD-19 harness not solution
+
+https://github.com/Netie-AI/Netie/pull/66. Open.
+
+**Why parked:** PRD amendment docs; not a DMS code path. Stale.
+
+**Unlock:** PRD agent intake, founder says keep, rebase on a new Netie branch.
+
+## PARK-NETIE-65: voice-capture Docker deploy
+
+https://github.com/Netie-AI/Netie/pull/65. Open.
+
+**Why parked:** voice capture is out of DMS demo scope (CLAUDE.md).
+
+**Unlock:** founder names voice as in-scope for a customer, then keep. Otherwise close.
+
+## PARK-NETIE-64: ecosystem adoption waves 1 and 2
+
+https://github.com/Netie-AI/Netie/pull/64. Open.
+
+**Why parked:** ecosystem docs, not a DMS ship gate.
+
+**Unlock:** founder says keep as public docs. Otherwise close.
+
+## PARK-NETIE-63: recut 2 track sibling lanes
+
+https://github.com/Netie-AI/Netie/pull/63. Open.
+
+**Why parked:** sibling patch recut on Netie, not DMS.
+
+**Unlock:** Netie CI green on a new branch, founder says keep.
+
+## PARK-NETIE-59: re-cut sibling patches; park voice capture
+
+https://github.com/Netie-AI/Netie/pull/59. Open.
+
+**Why parked:** same family as #63/#65. Voice capture stays out of DMS demo scope.
+
+**Unlock:** founder says keep the CI recut and close the voice half, or close the PR.
+
+## PARK-DMS-429: DROP-ROUTE-FIELDS-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/429. Closed. Stop sending model and strict to Cortex.
+
+**Why parked:** closed leftover in STATUS. Routing lives in OpenVault now.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-426: share the serving attach (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/426. Closed.
+
+**Why parked:** closed leftover. Serving attach landed elsewhere on main.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-434: CHECKER-FANOUT-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/434. Closed. Hold L2 until grain and grant checks pass.
+
+**Why parked:** closed leftover. L2 remains off unless `DMS_L2_ENABLED=1` (never committed).
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-433: COMPILE-FALLBACK-KEEP-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/433. Closed.
+
+**Why parked:** closed leftover. Compile-after-extract is not a live ticket.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-409: INTENT-SPEC-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/409. Closed. Check writer SQL against a second-route spec.
+
+**Why parked:** closed leftover. A second-route spec that writes the answer is a DR-0012 violation if it is a rule lane.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-430: AI-call error must not serve GEN-01 L2 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/430. Closed.
+
+**Why parked:** closed leftover. Error-to-L2 is a safety leftover, not a live PR.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-419: ASK-CLARIFY-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/419. Closed. One clarifying question when the ask is ambiguous.
+
+**Why parked:** closed leftover. Ask-back cards are on main (`/clarify/pick`).
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-422: GRANT-KEY-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/422. Closed. Key grants by source + table.
+
+**Why parked:** closed leftover. Grants are on the connect path on main.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-431: AI-LADDER-PLAN-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/431. Closed. Plan, then one higher OpenVault tier.
+
+**Why parked:** closed leftover. Model routing is OpenVault-only.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-435: GOLD-LEAK-01 (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/435. Closed. Stop serving answers from the scoring fixture.
+
+**Why parked:** closed leftover. Never quote scored-pack content; leak guards live in CI.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-437: bound every serving lock wait (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/437. Closed.
+
+**Why parked:** closed leftover. Deadline-bounded locks are not a live ticket.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
+
+## PARK-DMS-455: WIRE-01c dms_payload plan+SQL stamps (SUPERSEDED)
+
+https://github.com/Netie-AI/dms/pull/455. Closed.
+
+**Why parked:** closed leftover. Payload stamps landed on later executor work.
+
+**Unlock:** strike the STATUS leftover. Do not reopen.
 
 ## DMS-GOV-01: OpenVault has no per-user cap write
 
