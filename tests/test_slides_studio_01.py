@@ -162,3 +162,58 @@ def test_off_unless_the_digit_1_and_the_engine_is_on(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("DMS_SLIDES", "1")
     monkeypatch.delenv("DMS_CREATE_DECK_ENGINE")
     assert slides.enabled() is False
+
+
+def test_an_answer_from_a_connected_database_is_read_again_there(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from dms_api.wiring import rows_again
+    from dms_core.people_map import InplaceSourceConfig, reset_space_maps, space_map_store
+    from dms_executor.inplace_query import reset_inplace_cache
+
+    path = tmp_path / "shop.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE sales (region TEXT, email TEXT, total INTEGER)")
+    people = [("North", "ann.lee@example.com", 7), ("South", "bo@example.com", 9)]
+    con.executemany("INSERT INTO sales VALUES (?, ?, ?)", people)
+    con.commit()
+    con.close()
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(tmp_path / "lake.duckdb"))
+    reset_space_maps()
+    reset_inplace_cache()
+    try:
+        space_map_store().register_inplace_source(
+            InplaceSourceConfig(
+                source_id="src_shop",
+                space_id="sp",
+                alias="shop",
+                name="Shop",
+                kind="sqlite",
+                database=str(path),
+            )
+        )
+
+        class Ask:
+            _warehouse = None
+
+        def again(*, space_id: str, sql: str) -> dict[str, Any]:
+            return rows_again(Ask(), space_id=space_id, sql=sql, caller=None)
+
+        by_region = "SELECT region, total FROM shop.sales ORDER BY total DESC"
+        asked = [
+            {"question": q, "text": "", "sql": sql}
+            for q, sql in (
+                ("Sales by region?", by_region),
+                ("Who?", "SELECT email AS contact, total FROM shop.sales"),
+                ("Gone?", "DELETE FROM shop.sales"),
+            )
+        ]
+        sections, left_out = slides.collect(asked, space_id="sp", run_sql=again)
+    finally:
+        reset_space_maps()
+        reset_inplace_cache()
+    assert [s["title"] for s in sections] == ["Sales by region?", "Who?"]
+    assert "South" in json.dumps(sections[0]) and "example.com" not in json.dumps(sections[1])
+    assert left_out == ["Gone?"]

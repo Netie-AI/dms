@@ -3481,3 +3481,18 @@ def inplace_direct_query(
         "sources": res.sources_touched,
         "drillthrough_token": res.drillthrough_token,
     }
+
+
+def rows_again(ask: Any, *, space_id: str, sql: str, caller: str | None) -> dict[str, Any]:
+    """The rows of an answer, read again where that answer read them.
+
+    A Space with a connected database is asked there, with the caller's rights at the
+    source. Any other Space goes through ``run_gated_sql``. Masked either way.
+    """
+    from dms_core.people_map import space_map_store
+
+    if not space_map_store().has_space_ops(space_id):
+        return run_gated_sql(space_id=space_id, sql=sql)
+    found = inplace_direct_query(ask, space_id=space_id, sql=sql, caller_person_id=caller)
+    masked = dms_executor.verified_queries.mask_served_rows(found["sql_used"], found["rows"])
+    return {"ok": True, "rows": masked, "row_count": len(masked)}

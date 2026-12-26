@@ -30,7 +30,7 @@ import os
 import re
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -1371,6 +1371,15 @@ def _mask_adjust_rows(
     sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
 ) -> list[dict[str, Any]]:
     """Envelope mask plus the source-column mask. The SQL text is not returned."""
+    prepared = _json_rows(rows)
+    kinds = _source_kinds(sql, prepared, db=db, allowed=allowed, dialect=dialect)
+    return mask_served_rows(sql, prepared, source_kinds=kinds)
+
+
+def mask_served_rows(
+    sql: str, rows: list[dict[str, Any]], *, source_kinds: Mapping[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Rows of ``sql`` as a person may see them, wherever the statement ran."""
     from dms_core.pii import fail_closed_mask_payload
 
     from dms_executor.sql_currency import served_column_sources
@@ -1388,7 +1397,7 @@ def _mask_adjust_rows(
         sources=[],
         sql_used=None,
         column_sources=sources,
-        source_kinds=_source_kinds(sql, prepared, db=db, allowed=allowed, dialect=dialect),
+        source_kinds=source_kinds,
     )
     out = masked.get("rows")
     if not isinstance(out, list):

@@ -10,12 +10,13 @@ import json
 import logging
 import re
 from collections.abc import Iterator
+from functools import partial
 from typing import Any
 
 from cortex_client import compliance_gate
 from dms_core import deck_engine, slides
 from dms_core.ov_chat import load_api_key
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,8 +24,9 @@ from dms_api.connect_auth import connect_actor
 from dms_api.deps import AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature
+from dms_api.persona_actor import resolve_space_caller
 from dms_api.space_access import person_email
-from dms_api.wiring import business_view, run_gated_sql
+from dms_api.wiring import business_view, rows_again
 
 router = APIRouter(prefix="/v1/slides", tags=["slides"])
 logger = logging.getLogger(__name__)
@@ -95,6 +97,7 @@ def _frame(event: dict[str, Any]) -> bytes:
 @router.post("")
 def start_slides(
     body: StartIn,
+    request: Request,
     store: SpaceStoreDep,
     ask: AskServiceDep,
     cortex: CortexDep,
@@ -113,8 +116,11 @@ def start_slides(
     )
     guard_feature(settings, "create")
     # Read here and not in the stream: who is asking is known while the request is open.
+    caller = resolve_space_caller(request, settings, space_id=body.space_id)
     sections, left_out = slides.collect(
-        [a.model_dump() for a in body.answers], space_id=body.space_id, run_sql=run_gated_sql
+        [a.model_dump() for a in body.answers],
+        space_id=body.space_id,
+        run_sql=partial(rows_again, ask, caller=caller),
     )
     if body.business:
         tiles = business_view(ask, space_id=body.space_id).get("tiles") or []
