@@ -35,6 +35,18 @@ STAR_UNION = (
     "UNION ALL SELECT * FROM bronze.feb_sheet"
     ") u"
 )
+QUALIFIED_STAR_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "SELECT a.* FROM bronze.jan_sheet a "
+    "UNION ALL SELECT b.* FROM bronze.feb_sheet b"
+    ") u"
+)
+COMPACT_STAR_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "SELECT*FROM bronze.jan_sheet "
+    "UNION ALL SELECT*FROM bronze.feb_sheet"
+    ") u"
+)
 EXPLICIT_UNION = (
     "SELECT SUM(amount) AS total FROM ("
     "SELECT sku, amount, units FROM bronze.jan_sheet "
@@ -113,6 +125,13 @@ def test_align_rewrites_star_union_and_leaves_controls() -> None:
     assert align_star_union_sql(plain) is plain
     star_no_union = "SELECT * FROM bronze.jan_sheet"
     assert align_star_union_sql(star_no_union) is star_no_union
+    count_union = (
+        "SELECT COUNT(*) AS n FROM bronze.jan_sheet "
+        "UNION ALL SELECT COUNT(*) FROM bronze.feb_sheet"
+    )
+    assert align_star_union_sql(count_union) is count_union
+    for sql in (QUALIFIED_STAR_UNION, COMPACT_STAR_UNION):
+        assert "UNION ALL BY NAME" in align_star_union_sql(sql).upper().replace("\n", " ")
 
 
 def test_monthly_files_group_by_name_not_position(tmp_path: Path) -> None:
@@ -212,3 +231,87 @@ def test_plain_path_star_union_serves_the_true_total(
     text = str(out.get("text") or "").replace(",", "")
     assert str(WRONG_TOTAL) not in text
     assert str(TRUE_TOTAL) in text
+
+
+@pytest.mark.parametrize("sql", [QUALIFIED_STAR_UNION, COMPACT_STAR_UNION])
+def test_run_readonly_star_spellings_return_the_true_total(tmp_path: Path, sql: str) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows, err = run_readonly(sql, path)
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+@pytest.mark.parametrize("sql", [QUALIFIED_STAR_UNION, COMPACT_STAR_UNION])
+def test_plain_path_star_spellings_serve_the_true_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    monkeypatch.delenv("DMS_PLAIN_PATH", raising=False)
+    reset_cache()
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    out = run_plain(
+        "What is the total amount?",
+        warehouse=path,
+        grantable={"bronze.jan_sheet", "bronze.feb_sheet"},
+        dialect="duckdb",
+        space_id="s",
+        session_id="a",
+        chat=Model(sql, float(TRUE_TOTAL)),
+    )
+    env = out["envelope"]
+    assert_envelope_valid(env)
+    assert out["abstained"] is False, out
+    assert out["rows"] == [{"total": TRUE_TOTAL}]
+    text = str(out.get("text") or "").replace(",", "")
+    assert str(WRONG_TOTAL) not in text
+    assert str(TRUE_TOTAL) in text
+
+
+def test_execute_space_sql_star_union_returns_the_true_total(tmp_path: Path) -> None:
+    from dms_executor.inplace_query import (
+        build_space_catalog,
+        execute_space_sql,
+        reset_inplace_cache,
+    )
+
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    reset_inplace_cache()
+    catalog = build_space_catalog(
+        space_id="s",
+        warehouse=path,
+        lake_grantable={"bronze.jan_sheet", "bronze.feb_sheet"},
+        caller_person_id=None,
+    )
+    result = execute_space_sql(STAR_UNION, catalog)
+    assert result.rows == [{"total": TRUE_TOTAL}]
+
+
+def test_demo_warehouse_execute_sql_star_union_returns_the_true_total(tmp_path: Path) -> None:
+    from dms_executor.demo_warehouse import execute_sql
+
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows = execute_sql(STAR_UNION, path=path)
+    assert rows == [{"total": TRUE_TOTAL}]

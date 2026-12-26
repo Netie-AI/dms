@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-26 - Star-union rewrite covers SELECT a.* and remaining execute paths
+
+- **Fixed.** The fast skip matches ``SELECT *``, ``SELECT*``, and ``alias.*``, not only the spaced form. ``execute_space_sql`` and ``demo_warehouse.execute_sql`` apply the same ``UNION ALL BY NAME`` rewrite.
+
 ## 2026-12-26 - UNION ALL of SELECT * matches columns by name
 
 - **Fixed.** Two monthly files with the same names in a different order no longer mix columns under ``UNION ALL SELECT *``. Ingest groups by the name set and projects by name. Execute rewrites a star union to ``UNION ALL BY NAME`` (DuckDB). Explicit-column unions stay positional. Same-order stacks still total correctly. A swapped-header pair that used to serve 460 now serves 1,120.

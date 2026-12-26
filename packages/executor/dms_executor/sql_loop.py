@@ -366,6 +366,11 @@ def _union_has_star(node: Any) -> bool:
     return _select_has_star(cur)
 
 
+# Star as a selected column: ``SELECT *``, ``SELECT*``, ``SELECT a.*``.
+# Not ``COUNT(*)``. Used only to skip the sqlglot walk on non-star unions.
+_STAR_SELECT = re.compile(r"(?is)select(?:\s+distinct|\s+all)?\s*(?:\w+\s*\.\s*)*\*")
+
+
 def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     """Match ``UNION ALL SELECT *`` by column name, not position.
 
@@ -378,8 +383,7 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
         return sql
     # Most asks are not unions. Skip the parse unless a star arm is possible.
-    compact = " ".join(sql.lower().split())
-    if "union" not in compact or "select *" not in compact:
+    if "union" not in sql.lower() or _STAR_SELECT.search(sql) is None:
         return sql
     from sqlglot import exp, parse_one
 
