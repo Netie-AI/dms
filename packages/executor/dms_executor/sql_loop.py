@@ -375,7 +375,7 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     matches names. Recursive CTEs and arms with no star stay as written.
     Dialects without ``BY NAME`` (SQLite) are left alone.
     """
-    if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT, "duckdb"}:
+    if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
         return sql
     from sqlglot import exp, parse_one
 
