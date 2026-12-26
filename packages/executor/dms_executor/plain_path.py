@@ -59,6 +59,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import date
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,6 +73,7 @@ from dms_executor import (
     answer_declared,
     onto_struct,
     parse_coverage,
+    period_used,
     personal_output,
     row_state,
 )
@@ -1346,6 +1348,10 @@ class _Loop:
         # What the model declared about its result (answer_declared).
         self.measures = ""
         self.sentence = ""
+        self.unit = ""
+        #: PERIOD-01: the period the model declared, and whether it was told it does not fit
+        self.period: tuple[date, date] | None = None
+        self.period_told = False
         #: what the last query marked as not answering would have measured
         self.not_held: str | None = None
         self.declared_no_sql: set[str] = set()
@@ -1972,7 +1978,50 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         )
         if refused:
             return refused
+        misfit = _period_misfit(state, statement)
+        if misfit:
+            state.rows = state.rows_masked = state.result = state.sql = None
+            state.seen_sql.discard(" ".join(sql.split()).casefold())
+            state.failed = misfit.split(":", 1)[0]
+            return json.dumps({"error": misfit}), True, False
     return json.dumps(payload, default=str), False, True
+
+
+def _dates_in(state: _Loop, statement: str) -> period_used.Found:
+    """PERIOD-01: the statement's dates, read where the statement ran."""
+
+    def run(probe: str) -> list[list[Any]]:
+        result, err = _execute(state.mapped["path"], state.mapped["dialect"], probe, store=False)
+        if err or result is None:
+            raise RuntimeError(err or "probe_failed")
+        return [list(row.values()) for row in result["rows"]]
+
+    return period_used.find(
+        statement, state.mapped.get("dialect"), state.mapped.get("tables") or {}, run
+    )
+
+
+def _today(state: _Loop) -> date:
+    day = state.mapped.get("period_end")
+    return date.fromisoformat(day) if day else date.today()
+
+
+def _period_misfit(state: _Loop, statement: str) -> str:
+    """The writer hears once that its statement does not fit the period it declared."""
+    if state.period is None or state.period_told or state.tool_turns >= MAX_TOOL_TURNS:
+        return ""
+    found = _dates_in(state, statement)
+    # A period that reaches past the last record keeps its statement: the answer says so.
+    said = period_used.refusal(found, state.period)
+    state.period_told = bool(said)
+    return said
+
+
+def _period_said(state: _Loop, statement: str) -> str:
+    if not statement:
+        return ""
+    found = _dates_in(state, statement)
+    return period_used.lines(found, state.period, _today(state))
 
 
 def _tell_once(state: _Loop, key: str, behind: Behind) -> str:
@@ -2186,6 +2235,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
     )
     reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     _note_model(state, reply)
+    answer_declared.keep_words(state, reply)
     if answer_declared.on_answer(state, reply):
         return _cost(reply)
     ok, spent = settle(state, reply, chat)
@@ -2214,6 +2264,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
         state.failed = first_fail
         return _cost(reply) + spent
     _note_model(state, repair)
+    answer_declared.keep_words(state, repair)
     if answer_declared.on_answer(state, repair):
         return _cost(reply) + _cost(repair) + spent
     ok, again = settle(state, repair, chat)
@@ -4635,6 +4686,7 @@ def _answer_tool() -> list[dict[str, Any]]:
             ),
             {
                 "answers_question": answer_declared.answer_field(),
+                **answer_declared.answer_words(),
                 "direct_answer": {"type": "string"},
                 "explanation": {"type": "string"},
                 "chart_hint": {"type": "string"},
@@ -5172,6 +5224,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         said = state.repeated if state.failed == "identical_sql" else ""
         text = plain_text(reason_code(said or state.failed or "no_sql"), fallback)
+        if state.failed in {"empty_result", "identical_sql"} and state.period is not None:
+            text = f"{text} {_period_said(state, str(state.sql or ''))}".strip()
         env = build_abstain(
             reason=state.failed or "no_sql",
             question=state.question,
@@ -5238,6 +5292,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             state.mapped.get("period_end"),
         )
         lead = f"{lead} {as_of}".strip()
+        lead = f"{lead} {_period_said(state, str(state.sql or ''))}".strip()
         beside = " ".join(
             item.line() for item in [*state.lookalikes, *state.shared_names, *state.notices]
         )

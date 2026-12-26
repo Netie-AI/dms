@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,7 @@ from dms_executor import (
     answer_declared,
     join_measured,
     parse_coverage,
+    period_used,
     personal_output,
     source_push,
 )
@@ -42,6 +43,7 @@ from dms_executor.inplace_query import (
     several_sources,
     validate_space_sql,
 )
+from dms_executor.period_end import period_end
 from dms_executor.plain_askback import join_help, suggest_question
 from dms_executor.plain_path import (
     ANSWER_CHECK_TEXT,
@@ -1016,6 +1018,7 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
     )
     _note_model(state, reply)
+    answer_declared.keep_words(state, reply)
     if answer_declared.on_answer(state, reply):
         return _cost(reply)
     ok, spent = settle(state, reply, chat)
@@ -1035,6 +1038,7 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
     )
     _note_model(state, repair)
+    answer_declared.keep_words(state, repair)
     if answer_declared.on_answer(state, repair):
         return _cost(reply) + _cost(repair) + spent
     ok, again = settle(state, repair, chat)
@@ -1047,6 +1051,22 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         state.caveats = ""
         state.failed = state.failed or "figure_not_in_rows"
     return _cost(reply) + _cost(repair) + spent + again
+
+
+def _dates_said(state: _InplaceState, statement: str) -> str:
+    """PERIOD-01: the dates the statement limited, read in the connected database."""
+
+    def run(probe: str) -> list[list[Any]]:
+        return [list(dict(row).values()) for row in execute_space_sql(probe, state.catalog).rows]
+
+    if not statement:
+        return ""
+    dialect = str(state.mapped.get("dialect") or state.catalog.get("dialect") or "")
+    tables = state.mapped.get("tables") or state.catalog.get("tables") or {}
+    found = period_used.find(statement, dialect, tables, run)
+    day = period_end(state.space_id)
+    today = date.fromisoformat(day) if day else datetime.now(UTC).date()
+    return period_used.lines(found, state.period, today)
 
 
 def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str, Any]:
@@ -1179,7 +1199,9 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         served_rows = _served_rows(state)
         said = say_each_currency(_served_text(state).strip(), served_rows, str(res.sql_used or ""))
         said = say_one_total(said, state.question, served_rows, str(res.sql_used or ""))
-        served_text = personal_output.say_withheld(state, f"{said}\n{beside}".strip())
+        dates = _dates_said(state, str(res.sql_used or ""))
+        said_all = f"{dates}\n{said}\n{beside}".strip()
+        served_text = personal_output.say_withheld(state, said_all)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")
         grounded = [t for s in res.sources_touched for t in s.get("tables", [])]

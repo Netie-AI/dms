@@ -1513,7 +1513,14 @@ def recover(state: Any) -> bool:
         or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *cover]))
         or not numbers_backed(text, rows, question=asked, masked_rows=cover)
     ):
-        text = _declared_sentence(state, rows, cover) or narrative_from_rows(rows, cover)
+        from dms_executor.answer_declared import unit_of
+
+        text = _declared_sentence(state, rows, cover) or narrative_from_rows(
+            rows,
+            cover,
+            measures=str(getattr(state, "measures", "") or ""),
+            unit=unit_of(state),
+        )
     if (
         not text
         or "DMSMASK_" in text
@@ -1584,6 +1591,9 @@ def _format_row_brief(
 def narrative_from_rows(
     rows: Sequence[Mapping[str, Any]],
     masked: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    measures: str = "",
+    unit: str = "",
 ) -> str:
     """Deterministic row-backed sentence for every non-empty result shape.
 
@@ -1617,7 +1627,7 @@ def narrative_from_rows(
         if not (isinstance(shown_val, str) and shown_val.startswith("DMSMASK_")):
             number = None if isinstance(raw_val, bool) else _number(raw_val)
             if number is not None:
-                return _named_figure(key, number)
+                return _named_figure(key, number, measures=measures, unit=unit)
         name = _label(key)
         return f"{name[:1].upper()}{name[1:]}: {_fmt_cell(raw_val, shown_val)}."
 
@@ -1681,17 +1691,23 @@ def _label(column: str) -> str:
     return column.replace("_", " ")
 
 
-def _named_figure(column: str, value: Decimal) -> str:
-    """``Discontinued count: 8.`` The column is the query's own name for the figure.
+def _named_figure(column: str, value: Decimal, *, measures: str = "", unit: str = "") -> str:
+    """``Total sales: RM 8.`` The model's own name for the figure, else the column's.
 
     The question is not repeated around the figure: nothing here knows that the figure
     answers it (dms#1088). Digits split off a name (``sales_1997``) would read as a
     figure of their own, so that name stays whole.
     """
-    label = " ".join(_label(column).split())
+    from dms_executor.answer_declared import with_unit
+
+    label = " ".join(measures.split()).rstrip(" .:")
+    if not label or "DMSMASK_" in label or not numbers_backed(f"{label}: ", [{column: value}]):
+        label = " ".join(
+            word for word in _label(column).split() if word.casefold() != unit.casefold()
+        )
     if not numbers_backed(f"{label}: ", [{column: value}]):
         label = column
-    return f"{label[:1].upper()}{label[1:]}: {lone_figure(value)}."
+    return f"{label[:1].upper()}{label[1:]}: {with_unit(lone_figure(value), unit)}."
 
 
 def lone_figure(value: Decimal) -> str:
