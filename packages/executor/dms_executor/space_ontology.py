@@ -1464,6 +1464,16 @@ def _count_outside_subquery(node: exp.Expression) -> bool:
     return False
 
 
+def _is_scalar_query(node: exp.Expression) -> bool:
+    """True when ``node`` is or wraps a scalar SELECT (Subquery or bare paren)."""
+    if node.find(exp.Subquery) is not None:
+        return True
+    cur: exp.Expression | None = node
+    while isinstance(cur, exp.Paren):
+        cur = cur.this
+    return isinstance(cur, exp.Select)
+
+
 def _times_outer_count(root: exp.Expression) -> bool:
     """A scalar subquery multiplied by the outer row count. One wrong figure.
 
@@ -1475,9 +1485,57 @@ def _times_outer_count(root: exp.Expression) -> bool:
         left, right = mul.this, mul.expression
         if not isinstance(left, exp.Expression) or not isinstance(right, exp.Expression):
             continue
-        if left.find(exp.Subquery) is not None and _count_outside_subquery(right):
+        if _is_scalar_query(left) and _count_outside_subquery(right):
             return True
-        if right.find(exp.Subquery) is not None and _count_outside_subquery(left):
+        if _is_scalar_query(right) and _count_outside_subquery(left):
+            return True
+    return False
+
+
+def _in_query(node: exp.Expression) -> exp.Expression | None:
+    """The subquery of ``col IN (SELECT ...)``, else None (a value list is not one)."""
+    if not isinstance(node, exp.In):
+        return None
+    q = node.args.get("query")
+    if isinstance(q, exp.Expression):
+        return q
+    exprs = list(node.expressions or [])
+    if len(exprs) != 1 or not isinstance(exprs[0], exp.Expression):
+        return None
+    inner: exp.Expression = exprs[0]
+    probe = inner
+    while isinstance(probe, (exp.Paren, exp.Subquery)):
+        probe = probe.this
+    if isinstance(probe, exp.Query):
+        return inner
+    return None
+
+
+def _in_projected_column(q: exp.Expression) -> str | None:
+    inner: exp.Expression = q
+    while isinstance(inner, (exp.Paren, exp.Subquery)):
+        inner = inner.this
+    if not isinstance(inner, exp.Select) or len(inner.expressions) != 1:
+        return None
+    proj = inner.expressions[0]
+    if isinstance(proj, exp.Alias):
+        proj = proj.this
+    return proj.name.lower() if isinstance(proj, exp.Column) else None
+
+
+def _mismatched_in_subquery(root: exp.Expression) -> bool:
+    """``col_a IN (SELECT col_b ...)`` with different column names. One wrong figure.
+
+    ``location_id IN (SELECT cctv_camera_id FROM locations)`` compares two ID
+    columns that are not the same key and can serve 0 for a true 5. A matching
+    key (same column name) is not this shape. ``IN (1, 2)`` is not a subquery.
+    """
+    for node in root.find_all(exp.In):
+        q = _in_query(node)
+        if q is None or not isinstance(node.this, exp.Column):
+            continue
+        proj = _in_projected_column(q)
+        if proj is not None and proj != node.this.name.lower():
             return True
     return False
 
@@ -1586,9 +1644,15 @@ def _one_base_read(root: exp.Expression) -> bool:
     A scalar subquery that reads the same CTE, a one-row constant beside the
     table, and ``WITH RECURSIVE`` that never names itself are this shape.
     A CTE joined to itself, a second multi-row FROM item, a self-referential
-    CTE, a set operation, or a scalar total multiplied by ``COUNT(*)`` is not.
+    CTE, a set operation, a scalar total multiplied by ``COUNT(*)``, or
+    ``col_a IN (SELECT col_b ...)`` with different column names is not.
     """
-    if root.find(*_SET_OPS) or _recursive_self(root) or _times_outer_count(root):
+    if (
+        root.find(*_SET_OPS)
+        or _recursive_self(root)
+        or _times_outer_count(root)
+        or _mismatched_in_subquery(root)
+    ):
         return False
     bases = _one_base_tables(root)
     return bases is not None and len(bases) == 1
@@ -2229,9 +2293,10 @@ class _JoinRule:
                 (_na, ra), (_nb, rb) = self.col(conj.this, inner), self.col(conj.expression, inner)
                 self.link_for({(ra[0], ra[1], rb[0], rb[1])})
             return sub
-        if isinstance(c, exp.In) and c.args.get("query") is not None:
+        in_q = _in_query(c) if isinstance(c, exp.In) else None
+        if in_q is not None:
             left = c.this
-            sub, inner = self._simple_inner(c.args["query"])
+            sub, inner = self._simple_inner(in_q)
             self._uncorrelated(sub, inner)
             if not isinstance(left, exp.Column) or len(sub.expressions) != 1:
                 raise _Refuse("subquery_shape")
@@ -2457,6 +2522,24 @@ class _JoinRule:
                     ra = _real(root, na[1], ca, self.columns_of)
                     rb = _real(root, nb[1], cb, self.columns_of)
                     spelled.append((na, ra, nb, rb))
+                for node in {item[0] for item in spelled} | {item[2] for item in spelled}:
+                    shape = self.shape(node)
+                    if shape is None or shape.kind != "grouped":
+                        continue
+                    joined_real = set()
+                    for na, ra, nb, rb in spelled:
+                        if na == node:
+                            joined_real.add(ra[1])
+                        if nb == node:
+                            joined_real.add(rb[1])
+                    unique = {k for k in self.keys.get(shape.base, set()) if k}
+                    if unique and unique <= joined_real:
+                        continue
+                    raise _Refuse(
+                        "grouped_join_not_on_key "
+                        f"({self.label(node, root)} is grouped; "
+                        "join on every grouping key)"
+                    )
                 link = self.link_for({(ra[0], ra[1], rb[0], rb[1]) for _na, ra, _nb, rb in spelled})
                 na, ra, nb, rb = spelled[0]
                 parent, child = (na, nb) if ra[0] == link.to_object.lower() else (nb, na)
@@ -2635,6 +2718,9 @@ def unverified_join_reason(
     if len(roots) != 1:
         return f"{REASON_UNVERIFIED_JOIN}:statements"
     root = roots[0]
+    from dms_executor.sql_parse import rewrite_duckdb_table_form
+
+    rewrite_duckdb_table_form(root)
     try:
         scopes = traverse_scope(root)
     except Exception:  # noqa: BLE001
