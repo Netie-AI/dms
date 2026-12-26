@@ -47,6 +47,43 @@ COMPACT_STAR_UNION = (
     "UNION ALL SELECT*FROM bronze.feb_sheet"
     ") u"
 )
+QUOTED_ALIAS_STAR_UNION = (
+    'SELECT SUM(amount) AS total FROM ('
+    'SELECT "a".* FROM bronze.jan_sheet AS "a" '
+    'UNION ALL SELECT "b".* FROM bronze.feb_sheet AS "b"'
+    ") u"
+)
+QUOTED_TABLE_STAR_UNION = (
+    'SELECT SUM(amount) AS total FROM ('
+    'SELECT "jan_sheet".* FROM bronze.jan_sheet '
+    'UNION ALL SELECT "feb_sheet".* FROM bronze.feb_sheet'
+    ") u"
+)
+COLUMNS_STAR_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "SELECT COLUMNS(*) FROM bronze.jan_sheet "
+    "UNION ALL SELECT COLUMNS(*) FROM bronze.feb_sheet"
+    ") u"
+)
+RECURSIVE_WRAP_STAR_UNION = (
+    "WITH RECURSIVE r AS ("
+    "SELECT * FROM bronze.jan_sheet "
+    "UNION ALL SELECT * FROM bronze.feb_sheet"
+    ") SELECT SUM(amount) AS total FROM r"
+)
+REVIEW_STAR_UNIONS = (
+    QUOTED_ALIAS_STAR_UNION,
+    QUOTED_TABLE_STAR_UNION,
+    COLUMNS_STAR_UNION,
+    RECURSIVE_WRAP_STAR_UNION,
+)
+# Plain path's total_guard abstains WITH RECURSIVE as repeated_input.
+# Execute still has to return 1,120; the other three spellings serve it.
+REVIEW_STAR_UNIONS_PLAIN = (
+    QUOTED_ALIAS_STAR_UNION,
+    QUOTED_TABLE_STAR_UNION,
+    COLUMNS_STAR_UNION,
+)
 EXPLICIT_UNION = (
     "SELECT SUM(amount) AS total FROM ("
     "SELECT sku, amount, units FROM bronze.jan_sheet "
@@ -130,7 +167,7 @@ def test_align_rewrites_star_union_and_leaves_controls() -> None:
         "UNION ALL SELECT COUNT(*) FROM bronze.feb_sheet"
     )
     assert align_star_union_sql(count_union) is count_union
-    for sql in (QUALIFIED_STAR_UNION, COMPACT_STAR_UNION):
+    for sql in (QUALIFIED_STAR_UNION, COMPACT_STAR_UNION, *REVIEW_STAR_UNIONS):
         assert "UNION ALL BY NAME" in align_star_union_sql(sql).upper().replace("\n", " ")
 
 
@@ -314,4 +351,68 @@ def test_demo_warehouse_execute_sql_star_union_returns_the_true_total(tmp_path: 
         ],
     )
     rows = execute_sql(STAR_UNION, path=path)
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+@pytest.mark.parametrize("sql", list(REVIEW_STAR_UNIONS))
+def test_run_readonly_review_star_unions_return_the_true_total(
+    tmp_path: Path, sql: str
+) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows, err = run_readonly(sql, path)
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+@pytest.mark.parametrize("sql", list(REVIEW_STAR_UNIONS_PLAIN))
+def test_plain_path_review_star_unions_serve_the_true_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    monkeypatch.delenv("DMS_PLAIN_PATH", raising=False)
+    reset_cache()
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    out = run_plain(
+        "What is the total amount?",
+        warehouse=path,
+        grantable={"bronze.jan_sheet", "bronze.feb_sheet"},
+        dialect="duckdb",
+        space_id="s",
+        session_id="a",
+        chat=Model(sql, float(TRUE_TOTAL)),
+    )
+    env = out["envelope"]
+    assert_envelope_valid(env)
+    assert out["abstained"] is False, out
+    assert out["rows"] == [{"total": TRUE_TOTAL}]
+    text = str(out.get("text") or "").replace(",", "")
+    assert str(WRONG_TOTAL) not in text
+    assert str(TRUE_TOTAL) in text
+
+
+@pytest.mark.parametrize("sql", list(REVIEW_STAR_UNIONS))
+def test_demo_warehouse_review_star_unions_return_the_true_total(
+    tmp_path: Path, sql: str
+) -> None:
+    from dms_executor.demo_warehouse import execute_sql
+
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows = execute_sql(sql, path=path)
     assert rows == [{"total": TRUE_TOTAL}]

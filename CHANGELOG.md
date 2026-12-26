@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-26 - Star-union rewrite covers quoted stars, COLUMNS(*), and WITH RECURSIVE stacks
+
+- **Fixed.** Fast skip is ``UNION`` plus ``*``, then the AST decides. ``"a".*``, ``COLUMNS(*)``, and a star stack inside ``WITH RECURSIVE`` whose right arm does not read that CTE now match by name (1,120). A true recursive CTE union stays positional.
+
 ## 2026-12-26 - Star-union rewrite covers SELECT a.* and remaining execute paths
 
 - **Fixed.** The fast skip matches ``SELECT *``, ``SELECT*``, and ``alias.*``, not only the spaced form. ``execute_space_sql`` and ``demo_warehouse.execute_sql`` apply the same ``UNION ALL BY NAME`` rewrite.

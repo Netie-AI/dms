@@ -331,13 +331,39 @@ def _fetch(con: Any, sql: str) -> tuple[list[dict[str, Any]] | None, str | None]
         return None, typed_db_error(exc, written_names(con, sql))
 
 
-def _in_recursive_with(node: Any) -> bool:
+def _cte_name(cte: Any) -> str:
+    alias = cte.args.get("alias")
+    name = getattr(alias, "name", None) if alias is not None else None
+    return name.lower() if isinstance(name, str) else ""
+
+
+def _right_reads_cte(union: Any, name: str) -> bool:
     from sqlglot import exp
 
-    cur = node
+    right = union.expression
+    if right is None or not name:
+        return False
+    return any((table.name or "").lower() == name for table in right.find_all(exp.Table))
+
+
+def _is_recursive_cte_union(union: Any) -> bool:
+    """Skip only the recursive UNION of a WITH RECURSIVE CTE.
+
+    A star stack that happens to sit inside ``WITH RECURSIVE`` but whose
+    right arm does not read that CTE is not recursive and must still match
+    by name.
+    """
+    from sqlglot import exp
+
+    cte = None
+    cur = union.parent
     while cur is not None:
-        if isinstance(cur, exp.With) and cur.args.get("recursive"):
-            return True
+        if cte is None and isinstance(cur, exp.CTE):
+            cte = cur
+        if isinstance(cur, exp.With):
+            if cte is None or not cur.args.get("recursive"):
+                return False
+            return _right_reads_cte(union, _cte_name(cte))
         cur = cur.parent
     return False
 
@@ -348,9 +374,14 @@ def _select_has_star(select: Any) -> bool:
     if not isinstance(select, exp.Select):
         return False
     for proj in select.expressions:
-        if isinstance(proj, exp.Star):
+        if isinstance(proj, (exp.Star, exp.Columns)):
             return True
         if isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+            return True
+        if any(
+            isinstance(star.parent, (exp.Column, exp.Columns))
+            for star in proj.find_all(exp.Star)
+        ):
             return True
     return False
 
@@ -366,24 +397,21 @@ def _union_has_star(node: Any) -> bool:
     return _select_has_star(cur)
 
 
-# Star as a selected column: ``SELECT *``, ``SELECT*``, ``SELECT a.*``.
-# Not ``COUNT(*)``. Used only to skip the sqlglot walk on non-star unions.
-_STAR_SELECT = re.compile(r"(?is)select(?:\s+distinct|\s+all)?\s*(?:\w+\s*\.\s*)*\*")
-
-
 def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     """Match ``UNION ALL SELECT *`` by column name, not position.
 
     DuckDB binds a positional ``UNION ALL`` of stars by ordinal. Two tables
     with the same names in a different order then mix columns, so
     ``SUM(amount)`` can return 460 for a true 1,120. ``UNION ALL BY NAME``
-    matches names. Recursive CTEs and arms with no star stay as written.
-    Dialects without ``BY NAME`` (SQLite) are left alone.
+    matches names. A true recursive CTE union (right arm reads that CTE)
+    and arms with no star stay as written. Dialects without ``BY NAME``
+    (SQLite) are left alone.
     """
     if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
         return sql
-    # Most asks are not unions. Skip the parse unless a star arm is possible.
-    if "union" not in sql.lower() or _STAR_SELECT.search(sql) is None:
+    # Most asks are not unions. Parse only when both UNION and * appear;
+    # the AST decides whether * is a projection (SELECT *, alias.*, COLUMNS(*)).
+    if "union" not in sql.lower() or "*" not in sql:
         return sql
     from sqlglot import exp, parse_one
 
@@ -393,7 +421,7 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
         return sql
     changed = False
     for union in tree.find_all(exp.Union):
-        if union.args.get("by_name") or _in_recursive_with(union):
+        if union.args.get("by_name") or _is_recursive_cte_union(union):
             continue
         if not _union_has_star(union):
             continue
