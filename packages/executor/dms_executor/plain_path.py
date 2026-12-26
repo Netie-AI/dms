@@ -3432,10 +3432,26 @@ def _evaluate_join_and_union(
             return _one_to_one(*a, bt)
         return _type_family(bt) == "str" and _one_to_one(*b, at)
 
+    def _held_in_exists(node: exp.Expression, stop: exp.Expression) -> bool:
+        cur = node.parent
+        while cur is not None and cur is not stop:
+            if isinstance(cur, exp.Exists):
+                return True
+            cur = cur.parent
+        return False
+
     def _correlated(
-        sub: exp.Select, outer: list[_Source], outer_tables: set[str]
-    ) -> tuple[str, str] | None:
-        """The table pair a correlated subquery relates without a key, else None."""
+        sub: exp.Select,
+        outer: list[_Source],
+        outer_tables: set[str],
+        *,
+        exists: bool = False,
+    ) -> tuple[str, str] | str | None:
+        """The table pair a correlated subquery relates without a key, else None.
+
+        Uncorrelated ``EXISTS`` over a second table is ``uncorrelated_subquery``:
+        it is one constant TRUE or FALSE and filters nothing.
+        """
         inner = _sources(sub, 1)
         if not inner:
             return None
@@ -3450,7 +3466,12 @@ def _evaluate_join_and_union(
             return None
 
         outward = [c for c in sub.find_all(exp.Column) if (_side(c) or (False, None))[0]]
-        if not outward or (len(outer_tables) == 1 and inner_tables == outer_tables):
+        if len(outer_tables) == 1 and inner_tables == outer_tables:
+            return None
+        if not outward:
+            extra = inner_tables - outer_tables
+            if exists and outer_tables and extra:
+                return "uncorrelated_subquery"
             return None
         where = sub.args.get("where")
         for eq in _required_equalities(where.this) if isinstance(where, exp.Where) else ():
@@ -3672,7 +3693,10 @@ def _evaluate_join_and_union(
                 holder = holder.parent
             if holder is not sel:
                 continue
-            why = _correlated(sub_select, src_entries, outer_tables)
+            exists = _held_in_exists(sub_select, sel)
+            why = _correlated(sub_select, src_entries, outer_tables, exists=exists)
+            if why == "uncorrelated_subquery" and space_id:
+                return "unverified_join:uncorrelated_subquery", []
             if why and space_id:
                 return _not_a_key(*why), []
 
