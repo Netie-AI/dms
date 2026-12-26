@@ -946,26 +946,45 @@ HELD_GATE_SHAPES: dict[str, tuple[str, str, int, str]] = {
         4,
         "unverified_join:uncorrelated_subquery",
     ),
-}
-
-
-#: The gates these shapes need are not on main yet. Strict: the case fails the
-#: run the day its gate lands, and the mark comes off with it.
-_GATE_NOT_ON_MAIN = {
-    "uncorrelated_exists": "JOIN-HOLE-01 (#527) EXISTS rule is not on main",
+    "uncorrelated_exists_same_table": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE EXISTS "
+        f"(SELECT 1 FROM {_S} s2 WHERE s2.district_id = '1')",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
+    "uncorrelated_exists_wrapped": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE (SELECT EXISTS "
+        f"(SELECT 1 FROM {_D} d WHERE d.name = 'North'))",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
+    "uncorrelated_exists_double_wrapped": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE (SELECT (SELECT EXISTS "
+        f"(SELECT 1 FROM {_D} d WHERE d.name = 'North')))",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
+    "uncorrelated_exists_wrapped_not": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE (SELECT NOT EXISTS "
+        f"(SELECT 1 FROM {_D} d WHERE d.name = 'East'))",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
+    "uncorrelated_exists_fromless": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE EXISTS (SELECT 1)",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
 }
 
 
 @pytest.mark.parametrize("from_data", ["0", "1"])
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=_GATE_NOT_ON_MAIN[n]))
-        if n in _GATE_NOT_ON_MAIN
-        else n
-        for n in sorted(HELD_GATE_SHAPES)
-    ],
-)
+@pytest.mark.parametrize("name", sorted(HELD_GATE_SHAPES))
 def test_yes_is_refused_by_the_total_guard_and_the_exists_rule(
     name: str,
     from_data: str,
