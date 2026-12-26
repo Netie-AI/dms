@@ -1,3 +1,4 @@
+PREFLIGHT for unlinked-exists-01: MISS. JOIN-HOLE-01 on file covered CTE self-joins, not unlinked EXISTS. Earlier fix `c634dcb17` never reached main.
 PREFLIGHT for deck-engine-variety-nl108: PARTIAL. CREATE-DECK-ENGINE-01 is on file. No prior variety gate.
 PREFLIGHT for GENERALITY-HARNESS-01: PARTIAL. r1-eval-01 and bench-matrix-01 are on file. No prior generality scoreboard.
 PREFLIGHT for this goal: MISS. No prior finding for ident_safe, CJK headers, or source_name.
@@ -8,6 +9,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-26 | unlinked-exists-01 | unlinked EXISTS, uncorrelated_subquery, JOIN-HOLE-01, plain_path, _JoinRule, 7 vs 2, 4 vs 3 | EXISTS on a second table with no outer-row tie served 7 for 2 on the plain path and 4 for 3 on the other doors. Both join gates now refuse `unverified_join:uncorrelated_subquery`. Correlated EXISTS and a correct join still answer. Not PASS. | `2026-12-26_unlinked-exists-01.md` |
 | 2026-12-24 | buyer-yes-01 | buyers, NOT YET, demo pack, trading, truth fix, weekly report | Two of the top reasons were faults in the rehearsal itself; three product faults fixed; pack 28/30, 0 wrong; buyers still NOT YET. Not PASS. | `2026-12-24_buyer-yes-01.md` |
 | 2026-12-24 | bird-where-the-points-go | BIRD, DEV, DMS_JOIN_MEASURED, question_requests_pii, evidence, Opus, gold | The question-word personal-data rule costs 18 right of 164; the join fix gains 2 right and 7 wrong; plain Opus equals plain Sonnet. Not PASS. | `2026-12-24_bird-where-the-points-go.md` |
 | 2026-12-23 | bird-500-causes | BIRD, DEV, ask-back, unverified_join, fanout_refused, E10, E11, E12, projection_trim, peek_sql, statement_timeout | 193 DEV: 119 right, 38 wrong (22 gold-suspect by hand), 36 not served of which 12 from question-word envelope gates. Ask-back net negative. Not PASS. | `2026-12-23_bird-500-causes.md` |
