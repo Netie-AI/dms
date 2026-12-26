@@ -3154,7 +3154,11 @@ def _evaluate_join_and_union(
             phys_tables.add(ct)
 
     has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
-    if len(phys_tables) < 2 and not has_join:
+    # One physical table is not "no join": an uncorrelated EXISTS on that
+    # table (or a scalar SELECT EXISTS over another) is still a constant
+    # TRUE/FALSE that filters nothing.
+    has_exists = tree.find(exp.Exists) is not None
+    if len(phys_tables) < 2 and not has_join and not has_exists:
         return None, bases
 
     # Build lookup index of plausible links
@@ -3432,6 +3436,14 @@ def _evaluate_join_and_union(
             return _one_to_one(*a, bt)
         return _type_family(bt) == "str" and _one_to_one(*b, at)
 
+    def _unwrap_expr(node: exp.Expression) -> exp.Expression:
+        while isinstance(node, (exp.Paren, exp.Subquery, exp.Alias)):
+            nxt = node.this
+            if nxt is None:
+                break
+            node = nxt
+        return node
+
     def _held_in_exists(node: exp.Expression, stop: exp.Expression) -> bool:
         cur = node.parent
         while cur is not None and cur is not stop:
@@ -3439,6 +3451,16 @@ def _evaluate_join_and_union(
                 return True
             cur = cur.parent
         return False
+
+    def _exists_from(sub: exp.Select) -> exp.Select:
+        """The FROM-bearing SELECT inside a scalar ``SELECT EXISTS (...)`` wrapper."""
+        if len(sub.expressions) != 1:
+            return sub
+        proj = _unwrap_expr(sub.expressions[0])
+        if not isinstance(proj, exp.Exists):
+            return sub
+        inner = _unwrap_expr(proj.this)
+        return inner if isinstance(inner, exp.Select) else sub
 
     def _correlated(
         sub: exp.Select,
@@ -3449,8 +3471,9 @@ def _evaluate_join_and_union(
     ) -> tuple[str, str] | str | None:
         """The table pair a correlated subquery relates without a key, else None.
 
-        Uncorrelated ``EXISTS`` over a second table is ``uncorrelated_subquery``:
-        it is one constant TRUE or FALSE and filters nothing.
+        Uncorrelated ``EXISTS`` (same table or a second table) is
+        ``uncorrelated_subquery``: it is one constant TRUE or FALSE and
+        filters nothing.
         """
         inner = _sources(sub, 1)
         if not inner:
@@ -3466,12 +3489,11 @@ def _evaluate_join_and_union(
             return None
 
         outward = [c for c in sub.find_all(exp.Column) if (_side(c) or (False, None))[0]]
-        if len(outer_tables) == 1 and inner_tables == outer_tables:
-            return None
         if not outward:
-            extra = inner_tables - outer_tables
-            if exists and outer_tables and extra:
+            if exists and outer_tables and inner_tables:
                 return "uncorrelated_subquery"
+            return None
+        if len(outer_tables) == 1 and inner_tables == outer_tables:
             return None
         where = sub.args.get("where")
         for eq in _required_equalities(where.this) if isinstance(where, exp.Where) else ():
@@ -3694,7 +3716,10 @@ def _evaluate_join_and_union(
             if holder is not sel:
                 continue
             exists = _held_in_exists(sub_select, sel)
-            why = _correlated(sub_select, src_entries, outer_tables, exists=exists)
+            target = _exists_from(sub_select)
+            if target is not sub_select:
+                exists = True
+            why = _correlated(target, src_entries, outer_tables, exists=exists)
             if why == "uncorrelated_subquery" and space_id:
                 return "unverified_join:uncorrelated_subquery", []
             if why and space_id:

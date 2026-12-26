@@ -2033,7 +2033,8 @@ class _JoinRule:
       predicate (``SUM(CASE WHEN d.name = 'North' ...)``) is not;
     * WHERE may hold only these subqueries, each over ONE table with no
       grouping or nesting: ``[NOT] EXISTS`` correlated only by verified-link
-      equalities (an EXISTS with none of those is ``uncorrelated_subquery``);
+      equalities (an EXISTS with none of those, including a scalar
+      ``SELECT EXISTS (...)``, is ``uncorrelated_subquery``);
       ``col IN (SELECT col ...)`` uncorrelated on a verified link;
       ``col <op> (SELECT AGG(same col) ...)`` uncorrelated.
 
@@ -2204,6 +2205,19 @@ class _JoinRule:
 
     def where_subquery(self, c: exp.Expression, root: Scope) -> exp.Select:
         body = c.this if isinstance(c, exp.Not) else c
+        while isinstance(body, (exp.Paren, exp.Subquery)):
+            body = body.this
+        wrapper: exp.Select | None = None
+        if isinstance(body, exp.Select) and len(body.expressions) == 1:
+            proj = _unwrap(body.expressions[0])
+            while isinstance(proj, exp.Paren):
+                proj = proj.this
+            # Scalar ``(SELECT EXISTS (...))`` is the same constant as EXISTS.
+            if isinstance(proj, exp.Exists) and not (
+                body.args.get("from") or body.args.get("from_")
+            ):
+                wrapper = body
+                body = proj
         if isinstance(body, exp.Exists):
             sub, inner = self._simple_inner(body.this)
             if sub.find(exp.AggFunc):
@@ -2236,7 +2250,7 @@ class _JoinRule:
                 # constant TRUE or FALSE: it filters nothing, and the second table
                 # it reads answers for a relationship no link proves.
                 raise _Refuse("uncorrelated_subquery")
-            return sub
+            return wrapper if wrapper is not None else sub
         if isinstance(c, exp.In) and c.args.get("query") is not None:
             left = c.this
             sub, inner = self._simple_inner(c.args["query"])

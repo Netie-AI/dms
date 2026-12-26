@@ -946,6 +946,20 @@ HELD_GATE_SHAPES: dict[str, tuple[str, str, int, str]] = {
         4,
         "unverified_join:uncorrelated_subquery",
     ),
+    "uncorrelated_exists_same_table": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE EXISTS "
+        f"(SELECT 1 FROM {_S} s2 WHERE s2.district_id = '1')",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
+    "uncorrelated_exists_wrapped": (
+        od.VERIFIED_Q,
+        f"SELECT COUNT(*) AS school_count FROM {_S} s WHERE (SELECT EXISTS "
+        f"(SELECT 1 FROM {_D} d WHERE d.name = 'North'))",
+        4,
+        "unverified_join:uncorrelated_subquery",
+    ),
 }
 
 

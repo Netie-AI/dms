@@ -62,7 +62,19 @@ UNLINKED_SCHOOL_SHAPES = {
         f"SELECT COUNT(*) AS school_count FROM {S} s WHERE s.name <> 'Zed' AND EXISTS "
         f"(SELECT 1 FROM {D} d WHERE d.name = 'North')"
     ),
+    "exists_same_table": (
+        f"SELECT COUNT(*) AS school_count FROM {S} s WHERE EXISTS "
+        f"(SELECT 1 FROM {S} s2 WHERE s2.district_id = '1')"
+    ),
+    "exists_wrapped_scalar": (
+        f"SELECT COUNT(*) AS school_count FROM {S} s WHERE (SELECT EXISTS "
+        f"(SELECT 1 FROM {D} d WHERE d.name = 'North'))"
+    ),
 }
+WRAPPED_CORRELATED_SCHOOLS = (
+    f"SELECT COUNT(*) AS school_count FROM {S} s WHERE (SELECT EXISTS "
+    f"(SELECT 1 FROM {D} d WHERE d.district_id = s.district_id AND d.name = 'North'))"
+)
 
 EMP_UNLINKED = (
     "SELECT COUNT(*) AS n FROM emp e WHERE EXISTS "
@@ -84,6 +96,24 @@ EMP_IN = (
     "SELECT COUNT(*) AS n FROM emp e WHERE e.dept_id IN "
     "(SELECT dept_id FROM dept WHERE dept_name = 'North')"
 )
+EMP_SAME_UNLINKED = (
+    "SELECT COUNT(*) AS n FROM emp e WHERE EXISTS "
+    "(SELECT 1 FROM emp e2 WHERE e2.dept_id = 1)"
+)
+EMP_SAME_CORRELATED = (
+    "SELECT COUNT(*) AS n FROM emp e WHERE EXISTS "
+    "(SELECT 1 FROM emp e2 WHERE e2.emp_id = e.emp_id AND e2.dept_id = 1)"
+)
+EMP_WRAPPED = (
+    "SELECT COUNT(*) AS n FROM emp e WHERE (SELECT EXISTS "
+    "(SELECT 1 FROM dept d WHERE d.dept_name = 'North'))"
+)
+EMP_WRAPPED_CORRELATED = (
+    "SELECT COUNT(*) AS n FROM emp e WHERE (SELECT EXISTS "
+    "(SELECT 1 FROM dept d WHERE d.dept_id = e.dept_id AND d.dept_name = 'North'))"
+)
+PLAIN_UNLINKED = (EMP_UNLINKED, EMP_NOT_EXISTS, EMP_SAME_UNLINKED, EMP_WRAPPED)
+PLAIN_TIED = (EMP_CORRELATED, EMP_JOIN, EMP_IN, EMP_SAME_CORRELATED, EMP_WRAPPED_CORRELATED)
 
 
 def _open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[od._Space, Any]:
@@ -219,6 +249,7 @@ def test_unlinked_exists_is_uncorrelated_subquery_on_the_join_rule(
         assert od._oracle(rig.lake, od.VERIFIED_SQL) == [{"school_count": 3}]
         assert _join_why(rig, sql) == "unverified_join:uncorrelated_subquery"
         assert _join_why(rig, CORRELATED_SCHOOLS) is None
+        assert _join_why(rig, WRAPPED_CORRELATED_SCHOOLS) is None
         assert _join_why(rig, od.VERIFIED_SQL) is None
     finally:
         set_ontology_store(prev)
@@ -237,16 +268,17 @@ def test_unlinked_exists_abstains_on_every_ontology_door(
 
 
 @pytest.mark.parametrize("door", DOORS)
+@pytest.mark.parametrize("sql", [CORRELATED_SCHOOLS, WRAPPED_CORRELATED_SCHOOLS])
 def test_correlated_exists_over_the_verified_link_still_answers(
-    door: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    door: str, sql: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rig, env = _ask(door, CORRELATED_SCHOOLS, tmp_path, monkeypatch)
-    assert od._oracle(rig.lake, CORRELATED_SCHOOLS) == [{"school_count": 3}]
+    rig, env = _ask(door, sql, tmp_path, monkeypatch)
+    assert od._oracle(rig.lake, sql) == [{"school_count": 3}]
     assert env["badge"] == "L2_VALIDATED", (env["badge"], env.get("text"), env.get("assumptions"))
     assert env["abstained"] is False and env["rows"] == [{"school_count": 3}]
     text = str(env.get("text") or "")
     assert ("The total is 3." if door == "contract" else "school_count=3") in text, text
-    assert _join_why(rig, CORRELATED_SCHOOLS) is None
+    assert _join_why(rig, sql) is None
 
 
 @pytest.mark.parametrize("door", DOORS)
@@ -272,6 +304,10 @@ def test_unlinked_exists_is_refused_by_the_plain_join_gate(tmp_path: Path) -> No
         assert con.execute(EMP_CORRELATED).fetchone() == (2,)
         assert con.execute(EMP_IN).fetchone() == (2,)
         assert con.execute(EMP_NOT_EXISTS).fetchone() == (7,)
+        assert con.execute(EMP_SAME_UNLINKED).fetchone() == (7,)
+        assert con.execute(EMP_WRAPPED).fetchone() == (7,)
+        assert con.execute(EMP_SAME_CORRELATED).fetchone() == (2,)
+        assert con.execute(EMP_WRAPPED_CORRELATED).fetchone() == (2,)
     finally:
         con.close()
     mapped = _emp_mapped(path)
@@ -281,19 +317,22 @@ def test_unlinked_exists_is_refused_by_the_plain_join_gate(tmp_path: Path) -> No
         and str(lk["column"]).lower() == "dept_id"
         for lk in links
     ), links
-    for sql in (EMP_UNLINKED, EMP_NOT_EXISTS):
+    for sql in PLAIN_UNLINKED:
         why, _bases = _evaluate_join_and_union(sql, space_id="sp-emp", mapped=mapped)
         assert why is not None, sql
         assert why.startswith("unverified_join"), (sql, why)
         assert "uncorrelated_subquery" in why, (sql, why)
-    for sql in (EMP_CORRELATED, EMP_JOIN, EMP_IN):
+    for sql in PLAIN_TIED:
         why, _bases = _evaluate_join_and_union(sql, space_id="sp-emp", mapped=mapped)
         assert why is None, (sql, why)
 
 
-def test_unlinked_exists_does_not_serve_seven_on_the_plain_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sql", PLAIN_UNLINKED)
+def test_unlinked_exists_does_not_serve_seven_on_the_plain_path(
+    sql: str, tmp_path: Path
+) -> None:
     path = _emp_lake(tmp_path)
-    result = _plain(path, EMP_UNLINKED, figure=7)
+    result = _plain(path, sql, figure=7)
     assert result["abstained"] is True, result["text"]
     assert not result.get("rows")
     assert "7" not in result["text"]
@@ -309,21 +348,24 @@ def test_correlated_exists_and_the_join_still_answer_two_on_the_plain_path(
 
     path = _emp_lake(tmp_path)
     monkeypatch.setattr(vq, "_grantable", lambda *_a, **_k: {"emp", "dept"})
-    for sql in (EMP_UNLINKED, EMP_NOT_EXISTS):
+    for sql in PLAIN_UNLINKED:
         with pytest.raises(ValueError, match="unverified_join"):
             run_gated_sql(
                 sql=sql, space_id="sp-emp", path=path, dialect="duckdb", model_checks=True
             )
-    for sql in (EMP_CORRELATED, EMP_JOIN, EMP_IN):
+    for sql in PLAIN_TIED:
         rows = run_gated_sql(
             sql=sql, space_id="sp-emp", path=path, dialect="duckdb", model_checks=True
         )["rows"]
         assert rows == [{"n": 2}], (sql, rows)
 
 
-def test_plain_path_scripted_ask_still_serves_the_tied_exists(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sql", (EMP_CORRELATED, EMP_SAME_CORRELATED, EMP_WRAPPED_CORRELATED))
+def test_plain_path_scripted_ask_still_serves_the_tied_exists(
+    sql: str, tmp_path: Path
+) -> None:
     path = _emp_lake(tmp_path)
-    result = _plain(path, EMP_CORRELATED, figure=2)
+    result = _plain(path, sql, figure=2)
     assert result["abstained"] is False, result["text"]
     assert result["rows"] == [{"n": 2}]
     assert "7" not in result["text"]
