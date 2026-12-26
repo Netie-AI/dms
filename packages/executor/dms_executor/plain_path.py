@@ -3419,21 +3419,21 @@ def _evaluate_join_and_union(
                 exprs = list(q.expressions)
             for item in exprs:
                 inner = item.this if isinstance(item, exp.Alias) else item
-                origin: _Origin | None = None
+                key_origin: _Origin | None = None
                 if isinstance(inner, exp.Literal) and inner.is_int:
                     at = int(inner.name) - 1
                     if 0 <= at < len(q.expressions):
                         name = str(q.expressions[at].alias_or_name or "").lower()
-                        origin = out.get(name)
+                        key_origin = out.get(name)
                 elif isinstance(inner, exp.Expression):
                     found = _side_of(inner, sources)
                     if found is not None:
-                        origin = found[1]
+                        key_origin = found[1]
                     else:
                         name = str(getattr(inner, "name", "") or "").lower()
-                        origin = out.get(name)
-                if origin:
-                    origins.add(origin)
+                        key_origin = out.get(name)
+                if key_origin:
+                    origins.add(key_origin)
                 else:
                     complete = False
             # Empty keys: grouped, but uniqueness is unproven, so a join must refuse.
@@ -3632,16 +3632,17 @@ def _evaluate_join_and_union(
                 if held_in in outer_joins:
                     if held_in not in (i1, i2):
                         continue
-                    where_held: int | None = held_in
+                    held: int | None = held_in
                 else:
                     if held_in is not None and max(i1, i2) > held_in:
                         continue
-                    where_held = None
-                key = (where_held, min(i1, i2), max(i1, i2))
+                    held = None
+                key = (held, min(i1, i2), max(i1, i2))
                 slot = grouped_eq.setdefault(key, {i1: set(), i2: set()})
                 slot.setdefault(i1, set()).add(o1)
                 slot.setdefault(i2, set()).add(o2)
                 grouped_basis[key] = matched_basis
+
             def _origins_unique(origins: set[_Origin]) -> bool:
                 by: dict[str, set[str]] = {}
                 for table, col in origins:
@@ -3662,14 +3663,14 @@ def _evaluate_join_and_union(
                 name = str(info["name"]) if isinstance(info, Mapping) else table
                 return _unique_among_keys(Path(path), dialect_raw, name, sorted(cols))
 
-            for key, have in grouped_eq.items():
-                where_held, a, b = key
+            for key, got_by in grouped_eq.items():
+                held_at, a, b = key
                 ok = True
                 for idx in (a, b):
                     needed = src_entries[idx].group_keys
                     if needed is None:
                         continue
-                    got = have.get(idx, set())
+                    got = got_by.get(idx, set())
                     if needed and needed <= got:
                         continue
                     if got and _origins_unique(got):
@@ -3681,11 +3682,11 @@ def _evaluate_join_and_union(
                     attempted_unmatched.append((ta, tb))
                     continue
                 basis = grouped_basis[key]
-                if where_held is None:
+                if held_at is None:
                     _record_basis(basis)
                     parent_uf[_find(a)] = _find(b)
                 else:
-                    on_outer.append((where_held, a, b, basis))
+                    on_outer.append((held_at, a, b, basis))
 
             # It attaches the side it introduces, once: it never links two earlier sources.
             attached: set[int] = set()
