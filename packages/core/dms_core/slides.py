@@ -200,7 +200,7 @@ def new_run(
         many = len(sections) > 1 and org
         title = f"{org}: what the numbers say" if many else sections[0]["title"]
     artifact = {"title": title, "parts": sections}
-    said = {"kind": "deck", "goal": "", "audience": ""}
+    said: dict[str, Any] = {"kind": "deck", "goal": "", "audience": ""}
     evidence = deck_design.evidence_from(artifact, **said)
     shared = deck_design.evidence_from(artifact, mask=True, **said)
     for copy in (evidence, shared):
