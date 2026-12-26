@@ -134,8 +134,11 @@ class Db:
     def run(
         self, sql: str, cap: int | None = None
     ) -> tuple[list[str], list[tuple[Any, ...]], bool]:
-        """Execute ``sql`` unchanged. Every row is stored. ``cap`` is ignored."""
+        """Execute ``sql``. Star unions match by name. Every row is stored. ``cap`` is ignored."""
         _ = cap
+        from dms_executor.sql_loop import align_star_union_sql
+
+        sql = align_star_union_sql(sql, self.dialect)
         cur = self.con.execute(sql)
         cols = [c[0] for c in (cur.description or [])]
         raw = [tuple(r) for r in cur.fetchall()]
@@ -476,11 +479,14 @@ def _engine_only_source(tree: Any, sql: str) -> str | None:
 
 def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
     """None when the SQL is one read-only SELECT over granted tables."""
-    import sqlglot
     from sqlglot import exp
 
+    from dms_executor.sql_loop import align_star_union_sql
+    from dms_executor.sql_parse import parse_cached
+
+    sql = align_star_union_sql(sql, dialect)
     try:
-        trees = [t for t in sqlglot.parse(sql, read=dialect) if t is not None]
+        trees = [t for t in parse_cached(sql, dialect) if t is not None]
     except Exception as exc:  # noqa: BLE001
         return f"sql_not_analyzable: {str(exc)[:200]}"
     if len(trees) != 1:

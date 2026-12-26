@@ -2011,14 +2011,26 @@ def upload_group_stem(filename: str, sheet: str | None = None) -> tuple[str, boo
 
 
 def _shapes_compatible(sig_a: str, sig_b: str) -> bool:
-    """True when two ``col_count:header_hash:type_sig`` fingerprints share header shape."""
+    """True when two fingerprints share a column count.
+
+    The triage header hash is the headers joined in file order, so ``a|b``
+    and ``b|a`` differ. Same-name monthly files must still group; the bucket
+    key is the sorted name set, and this check must not split them.
+    """
     if not sig_a or not sig_b:
         return True
     pa = sig_a.split(":", 2)
     pb = sig_b.split(":", 2)
-    if len(pa) < 2 or len(pb) < 2:
+    if not pa[0] or not pb[0]:
         return True
-    return pa[0] == pb[0] and pa[1] == pb[1]
+    return pa[0] == pb[0]
+
+
+def _col_by_name(cols: list[str], wanted: str) -> str | None:
+    """The source column whose name matches ``wanted``, ignoring case."""
+    low = wanted.lower()
+    hits = [c for c in cols if c.lower() == low]
+    return hits[0] if len(hits) == 1 else None
 
 
 def refresh_upload_groups(
@@ -2108,7 +2120,7 @@ def refresh_upload_groups(
             ]
             if not cols:
                 continue
-            col_key = tuple(c.lower() for c in cols)
+            col_key = tuple(sorted(c.lower() for c in cols))
             hdr_hash = hashlib.sha256("|".join(col_key).encode("utf-8")).hexdigest()[:16]
             sig = str(sig_raw or f"{len(cols)}:{hdr_hash}:")
             if not sig_raw:
@@ -2141,6 +2153,22 @@ def refresh_upload_groups(
                 continue
             first_sig = members[0]["shape_sig"]
             if not all(_shapes_compatible(first_sig, m["shape_sig"]) for m in members[1:]):
+                continue
+
+            canon_cols = members[0]["cols"]
+            aligned = True
+            for m in members:
+                mapped: list[str] = []
+                for dest in canon_cols:
+                    src = _col_by_name(m["cols"], dest)
+                    if src is None:
+                        aligned = False
+                        break
+                    mapped.append(src)
+                if not aligned:
+                    break
+                m["src_cols"] = mapped
+            if not aligned:
                 continue
 
             # Move member tables to internal _part_* tables so only bronze.<stem>
@@ -2181,22 +2209,21 @@ def refresh_upload_groups(
                 space_id=canon_space,
             )
 
-            canon_cols = members[0]["cols"]
             staging = f"_grp_{uuid.uuid4().hex[:16]}"
             con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
             selects_typed: list[str] = []
             selects_text: list[str] = []
             for m in members:
+                src_cols = m["src_cols"]
                 src_lit = "'" + m["filename"].replace("'", "''") + "'"
                 mt_q = quote_ident(m["table_name"])
                 proj_typed = ", ".join(
-                    f"m.{quote_ident(m['cols'][i])} AS {quote_ident(canon_cols[i])}"
-                    for i in range(len(canon_cols))
+                    f"m.{quote_ident(src)} AS {quote_ident(dest)}"
+                    for src, dest in zip(src_cols, canon_cols, strict=True)
                 )
                 proj_text = ", ".join(
-                    f"CAST(m.{quote_ident(m['cols'][i])} AS VARCHAR) "
-                    f"AS {quote_ident(canon_cols[i])}"
-                    for i in range(len(canon_cols))
+                    f"CAST(m.{quote_ident(src)} AS VARCHAR) AS {quote_ident(dest)}"
+                    for src, dest in zip(src_cols, canon_cols, strict=True)
                 )
                 tail = (
                     f"{src_lit}::VARCHAR AS _source_file, "

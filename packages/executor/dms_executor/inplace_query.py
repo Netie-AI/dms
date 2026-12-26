@@ -3137,7 +3137,9 @@ def _run_validated(
         con = open_lake(Path(wh))
         try:
             with _statement_limit(con):
-                cur = con.execute(normalized_sql)
+                from dms_executor.sql_loop import align_star_union_sql
+
+                cur = con.execute(align_star_union_sql(normalized_sql))
                 cols = distinct_names([str(d[0]) for d in (cur.description or [])])
                 raw_rows = cur.fetchmany(FETCH_CAP + 1)
                 if len(raw_rows) > FETCH_CAP:
@@ -3401,7 +3403,9 @@ def _run_validated(
                 )
 
         mem.execute("SET enable_external_access = false")
-        final_sql = work_tree.sql(dialect=SERVING_DIALECT)
+        from dms_executor.sql_loop import align_star_union_sql
+
+        final_sql = align_star_union_sql(work_tree.sql(dialect=SERVING_DIALECT))
         with _statement_limit(mem):
             cur = mem.execute(final_sql)
             cols = distinct_names([str(d[0]) for d in (cur.description or [])])
