@@ -3162,11 +3162,13 @@ def _evaluate_join_and_union(
         return ("unverified_join:scalar_times_count" if space_id else None), []
 
     has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
-    # A one-table IN subquery is still a key comparison (location_id vs
-    # cctv_camera_id served 0 for a true 5). Keep that walk; skip only when
-    # there is no join and no IN subquery.
+    # One physical table is not "no join": an uncorrelated EXISTS on that
+    # table (or a scalar SELECT EXISTS over another) is still a constant
+    # TRUE/FALSE that filters nothing. A one-table IN subquery is still a
+    # key comparison (location_id vs cctv_camera_id served 0 for a true 5).
+    has_exists = tree.find(exp.Exists) is not None
     has_in_sub = any(_in_query(n) is not None for n in tree.find_all(exp.In))
-    if len(phys_tables) < 2 and not has_join and not has_in_sub:
+    if len(phys_tables) < 2 and not has_join and not has_exists and not has_in_sub:
         return None, bases
 
     # Build lookup index of plausible links
@@ -3473,13 +3475,44 @@ def _evaluate_join_and_union(
             return _one_to_one(*a, bt)
         return _type_family(bt) == "str" and _one_to_one(*b, at)
 
+    def _unwrap_expr(node: exp.Expression) -> exp.Expression:
+        while isinstance(node, (exp.Paren, exp.Subquery, exp.Alias)):
+            nxt = node.this
+            if nxt is None:
+                break
+            node = nxt
+        return node
+
+    def _held_in_exists(node: exp.Expression, stop: exp.Expression) -> bool:
+        cur = node.parent
+        while cur is not None and cur is not stop:
+            if isinstance(cur, exp.Exists):
+                return True
+            cur = cur.parent
+        return False
+
+    def _exists_from(sub: exp.Select) -> exp.Select:
+        """The FROM-bearing SELECT of the first EXISTS anywhere under ``sub``."""
+        found = next(iter(sub.find_all(exp.Exists)), None)
+        if found is None:
+            return sub
+        inner = _unwrap_expr(found.this)
+        return inner if isinstance(inner, exp.Select) else sub
+
     def _correlated(
-        sub: exp.Select, outer: list[_Source], outer_tables: set[str]
-    ) -> tuple[str, str] | None:
-        """The table pair a correlated subquery relates without a key, else None."""
+        sub: exp.Select,
+        outer: list[_Source],
+        outer_tables: set[str],
+        *,
+        exists: bool = False,
+    ) -> tuple[str, str] | str | None:
+        """The table pair a correlated subquery relates without a key, else None.
+
+        Uncorrelated ``EXISTS`` (same table, a second table, or FROM-less
+        ``SELECT 1``) is ``uncorrelated_subquery``: it is one constant TRUE
+        or FALSE and filters nothing.
+        """
         inner = _sources(sub, 1)
-        if not inner:
-            return None
         inner_tables = {t for src in inner for t in src.tables}
 
         def _side(col: exp.Column) -> tuple[bool, _Origin | None] | None:
@@ -3491,7 +3524,15 @@ def _evaluate_join_and_union(
             return None
 
         outward = [c for c in sub.find_all(exp.Column) if (_side(c) or (False, None))[0]]
-        if not outward or (len(outer_tables) == 1 and inner_tables == outer_tables):
+        if exists and outer_tables and not inner:
+            return None if outward else "uncorrelated_subquery"
+        if not inner:
+            return None
+        if not outward:
+            if exists and outer_tables and inner_tables:
+                return "uncorrelated_subquery"
+            return None
+        if len(outer_tables) == 1 and inner_tables == outer_tables:
             return None
         where = sub.args.get("where")
         for eq in _required_equalities(where.this) if isinstance(where, exp.Where) else ():
@@ -3736,6 +3777,21 @@ def _evaluate_join_and_union(
         if not src_entries:
             continue
         outer_tables = {t for src in src_entries for t in src.tables}
+        where_node = sel.args.get("where")
+        if space_id and isinstance(where_node, exp.Where) and where_node.this is not None:
+            # Every EXISTS in WHERE, whatever scalar expression wraps it
+            # (CASE, AND, OR, IS, COALESCE, nested FROM-less SELECT).
+            for ex in where_node.this.find_all(exp.Exists):
+                inner_q: exp.Expression | None = ex.this
+                while isinstance(inner_q, (exp.Paren, exp.Subquery)):
+                    inner_q = inner_q.this
+                if not isinstance(inner_q, exp.Select):
+                    return "unverified_join:uncorrelated_subquery", []
+                why = _correlated(inner_q, src_entries, outer_tables, exists=True)
+                if why == "uncorrelated_subquery":
+                    return "unverified_join:uncorrelated_subquery", []
+                if why:
+                    return _not_a_key(*why), []
         for semi in sel.find_all(exp.In, exp.Any):
             if semi.find_ancestor(exp.Select) is not sel:
                 continue
@@ -3787,7 +3843,13 @@ def _evaluate_join_and_union(
                 holder = holder.parent
             if holder is not sel:
                 continue
-            why = _correlated(sub_select, src_entries, outer_tables)
+            exists = _held_in_exists(sub_select, sel)
+            target = _exists_from(sub_select)
+            if target is not sub_select:
+                exists = True
+            why = _correlated(target, src_entries, outer_tables, exists=exists)
+            if why == "uncorrelated_subquery" and space_id:
+                return "unverified_join:uncorrelated_subquery", []
             if why and space_id:
                 return _not_a_key(*why), []
 
