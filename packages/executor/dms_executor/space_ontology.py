@@ -2266,6 +2266,11 @@ class _JoinRule:
             if not isinstance(t.this, exp.Identifier):
                 # query('...'), read_csv(...): a table function can hide any join.
                 raise _Refuse("table_function")
+        # UNNEST/EXPLODE/VALUES beside a table repeats that table's rows
+        # (JOIN-HOLE-01 verifier: a joined listing served 6 for a true 3).
+        # One-read checks it before returning; the join path checks it after
+        # CTE so ``WITH r AS (VALUES ...)`` stays ``cte_over_join``.
+        why = row_source_why(root_expr)
         # One physical table is not one read. A CTE self-join names that table
         # once and joins the CTE to itself; it takes these same checks.
         # A scalar reread and a one-row constant are not joins. Nor is a one-row
@@ -2274,6 +2279,8 @@ class _JoinRule:
         inside = _one_row_selects(root_expr)
         counted = [t for t in tables if not _within(t, inside)]
         if len(counted) <= 1 and _one_base_read(root_expr):
+            if why:
+                raise _Refuse(why)
             return
         # UNION ALL SELECT 0 changes the rows and can be wrong. Show the SQL.
         if len(tables) <= 1 and _rowset_reconfirm(root_expr):
@@ -2298,6 +2305,8 @@ class _JoinRule:
             re_scopes = traverse_scope(inlined)
             _JoinRule(self.onto, self.violations, self.columns_of, re_scopes).check(inlined)
             return
+        if why:
+            raise _Refuse(why)
         root = self.scope_of.get(id(root_expr))
         if root is None:
             raise _Refuse("scope")
@@ -2509,8 +2518,13 @@ class _JoinRule:
         cur: exp.Expression = col
         parent = col.parent
         while parent is not None and parent is not select:
-            if isinstance(parent, (exp.Predicate, exp.Group, exp.Order, exp.Ordered)):
+            if isinstance(parent, (exp.Predicate, exp.Group)):
                 return True
+            # ORDER BY is safe only as the statement's own ordering (the walk
+            # reaches the SELECT) or a window's. Inside an aggregate,
+            # COUNT(d.name ORDER BY s.name), sqlglot wraps the argument in
+            # exp.Order, so treating Order as immediately safe skipped the fan
+            # trap and served 4 for a true 2 (JOIN-HOLE-01 verifier).
             if isinstance(parent, (exp.Min, exp.Max)):
                 # DuckDB min(x, n) / max(x, n) return a list: not idempotent.
                 return not parent.expressions
@@ -2535,6 +2549,8 @@ class _JoinRule:
                     exp.Alias,
                     exp.Paren,
                     exp.Tuple,
+                    exp.Order,
+                    exp.Ordered,
                     exp.Coalesce,
                     exp.Nullif,
                     exp.Binary,
@@ -2594,6 +2610,24 @@ class _JoinRule:
                 f"fan_trap ({label} is the one side of the join; aggregate it "
                 "before joining, or count its key with COUNT(DISTINCT key))"
             )
+
+
+def row_source_why(root_expr: exp.Expression) -> str | None:
+    """Why a statement may add rows no table holds, or None.
+
+    VALUES, UNNEST/EXPLODE and LATERAL are rows from no table. A generator
+    that is the whole query (``SELECT UNNEST([1, 2])``, ``FROM UNNEST(...)``)
+    does not multiply another table's rows. Beside a stored table it does:
+    ``SELECT s.name, UNNEST([1, 2]) FROM schools s JOIN districts d`` served 6
+    for a true 3 (JOIN-HOLE-01 verifier). Both the one-read path and the join
+    path ask this; the join path never did.
+    """
+    if not root_expr.find(exp.UDTF):
+        return None
+    for t in root_expr.find_all(exp.Table):
+        if isinstance(t.this, exp.Identifier):
+            return "row_generator"
+    return None
 
 
 def _ancestors(node: exp.Expression) -> list[exp.Expression]:

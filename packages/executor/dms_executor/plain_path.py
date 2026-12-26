@@ -1715,14 +1715,20 @@ def join_fanout_reason(
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
     from dms_executor.join_grain import Fanout, Grain
+    from dms_executor.space_ontology import row_source_why
     from dms_executor.total_guard import one_row_select
 
-    if warehouse is None or not Path(warehouse).is_file():
-        return None
     read_dialect = "sqlite" if str(dialect) == "sqlite" else SERVING_DIALECT
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001
+        return None
+    # UNNEST in a listing has no aggregate, so the grain check below never
+    # ran: a joined listing served 6 for a true 3 (JOIN-HOLE-01 verifier).
+    gen = row_source_why(tree)
+    if gen:
+        return f"unverified_join:{gen}"
+    if warehouse is None or not Path(warehouse).is_file():
         return None
     totals = any(not isinstance(a, (exp.Min, exp.Max)) for a in tree.find_all(exp.AggFunc))
     if not totals or (len(list(tree.find_all(exp.Table))) < 2 and not tree.find(exp.Join)):

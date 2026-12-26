@@ -884,11 +884,11 @@ def test_join_rule_units(
     ) or "").startswith("unverified_join:")
     assert (
         why(f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, (VALUES (1), (2)) v(n)")
-        == "unverified_join:derived_table_over_join"
+        == "unverified_join:row_generator"
     )
     assert (
         why(f"SELECT SUM(CAST(o.students AS INTEGER)) AS total FROM {ENROLL} o, UNNEST([1, 2]) u(n)")
-        == "unverified_join:derived_table_over_join"
+        == "unverified_join:row_generator"
     )
 
 
