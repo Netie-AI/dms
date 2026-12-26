@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-26 - Star-union scanner: TRIM(FROM), BY NAME space, dollar quotes
+
+- **Fixed.** ``TRIM(FROM ident)`` is a function argument, not a FROM-first arm. ``UNION ALL BY NAME`` keeps a space before the next token. ``$$...$$`` / ``$tag$...$tag$`` strings are not rewritten.
+
 ## 2026-12-26 - Unparseable DuckDB star unions match by name
 
 - **Fixed.** ``FROM t WHERE ... UNION ALL FROM u``, ``FROM t USING SAMPLE ...``, and ``TABLE /*x*/ t`` (or ``--`` comments) now match by name (1,120). Comments between ``TABLE`` and the ident are skipped. An unparseable DuckDB ``UNION`` is rewritten to ``BY NAME``, never run positionally.

@@ -400,9 +400,34 @@ def _union_has_star(node: Any) -> bool:
 _DDL_BEFORE_TABLE = frozenset(
     {"create", "drop", "alter", "truncate", "replace", "temp", "temporary"}
 )
+# ``(`` after these starts a subquery/arm, not a function argument list.
+_SUBQUERY_OPENERS = frozenset(
+    {
+        "as",
+        "in",
+        "exists",
+        "from",
+        "join",
+        "union",
+        "except",
+        "intersect",
+        "select",
+        "where",
+        "and",
+        "or",
+        "not",
+        "when",
+        "then",
+        "else",
+        "case",
+        "having",
+        "on",
+    }
+)
 _QUAL_IDENT = re.compile(
     r'(?:"[^"]+"|[A-Za-z_]\w*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_]\w*))*'
 )
+_DOLLAR_OPEN = re.compile(r"\$[A-Za-z_]*\$")
 
 
 def _skip_ws_comments(sql: str, i: int) -> int:
@@ -435,6 +460,27 @@ def _skip_string(sql: str, i: int) -> int:
             return i + 1
         i += 1
     return n
+
+
+def _skip_literal(sql: str, i: int) -> int | None:
+    """End index of a quote, ``$$...$$``, or ``$tag$...$tag$`` literal."""
+    n = len(sql)
+    if sql[i] in "'\"":
+        return _skip_string(sql, i)
+    if sql[i] != "$":
+        return None
+    m = _DOLLAR_OPEN.match(sql, i)
+    if m is None:
+        return None
+    tag = m.group(0)
+    j = sql.find(tag, m.end())
+    return n if j < 0 else j + len(tag)
+
+
+def _emit_by_name(sql: str, i: int, out: list[str]) -> None:
+    out.append(" BY NAME")
+    if i < len(sql) and not sql[i].isspace():
+        out.append(" ")
 
 
 def _keyword_at(sql: str, i: int) -> tuple[str, int]:
@@ -476,15 +522,17 @@ def _normalize_star_union_arms(sql: str) -> str:
     n = len(sql)
     arm_start = True
     last_word = ""
+    last_sig = ""
     while i < n:
         i = _copy_ws_comments(sql, i, out)
         if i >= n:
             break
-        if sql[i] in "'\"":
-            k = _skip_string(sql, i)
-            out.append(sql[i:k])
-            i = k
+        lit = _skip_literal(sql, i)
+        if lit is not None:
+            out.append(sql[i:lit])
+            i = lit
             arm_start = False
+            last_sig = "'"
             continue
         word, k = _keyword_at(sql, i)
         if word == "union":
@@ -500,6 +548,7 @@ def _normalize_star_union_arms(sql: str) -> str:
                     i = nk
             arm_start = True
             last_word = "union"
+            last_sig = "union"
             continue
         if word == "from" and arm_start:
             out.append("SELECT * ")
@@ -507,6 +556,7 @@ def _normalize_star_union_arms(sql: str) -> str:
             i = k
             arm_start = False
             last_word = "from"
+            last_sig = "from"
             continue
         if word == "table" and arm_start and last_word not in _DDL_BEFORE_TABLE:
             after = _skip_ws_comments(sql, k)
@@ -518,19 +568,24 @@ def _normalize_star_union_arms(sql: str) -> str:
                     i = ident.end()
                     arm_start = False
                     last_word = "table"
+                    last_sig = "table"
                     continue
         if word:
             out.append(sql[i:k])
             i = k
             last_word = word
+            last_sig = word
             arm_start = False
             continue
         if sql[i] == "(":
             out.append("(")
             i += 1
-            arm_start = True
+            if not (last_sig.isidentifier() and last_sig not in _SUBQUERY_OPENERS):
+                arm_start = True
+            last_sig = "("
             continue
         out.append(sql[i])
+        last_sig = sql[i]
         i += 1
         arm_start = False
     return "".join(out)
@@ -545,10 +600,10 @@ def _insert_union_by_name(sql: str) -> str:
         i = _copy_ws_comments(sql, i, out)
         if i >= n:
             break
-        if sql[i] in "'\"":
-            k = _skip_string(sql, i)
-            out.append(sql[i:k])
-            i = k
+        lit = _skip_literal(sql, i)
+        if lit is not None:
+            out.append(sql[i:lit])
+            i = lit
             continue
         word, k = _keyword_at(sql, i)
         if word != "union":
@@ -562,11 +617,11 @@ def _insert_union_by_name(sql: str) -> str:
         out.append(sql[i:k])
         i, nxt = _take_union_tail(sql, k, out)
         if nxt != "by":
-            out.append(" BY NAME")
+            _emit_by_name(sql, i, out)
             continue
         peek = _skip_ws_comments(sql, _keyword_at(sql, i)[1])
         if _keyword_at(sql, peek)[0] != "name":
-            out.append(" BY NAME")
+            _emit_by_name(sql, i, out)
     return "".join(out)
 
 

@@ -150,6 +150,30 @@ EXPLICIT_UNION = (
     "UNION ALL SELECT sku, amount, units FROM bronze.feb_sheet"
     ") u"
 )
+TRIM_EXPLICIT_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "SELECT TRIM(FROM sku) AS sku, amount, units FROM bronze.jan_sheet "
+    "UNION ALL SELECT TRIM(FROM sku) AS sku, amount, units FROM bronze.feb_sheet"
+    ") u"
+)
+TRIM_STAR_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "SELECT *, TRIM(FROM sku) AS sku_t FROM bronze.jan_sheet "
+    "UNION ALL SELECT *, TRIM(FROM sku) AS sku_t FROM bronze.feb_sheet"
+    ") u"
+)
+PIVOT_UNION = (
+    "PIVOT bronze.jan_sheet ON sku USING SUM(amount) "
+    "UNION ALL PIVOT bronze.feb_sheet ON sku USING SUM(amount)"
+)
+DOLLAR_TABLE_STRING = (
+    "SELECT SUM(amount) AS total FROM bronze.jan_sheet "
+    "WHERE sku = $$UNION ALL TABLE bronze.feb_sheet$$"
+)
+DOLLAR_TAG_TABLE_STRING = (
+    "SELECT SUM(amount) AS total FROM bronze.jan_sheet "
+    "WHERE sku = $q$UNION ALL TABLE bronze.feb_sheet$q$"
+)
 
 
 def _call(name: str, args: dict[str, Any], n: int) -> dict[str, Any]:
@@ -235,6 +259,21 @@ def test_align_rewrites_star_union_and_leaves_controls() -> None:
         *UNPARSEABLE_STAR_UNIONS,
     ):
         assert "UNION ALL BY NAME" in align_star_union_sql(sql).upper().replace("\n", " ")
+    trim_explicit = align_star_union_sql(TRIM_EXPLICIT_UNION)
+    assert "SELECT * FROM sku" not in trim_explicit.upper().replace("\n", " ")
+    assert "BY NAME" not in trim_explicit.upper()
+    trim_star = align_star_union_sql(TRIM_STAR_UNION)
+    compact = trim_star.upper().replace("\n", " ")
+    assert "SELECT * FROM SKU" not in compact
+    assert "TRIM(FROM SKU)" in compact or "TRIM(SKU)" in compact
+    assert "UNION ALL BY NAME" in compact
+    pivot = align_star_union_sql(PIVOT_UNION).upper().replace("\n", " ")
+    assert "BY NAME PIVOT" in pivot
+    assert "BY NAMEPIVOT" not in pivot
+    for sql in (DOLLAR_TABLE_STRING, DOLLAR_TAG_TABLE_STRING):
+        out = align_star_union_sql(sql)
+        assert "TABLE bronze.feb_sheet" in out
+        assert "SELECT * FROM bronze.feb_sheet" not in out
 
 
 def test_monthly_files_group_by_name_not_position(tmp_path: Path) -> None:
@@ -601,3 +640,47 @@ def test_db_run_unparseable_star_unions_return_the_true_total(
         db.close()
     assert cols == ["total"]
     assert raw == [(TRUE_TOTAL,)]
+
+
+def test_trim_from_unions_do_not_rewrite_the_function_arg(tmp_path: Path) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows, err = run_readonly(TRIM_EXPLICIT_UNION, path)
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+    rows, err = run_readonly(TRIM_STAR_UNION, path)
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+def test_pivot_union_fallback_keeps_a_space_after_by_name(tmp_path: Path) -> None:
+    from dms_executor.demo_warehouse import execute_sql
+
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows = execute_sql(PIVOT_UNION, path=path)
+    assert rows, rows
+
+
+def test_dollar_quoted_union_text_is_not_rewritten(tmp_path: Path) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    for sql in (DOLLAR_TABLE_STRING, DOLLAR_TAG_TABLE_STRING):
+        rows, err = run_readonly(sql, path)
+        assert err is None, err
+        assert rows == [{"total": None}]
