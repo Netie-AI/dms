@@ -1,6 +1,8 @@
 # STATUS.md - DMS
 **Last updated:** 2026-12-18, generic action connectors behind `DMS_ACTION_CONNECTORS=1` (default off)
 **Tip:** Studio panel probes `/v1/studio/action-connectors/status` and stays hidden while the flag is off. On: JSON manifests from `DMS_ACTION_CONNECTORS_DIR`, pure-AI payload draft via `ov_chat`, standalone policy/spend gate, four-eyes manager confirm, durable JSONL/SQLite audit (`AUD-` + SHA-256). Live HTTP only with `DMS_ACTION_CONNECTORS_LIVE_DISPATCH=1`, OpenVault secret_ref, and HTTPS/loopback. Not PASS.
+**Last updated:** 2026-12-26, unlinked EXISTS join gate (JOIN-HOLE-01 remainder)
+**Tip:** An EXISTS that is not tied to the outer row is refused `unverified_join:uncorrelated_subquery` on every door, including same-table, scalar `SELECT EXISTS`, nested wrappers, wrapped NOT EXISTS, and FROM-less `EXISTS (SELECT 1)`. Correlated EXISTS and a correct join still answer. Live pack unmeasured. Not PASS.
 **Last updated:** 2026-12-18, deck-engine variety gate + in-repo local engine (NL108)
 **Tip:** `DMS_CREATE_DECK_ENGINE` stays default off. `spec_issues` now refuses repetitive layouts on decks of >= 4 slides. In-repo engine: `python scripts/run_deck_engine.py` (four-route contract, no model, no keys). Not PASS.
 **Last updated:** 2026-12-13, bulk row-log spans + streaming upload ingest on main after #1011/#1012 merge queue
