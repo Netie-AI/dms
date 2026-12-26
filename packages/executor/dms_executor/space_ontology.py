@@ -2452,6 +2452,15 @@ class _JoinRule:
             if grouped is not None:
                 parent, child = grouped
             else:
+                for na, _ca, nb, _cb in rows:
+                    for node in (na, nb):
+                        shape = self.shape(node)
+                        if shape is not None and shape.kind == "grouped":
+                            raise _Refuse(
+                                "grouped_join_not_on_key "
+                                f"({self.label(node, root)} is grouped; "
+                                "join on every grouping key)"
+                            )
                 spelled = []
                 for na, ca, nb, cb in rows:
                     ra = _real(root, na[1], ca, self.columns_of)
@@ -2635,6 +2644,9 @@ def unverified_join_reason(
     if len(roots) != 1:
         return f"{REASON_UNVERIFIED_JOIN}:statements"
     root = roots[0]
+    from dms_executor.sql_parse import rewrite_duckdb_table_form
+
+    rewrite_duckdb_table_form(root)
     try:
         scopes = traverse_scope(root)
     except Exception:  # noqa: BLE001
