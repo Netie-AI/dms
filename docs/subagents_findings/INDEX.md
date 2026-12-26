@@ -10,6 +10,8 @@ This index still names them. November rows stay in this directory.
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
 | 2026-12-18 | action-connectors-nl110 | DMS_ACTION_CONNECTORS, policy gate, spend cap, audit receipt, ov_chat | Default-off generic JSON connectors; nested spend fail-closed; four-eyes manager; durable JSONL; live POST needs OpenVault + HTTPS/loopback. Not PASS. | `2026-12-18_action-connectors-nl110.md` |
+| 2026-12-26 | union-all-column-order | UNION ALL, SELECT *, column order, BY NAME, ingest grouping, 460, 1120 | Positional UNION ALL SELECT * mixed columns when monthly files shared names in a different order (460 vs 1120). Group by sorted name set, project by name, rewrite star unions to UNION ALL BY NAME. | `2026-12-26_union-all-column-order.md` |
+
 | 2026-12-26 | unlinked-exists-01 | unlinked EXISTS, uncorrelated_subquery, JOIN-HOLE-01, plain_path, _JoinRule, 7 vs 2, 4 vs 3, same-table EXISTS, SELECT EXISTS, FROM-less EXISTS | EXISTS with no outer-row tie served 7 for 2 (plain) and 4 for 3 (other doors). Same-table, nested/wrapped NOT EXISTS, and FROM-less `EXISTS (SELECT 1)` also served the unfiltered total. Both gates refuse `unverified_join:uncorrelated_subquery`. Correlated EXISTS still answers. Not PASS. | `2026-12-26_unlinked-exists-01.md` |
 
 | 2026-12-24 | buyer-yes-01 | buyers, NOT YET, demo pack, trading, truth fix, weekly report | Two of the top reasons were faults in the rehearsal itself; three product faults fixed; pack 28/30, 0 wrong; buyers still NOT YET. Not PASS. | `2026-12-24_buyer-yes-01.md` |

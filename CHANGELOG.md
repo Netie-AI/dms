@@ -2,6 +2,30 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-26 - Star-union scanner: TRIM(FROM), BY NAME space, dollar quotes
+
+- **Fixed.** ``TRIM(FROM ident)`` is a function argument, not a FROM-first arm. ``UNION ALL BY NAME`` keeps a space before the next token. ``$$...$$`` / ``$tag$...$tag$`` strings are not rewritten.
+
+## 2026-12-26 - Unparseable DuckDB star unions match by name
+
+- **Fixed.** ``FROM t WHERE ... UNION ALL FROM u``, ``FROM t USING SAMPLE ...``, and ``TABLE /*x*/ t`` (or ``--`` comments) now match by name (1,120). Comments between ``TABLE`` and the ident are skipped. An unparseable DuckDB ``UNION`` is rewritten to ``BY NAME``, never run positionally.
+
+## 2026-12-26 - Star-union rewrite covers FROM-first, COLUMNS(...), and TABLE arms
+
+- **Fixed.** Fast skip is only ``UNION``. ``FROM t UNION ALL FROM t``, ``COLUMNS(c -> true)``, ``COLUMNS([...])``, and ``TABLE t UNION ALL TABLE t`` now match by name (1,120). ``TABLE ident`` arms become ``SELECT * FROM ident`` before parse.
+
+## 2026-12-26 - Star-union rewrite covers quoted stars, COLUMNS(*), and WITH RECURSIVE stacks
+
+- **Fixed.** Fast skip is ``UNION`` plus ``*``, then the AST decides. ``"a".*``, ``COLUMNS(*)``, and a star stack inside ``WITH RECURSIVE`` whose right arm does not read that CTE now match by name (1,120). A true recursive CTE union stays positional.
+
+## 2026-12-26 - Star-union rewrite covers SELECT a.* and remaining execute paths
+
+- **Fixed.** The fast skip matches ``SELECT *``, ``SELECT*``, and ``alias.*``, not only the spaced form. ``execute_space_sql`` and ``demo_warehouse.execute_sql`` apply the same ``UNION ALL BY NAME`` rewrite.
+
+## 2026-12-26 - UNION ALL of SELECT * matches columns by name
+
+- **Fixed.** Two monthly files with the same names in a different order no longer mix columns under ``UNION ALL SELECT *``. Ingest groups by the name set and projects by name. Execute rewrites a star union to ``UNION ALL BY NAME`` (DuckDB). Explicit-column unions stay positional. Same-order stacks still total correctly. A swapped-header pair that used to serve 460 now serves 1,120.
+
 ## 2026-12-25 - No second reviewer, and a version tested by a simulated team
 
 - **Changed.** No merge waits for a second reviewer or a second model (DR-0013). CI on the exact head decides.

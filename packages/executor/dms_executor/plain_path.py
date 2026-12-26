@@ -3079,11 +3079,13 @@ def _evaluate_join_and_union(
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
     from dms_executor.space_ontology import _in_query, _times_outer_count
+    from dms_executor.sql_loop import align_star_union_sql
     from dms_executor.sql_parse import parse_one_cached
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
     read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
+    sql = align_star_union_sql(sql, read_dialect)
     try:
         tree = parse_one_cached(sql, read_dialect)
     except Exception:  # noqa: BLE001
@@ -4449,7 +4451,9 @@ def _execute(
     """Run ``sql``. ``store=False`` when no caller hands out the result id: the copy on
     disk could never be fetched, and nothing prunes it."""
     from dms_executor.ai_floor_direct import Db
+    from dms_executor.sql_loop import align_star_union_sql
 
+    sql = align_star_union_sql(sql, dialect)
     db = Db(path, dialect)
     fired = {"hit": False}
 
