@@ -271,6 +271,11 @@ def approve_note(
             if row["status"] != "proposed":
                 raise ValueError("note_not_proposed")
             previous = str(row["supersedes"] or "")
+            base = _one(con, previous) if previous else None
+            if base is not None and base["revoked_at"]:
+                # Someone else's edit of the same text landed first. Two approved
+                # versions of one definition would both reach the model.
+                raise ValueError("note_changed")
             con.execute(
                 f"""
                 UPDATE {_TABLE}
@@ -352,6 +357,21 @@ def revise_note(
         "supersedes": nid,
         "actor": (actor or "").strip(),
     }
+
+
+def note_space(note_id: str, *, path: Path | None = None) -> str | None:
+    """The Space a note was written in. None: no such note, or the feature is off."""
+    nid = (note_id or "").strip()
+    db = path or warehouse_path()
+    if not space_knowledge_enabled() or not nid or not Path(db).is_file():
+        return None
+    with _LOCK:
+        con = _connect(db, write=False)
+        try:
+            row = _one(con, nid)
+        finally:
+            con.close()
+    return None if row is None else str(row["space_id"])
 
 
 def list_notes(*, space_id: str, path: Path | None = None) -> list[dict[str, Any]]:

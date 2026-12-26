@@ -64,6 +64,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
+from dms_core import ask_context
 from dms_core.model_pin import says_fallback
 from dms_core.request_owner import sign_in_on
 
@@ -349,6 +350,14 @@ def run_plain(
     if day:
         mapped = {**mapped, "period_end": day}
         prefix = f"{prefix}\n\n{prompt_block(day)}"
+    name = ask_context.space_name()
+    if name:
+        prefix = (
+            f"{prefix}\n\n<space_name>{_xml(name)}</space_name>\n"
+            "This is the name of the Space the person is asking in, usually the company "
+            "or team whose data this is. When a question uses that name and no column "
+            "holds it as a value, it means all of this data."
+        )
     examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
     from dms_executor.plain_levers import user_content
 

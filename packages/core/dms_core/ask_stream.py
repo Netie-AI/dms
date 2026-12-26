@@ -108,6 +108,8 @@ class _Slot:
         self.events: list[dict[str, str | int]] = []
         self.cond = threading.Condition()
         self.done = False
+        #: Who posted the ask. None until one did; "" when no person is signed in.
+        self.owner: str | None = None
 
     def add(
         self,
@@ -166,12 +168,20 @@ def _open(ask_id: str) -> _Slot:
         return slot
 
 
-def bind_ask(ask_id: object) -> Token[str | None] | None:
-    """Bind the ask id on this thread. None when the flag is off or the id is not a token."""
+def bind_ask(ask_id: object, owner: str = "") -> Token[str | None] | None:
+    """Bind the ask id on this thread for ``owner``.
+
+    None when the flag is off, the id is not a token, or somebody else holds it.
+    """
     if not stream_enabled() or not valid_ask_id(ask_id):
         return None
     assert isinstance(ask_id, str)
-    _open(ask_id)
+    slot = _open(ask_id)
+    with _lock:
+        if slot.owner is None:
+            slot.owner = owner
+        elif slot.owner != owner:
+            return None
     return _current.set(ask_id)
 
 
@@ -323,14 +333,25 @@ def note_rungs(attempts: object) -> None:
         return
 
 
-def wait_events(ask_id: str, index: int, timeout: float) -> tuple[list[dict[str, Any]], bool]:
-    """Events after ``index``, and whether the ask has finished."""
+def wait_events(
+    ask_id: str, index: int, timeout: float, reader: str = ""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Events after ``index``, and whether the ask has finished.
+
+    A ``reader`` who is a signed-in person gets events only from their own ask.
+    """
     if not valid_ask_id(ask_id):
         return [], True
     slot = _open(ask_id)
     if time.perf_counter() - slot.t0 > _MAX_WAIT_S:
         slot.finish()
     with slot.cond:
+        if reader and slot.owner != reader:
+            # The page may listen before it posts, so wait rather than refuse.
+            if not slot.done:
+                slot.cond.wait(timeout=timeout)
+            if slot.owner != reader:
+                return [], slot.done
         if index >= len(slot.events) and not slot.done:
             slot.cond.wait(timeout=timeout)
         batch = [dict(event) for event in slot.events[index:]]

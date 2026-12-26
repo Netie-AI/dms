@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from dms_api.deps import CortexDep
 from dms_api.gatekeeping import enforce
-from dms_api.space_access import person_role
+from dms_api.space_access import person_key, person_role
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
@@ -125,13 +125,13 @@ def _frame(event: dict[str, Any]) -> bytes:
     return f"data: {body}\n\n".encode()
 
 
-async def _event_frames(ask_id: str) -> AsyncIterator[bytes]:
+async def _event_frames(ask_id: str, reader: str = "") -> AsyncIterator[bytes]:
     # Do not call Request.is_disconnected here. It waits on the receive
     # channel and holds the first events until the client goes away.
     yield b"retry: 86400000\n\n"
     index = 0
     while True:
-        batch, done = await asyncio.to_thread(wait_events, ask_id, index, 0.5)
+        batch, done = await asyncio.to_thread(wait_events, ask_id, index, 0.5, reader)
         for event in batch:
             index += 1
             if not isinstance(event, dict):
@@ -183,7 +183,7 @@ def events_router() -> APIRouter:
         )
         enforce(decision, mutation=False)
         return StreamingResponse(
-            _event_frames(ask_id),
+            _event_frames(ask_id, person_key()),
             media_type="text/event-stream",
             headers=headers,
         )

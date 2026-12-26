@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any, Literal
+from uuid import uuid4
 
 from dms_core.control_plane.spaces import member_email
 from dms_core.request_owner import owner_key
@@ -86,6 +87,15 @@ def _key(value: str) -> str:
 def _person() -> auth_sso.Principal | None:
     found = auth_sso.current_principal() if auth_sso.enabled() else None
     return found if found is not None and found.kind == "user" else None
+
+
+def person_key() -> str:
+    """The signed-in person, for what only they may read back. "" with none."""
+    person = _person()
+    if person is None:
+        return ""
+    # "" is the operator, who reads any ask, so a person never gets it.
+    return owner_key(person.tenant_id, person.user_id) or f"nobody:{uuid4()}"
 
 
 def _ids_in(body: Any) -> list[str]:
@@ -256,6 +266,35 @@ def _by_decision(request: Request, _body: dict[str, Any]) -> str | None:
 
     held = _peek_decision(get_settings(), _path(request, "decision_id"))
     return None if held is None or not held.get("space_id") else str(held["space_id"])
+
+
+# A change by id leads to one Space. No Space on record (tenant-wide, or no such
+# id) is the same answer, so a Space's steward never changes the company's rows.
+
+
+def _by_source(request: Request, _body: dict[str, Any]) -> str | None:
+    from dms_core.control_plane.connect_grants import source_for
+
+    held = source_for(_path(request, "source_id"))
+    return None if held is None else str(held.space_id)
+
+
+def _by_onto_item(request: Request, _body: dict[str, Any]) -> str | None:
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    return ontology_data_store().item_space(_path(request, "item_id"))
+
+
+def _by_onto_version(request: Request, _body: dict[str, Any]) -> str | None:
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    return ontology_data_store().version_space(_path(request, "version_id"))
+
+
+def _by_note(request: Request, _body: dict[str, Any]) -> str | None:
+    from dms_api.wiring import space_knowledge_space
+
+    return space_knowledge_space(_path(request, "note_id"))
 
 
 #: A found card that names no Space (see ``_card``).
@@ -464,9 +503,15 @@ RULES: dict[str, Rule] = {
     "ontology.diff_ontology_data": _closed(
         "with DMS_ONTO_SPACE_SCOPE off it ignores the Space it is given"
     ),
-    "ontology.approve_ontology_version": _NO_SPACE_ON_ID,
-    "ontology.approve_ontology_item": _NO_SPACE_ON_ID,
-    "ontology.revoke_ontology_item": _NO_SPACE_ON_ID,
+    "ontology.approve_ontology_version": _found(
+        _by_onto_version, "ontology_version_not_found", change=True
+    ),
+    "ontology.approve_ontology_item": _found(
+        _by_onto_item, "ontology_item_not_found", change=True
+    ),
+    "ontology.revoke_ontology_item": _found(
+        _by_onto_item, "ontology_item_not_found", change=True
+    ),
     # one Space each, off by default
     "space_period.read_period": SPACE,
     "space_period.set_period": SPACE,
@@ -500,8 +545,8 @@ RULES: dict[str, Rule] = {
     "studio_adjust.adjust_save": SPACE,
     "studio_knowledge.list_knowledge": SPACE,
     "studio_knowledge.propose_knowledge": SPACE,
-    "studio_knowledge.approve_knowledge": _NO_SPACE_ON_ID,
-    "studio_knowledge.revise_knowledge": _NO_SPACE_ON_ID,
+    "studio_knowledge.approve_knowledge": _found(_by_note, "note_not_found", change=True),
+    "studio_knowledge.revise_knowledge": _found(_by_note, "note_not_found", change=True),
     "insight_proof.insight_proof_run": SPACE,
     "insight_proof.insight_proof_pins": SPACE,
     "insight_proof.insight_proof_pin_preview": SPACE,
@@ -571,7 +616,9 @@ RULES: dict[str, Rule] = {
     "skill_runner.skill_runner_runs": SPACE,
     "skill_runner.skill_runner_run": SPACE,
     # known gaps: people are refused, the service bearer is not
-    "studio_chat.studio_ask_events": _NO_SPACE_ON_ID,
+    "studio_chat.studio_ask_events": _open(
+        "the route streams only the signed-in person's own ask"
+    ),
     "studio.xlsx_orch_crosscheck_route": _PATH,
     "studio.xlsx_orch_extract_route": _PATH,
     "studio.xlsx_orch_golden_route": _PATH,
@@ -594,7 +641,12 @@ RULES: dict[str, Rule] = {
     "connect.source_schema": _CONNECT,
     "connect.query_source": _CONNECT,
     "connect.cancel_query": _CONNECT,
-    "studio_sql_bind.grant_bound_sql_source": _NO_SPACE_ON_ID,
+    "studio_sql_bind.grant_bound_sql_source": _found(
+        _by_source, "source_not_found", change=True
+    ),
+    "studio_sql_bind.revoke_bound_sql_source": _found(
+        _by_source, "source_not_found", change=True
+    ),
     "catalog.list_catalog": _UNSCOPED,
     "catalog.list_clusters": _UNSCOPED,
     "catalog.propose_clusters": _UNSCOPED,
@@ -672,6 +724,35 @@ def person_role() -> str | None:
     """The signed-in person's role, or None when no person is signed in."""
     person = _person()
     return person.role if person is not None else None
+
+
+def steward_actor(settings: Any) -> str:
+    """Who is making this steward change, or 403.
+
+    A signed-in person answers for themselves: their role, their id in the gate and
+    the audit. Which Space they may change is the route's rule above. Without a
+    person it is the deployment's own steward, as before.
+    """
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    person = _person()
+    role, actor = (
+        (settings.dms_actor_role, settings.dms_actor_user_id)
+        if person is None
+        else ("steward" if person.role == "admin" else person.role, person.user_id)
+    )
+    actor = "" if actor is None else str(actor).strip()
+    if not ontology_data_store().holds_steward_grant(role=role, actor_id=actor):
+        raise _refuse("steward_grant_required", 403)
+    return actor
+
+
+def require_one_space_reach() -> None:
+    """A person's approval must not reach Spaces they were never let into."""
+    from dms_core.control_plane.onto_data import onto_space_scope_enabled
+
+    if _person() is not None and not onto_space_scope_enabled():
+        raise _refuse("onto_space_scope_required", 409)
 
 
 def _refuse(detail: Any = _NOT_FOUND, status: int = 404) -> HTTPException:
