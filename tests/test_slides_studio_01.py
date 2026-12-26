@@ -130,7 +130,7 @@ def test_a_refused_design_leaves_the_deck_as_it_was(engine: Any, why: str) -> No
     out = list(slides.design(run, api_key="ov_x", transport=send))
     code = {"figure": "figure_not_in_data", "busy": "ov_busy"}.get(why, "design_refused")
     assert out == [{"type": "kept", "code": code}]
-    assert len(tries) == (1 if why == "busy" else 2)
+    assert len(tries) == (1 if why == "busy" else slides._TRIES)
     assert slides.current(run) == before
 
 
