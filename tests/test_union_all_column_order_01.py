@@ -1,0 +1,210 @@
+"""UNION ALL SELECT * with swapped column order must not serve a wrong total.
+
+Two monthly files can carry the same logical columns in a different order.
+DuckDB binds ``UNION ALL SELECT *`` by position, so ``SUM(amount)`` returns
+460 instead of the true 1,120. That figure must not be served.
+
+Fails on main ``dbfcf1c``: positional union of the fixtures below is 460.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+from dms_executor.batch_ingest import ingest_batch
+from dms_executor.envelope import assert_envelope_valid
+from dms_executor.plain_path import reset_cache, run_plain
+from dms_executor.sql_loop import align_star_union_sql, run_readonly
+
+WRONG_TOTAL = 460
+TRUE_TOTAL = 1120
+
+# Jan: amount in column 2. Feb: amount in column 3, units in column 2.
+# Positional UNION ALL names columns from Jan, so Feb's units land in amount.
+JAN_CSV = b"sku,amount,units\nA,300,50\n"
+FEB_SWAPPED_CSV = b"sku,units,amount\nB,160,820\n"
+FEB_SAME_ORDER_CSV = b"sku,amount,units\nB,820,160\n"
+
+STAR_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "SELECT * FROM bronze.jan_sheet "
+    "UNION ALL SELECT * FROM bronze.feb_sheet"
+    ") u"
+)
+EXPLICIT_UNION = (
+    "SELECT SUM(amount) AS total FROM ("
+    "SELECT sku, amount, units FROM bronze.jan_sheet "
+    "UNION ALL SELECT sku, amount, units FROM bronze.feb_sheet"
+    ") u"
+)
+
+
+def _call(name: str, args: dict[str, Any], n: int) -> dict[str, Any]:
+    fn = {"name": name, "arguments": json.dumps(args)}
+    calls = [{"id": f"c{n}", "type": "function", "function": fn}]
+    message = {"role": "assistant", "tool_calls": calls}
+    return {"choices": [{"message": message, "finish_reason": "tool_calls"}], "cost_usd": 0.0}
+
+
+class Model:
+    def __init__(self, sql: str, figure: float) -> None:
+        self.sql, self.figure = sql, figure
+        self.n = 0
+
+    def __call__(self, messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        names = [t["function"]["name"] for t in tools]
+        if names == ["list_quantities"]:
+            return _call("list_quantities", {"quantities": [self.figure]}, 98)
+        if names == ["return_answer"]:
+            args = {
+                "direct_answer": "The total is {f1}.",
+                "explanation": "none",
+                "chart_hint": "none",
+                "caveats": "none",
+                "figures": [self.figure],
+            }
+            return _call("return_answer", args, 99)
+        self.n += 1
+        return _call("run_sql", {"sql": self.sql}, self.n)
+
+
+def _lake(tmp_path: Path, files: list[tuple[str, bytes]]) -> Path:
+    path = tmp_path / "lake.duckdb"
+    duckdb.connect(str(path)).close()
+    receipt = ingest_batch(files, path=path)
+    assert receipt.ingested == len(files), receipt.to_dict()
+    return path
+
+
+def test_duckdb_positional_star_union_is_the_wrong_total(tmp_path: Path) -> None:
+    """The engine bug this ticket closes: 460, not 1,120."""
+    jan, feb = tmp_path / "j.csv", tmp_path / "f.csv"
+    jan.write_bytes(JAN_CSV)
+    feb.write_bytes(FEB_SWAPPED_CSV)
+    con = duckdb.connect(str(tmp_path / "raw.duckdb"))
+    con.execute("CREATE TABLE t1 AS SELECT * FROM read_csv_auto(?)", [str(jan)])
+    con.execute("CREATE TABLE t2 AS SELECT * FROM read_csv_auto(?)", [str(feb)])
+    positional = con.execute(
+        "SELECT SUM(amount) FROM (SELECT * FROM t1 UNION ALL SELECT * FROM t2)"
+    ).fetchone()
+    by_name = con.execute(
+        "SELECT SUM(amount) FROM (SELECT * FROM t1 UNION ALL BY NAME SELECT * FROM t2)"
+    ).fetchone()
+    con.close()
+    assert positional == (WRONG_TOTAL,)
+    assert by_name == (TRUE_TOTAL,)
+
+
+def test_align_rewrites_star_union_and_leaves_controls() -> None:
+    star = align_star_union_sql(STAR_UNION)
+    assert "UNION ALL BY NAME" in star.upper().replace("\n", " ")
+    explicit = align_star_union_sql(EXPLICIT_UNION)
+    assert "BY NAME" not in explicit.upper()
+    rec = (
+        "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) "
+        "SELECT n FROM r"
+    )
+    assert "BY NAME" not in align_star_union_sql(rec).upper()
+
+
+def test_monthly_files_group_by_name_not_position(tmp_path: Path) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("sales_2024_01.csv", JAN_CSV),
+            ("sales_2024_02.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        tables = {
+            str(r[0])
+            for r in con.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'bronze'"
+            ).fetchall()
+        }
+        assert "sales" in tables
+        total = con.execute("SELECT SUM(amount) FROM bronze.sales").fetchone()
+    finally:
+        con.close()
+    assert total == (TRUE_TOTAL,)
+
+
+def test_run_readonly_star_union_returns_the_true_total(tmp_path: Path) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows, err = run_readonly(STAR_UNION, path)
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+def test_explicit_column_union_still_returns_the_true_total(tmp_path: Path) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    rows, err = run_readonly(EXPLICIT_UNION, path)
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+def test_same_order_star_union_still_returns_the_stacked_total(tmp_path: Path) -> None:
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SAME_ORDER_CSV),
+        ],
+    )
+    rows, err = run_readonly(
+        "SELECT SUM(amount) AS total FROM ("
+        "SELECT * FROM bronze.jan_sheet "
+        "UNION ALL SELECT * FROM bronze.feb_sheet"
+        ") u",
+        path,
+    )
+    assert err is None, err
+    assert rows == [{"total": TRUE_TOTAL}]
+
+
+def test_plain_path_star_union_serves_the_true_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DMS_PLAIN_PATH", raising=False)
+    reset_cache()
+    path = _lake(
+        tmp_path,
+        [
+            ("jan_sheet.csv", JAN_CSV),
+            ("feb_sheet.csv", FEB_SWAPPED_CSV),
+        ],
+    )
+    model = Model(STAR_UNION, float(TRUE_TOTAL))
+    out = run_plain(
+        "What is the total amount?",
+        warehouse=path,
+        grantable={"bronze.jan_sheet", "bronze.feb_sheet"},
+        dialect="duckdb",
+        space_id="s",
+        session_id="a",
+        chat=model,
+    )
+    env = out["envelope"]
+    assert_envelope_valid(env)
+    assert out["abstained"] is False, out
+    assert out["rows"] == [{"total": TRUE_TOTAL}]
+    text = str(out.get("text") or "").replace(",", "")
+    assert str(WRONG_TOTAL) not in text
+    assert str(TRUE_TOTAL) in text

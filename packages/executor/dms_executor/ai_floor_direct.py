@@ -134,8 +134,11 @@ class Db:
     def run(
         self, sql: str, cap: int | None = None
     ) -> tuple[list[str], list[tuple[Any, ...]], bool]:
-        """Execute ``sql`` unchanged. Every row is stored. ``cap`` is ignored."""
+        """Execute ``sql``. Star unions match by name. Every row is stored. ``cap`` is ignored."""
         _ = cap
+        from dms_executor.sql_loop import align_star_union_sql
+
+        sql = align_star_union_sql(sql, self.dialect)
         cur = self.con.execute(sql)
         cols = [c[0] for c in (cur.description or [])]
         raw = [tuple(r) for r in cur.fetchall()]

@@ -8,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-26 | union-all-column-order | UNION ALL, SELECT *, column order, BY NAME, ingest grouping, 460, 1120 | Positional UNION ALL SELECT * mixed columns when monthly files shared names in a different order (460 vs 1120). Group by sorted name set, project by name, rewrite star unions to UNION ALL BY NAME. | `2026-12-26_union-all-column-order.md` |
 | 2026-12-24 | buyer-yes-01 | buyers, NOT YET, demo pack, trading, truth fix, weekly report | Two of the top reasons were faults in the rehearsal itself; three product faults fixed; pack 28/30, 0 wrong; buyers still NOT YET. Not PASS. | `2026-12-24_buyer-yes-01.md` |
 | 2026-12-24 | bird-where-the-points-go | BIRD, DEV, DMS_JOIN_MEASURED, question_requests_pii, evidence, Opus, gold | The question-word personal-data rule costs 18 right of 164; the join fix gains 2 right and 7 wrong; plain Opus equals plain Sonnet. Not PASS. | `2026-12-24_bird-where-the-points-go.md` |
 | 2026-12-23 | bird-500-causes | BIRD, DEV, ask-back, unverified_join, fanout_refused, E10, E11, E12, projection_trim, peek_sql, statement_timeout | 193 DEV: 119 right, 38 wrong (22 gold-suspect by hand), 36 not served of which 12 from question-word envelope gates. Ask-back net negative. Not PASS. | `2026-12-23_bird-500-causes.md` |
