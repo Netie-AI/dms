@@ -3075,6 +3075,7 @@ def _evaluate_join_and_union(
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.space_ontology import _in_query, _times_outer_count
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
@@ -3153,12 +3154,17 @@ def _evaluate_join_and_union(
         if ct:
             phys_tables.add(ct)
 
+    if _times_outer_count(tree):
+        return ("unverified_join:scalar_times_count" if space_id else None), []
+
     has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
     # One physical table is not "no join": an uncorrelated EXISTS on that
     # table (or a scalar SELECT EXISTS over another) is still a constant
-    # TRUE/FALSE that filters nothing.
+    # TRUE/FALSE that filters nothing. A one-table IN subquery is still a
+    # key comparison (location_id vs cctv_camera_id served 0 for a true 5).
     has_exists = tree.find(exp.Exists) is not None
-    if len(phys_tables) < 2 and not has_join and not has_exists:
+    has_in_sub = any(_in_query(n) is not None for n in tree.find_all(exp.In))
+    if len(phys_tables) < 2 and not has_join and not has_exists and not has_in_sub:
         return None, bases
 
     # Build lookup index of plausible links
@@ -3668,7 +3674,7 @@ def _evaluate_join_and_union(
             if semi.find_ancestor(exp.Select) is not sel:
                 continue
             node = semi if isinstance(semi, exp.In) else semi.parent
-            q_arg = semi.args.get("query") if isinstance(semi, exp.In) else semi.this
+            q_arg = _in_query(semi) if isinstance(semi, exp.In) else semi.this
             if not isinstance(q_arg, exp.Expression) or node is None:
                 continue
             sub = _resolve_query(q_arg, 1)
