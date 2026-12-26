@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import threading
@@ -24,6 +25,7 @@ from typing import Any
 from dms_core import deck_design, deck_engine, draft_files
 from dms_core.create_generator import GeneratorError, _unsupported, default_transport
 
+logger = logging.getLogger(__name__)
 FLAG = "DMS_SLIDES"
 KIND = "slides"
 RunSql = Callable[..., dict[str, Any]]
@@ -92,7 +94,8 @@ def collect(
         seen.add(sql)
         try:
             found = run_sql(space_id=space_id, sql=sql)
-        except Exception:  # noqa: BLE001 - one answer that cannot be read again is left out, by name
+        except Exception as exc:  # noqa: BLE001 - one answer that cannot be read again is left out, by name
+            logger.warning("slides: not read again: %s", str(exc).split(":")[0][:80] or "error")
             left_out.append(question)
             continue
         rows = [_shown(r) for r in found.get("rows") or [] if isinstance(r, dict)][:MAX_ROWS]
