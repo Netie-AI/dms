@@ -232,6 +232,10 @@ def test_a_title_rests_on_a_figure_of_the_rows() -> None:
     assert rising["title"] == "Sales by quarter in 2026?"
     finding = slides._section(1, "Sales by quarter in 2026?", "Q1 was the best at 9.", rows)
     assert finding["title"] == "Q1 was the best at 9"
+    long = "In 2026, the sales of the year were led by Q1 with 9, followed by Q2 with 4"
+    text = f"I looked at two quarters. {long}{' or so' * 9}."
+    led = slides._section(1, "Sales by quarter in 2026?", text, rows)
+    assert led["title"] == "In 2026, the sales of the year were led by Q1 with 9"
 
 
 def test_a_design_may_say_top_5_when_the_person_did_and_no_sum_from_a_question() -> None:

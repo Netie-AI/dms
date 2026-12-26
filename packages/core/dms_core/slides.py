@@ -42,7 +42,7 @@ MAX_ANSWERS = 12
 MAX_ROWS = 40
 MAX_PARTS = 10
 _TITLE = 110
-_TRIES = 2
+_TRIES = 3
 _MAX_TOKENS = 16_000
 _NO_DATES = (
     "\nWrite no date, year or target that <evidence> does not have, also not on the last slide."
@@ -126,8 +126,8 @@ def _section(
     ]
     # A title rests on a figure of the rows. "Sales rose all year" has none, so nothing checked it.
     known = deck_design._pool({"sections": [{"title": question, "body": sql}]})
-    first = bool(said) and _unsupported(deck_design._spaced(said[0]), *known)
-    title = (_headline(said) if first else "") or question or f"Part {n}"
+    title = _headline(said, lambda t: _unsupported(deck_design._spaced(t), *known))
+    title = title or question or f"Part {n}"
     section: dict[str, Any] = {
         "id": f"part-{n}",
         "title": title.rstrip(".。"),
@@ -142,14 +142,21 @@ def _section(
     return section
 
 
-def _headline(said: list[str]) -> str:
-    """The finding as a slide title. Of a long first sentence, its first clause."""
-    if not said:
-        return ""
-    if len(said[0]) <= _TITLE:
-        return said.pop(0)
-    clause = re.split(r"(?:, |; |，|；)", said[0], maxsplit=1)[0]
-    return clause if 24 <= len(clause) <= _TITLE else ""
+def _headline(said: list[str], finding: Callable[[str], bool]) -> str:
+    """The finding as a slide title: the first sentence with a figure of its own, or its start."""
+    for i, text in enumerate(said):
+        if not finding(text):
+            continue
+        if len(text) <= _TITLE:
+            return said.pop(i)
+        start = ""
+        for clause in re.split(r"(?<=[,;]) |(?<=[，；])", text):
+            start = f"{start} {clause}".strip()
+            if len(start) > _TITLE:
+                break
+            if len(start) >= 24 and finding(start):
+                return start.rstrip(",;，；")
+    return ""
 
 
 def _number(value: Any) -> bool:
