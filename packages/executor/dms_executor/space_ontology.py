@@ -2266,10 +2266,11 @@ class _JoinRule:
             if not isinstance(t.this, exp.Identifier):
                 # query('...'), read_csv(...): a table function can hide any join.
                 raise _Refuse("table_function")
-        # UNNEST/EXPLODE/VALUES beside a table repeats that table's rows
-        # (JOIN-HOLE-01 verifier: a joined listing served 6 for a true 3).
-        # One-read checks it before returning; the join path checks it after
-        # CTE so ``WITH r AS (VALUES ...)`` stays ``cte_over_join``.
+        # Constant UNNEST/VALUES/GENERATE_SERIES beside a table repeats that
+        # table's rows (JOIN-HOLE-01: a joined listing served 6 for a true 3).
+        # One-table UNNEST(column) is not that. One-read checks it before
+        # returning; the join path checks it after CTE so
+        # ``WITH r AS (VALUES ...)`` stays ``cte_over_join``.
         why = row_source_why(root_expr)
         # One physical table is not one read. A CTE self-join names that table
         # once and joins the CTE to itself; it takes these same checks.
@@ -2612,22 +2613,62 @@ class _JoinRule:
             )
 
 
+def _unwrap_payload(node: exp.Expression) -> exp.Expression:
+    cur: exp.Expression = node
+    while isinstance(cur, (exp.Paren, exp.Alias)) and cur.this is not None:
+        cur = cur.this
+    return cur
+
+
+def _expands_table_column(node: exp.Expression) -> bool:
+    """True for UNNEST/EXPLODE of a column, including LATERAL UNNEST(col)."""
+    if isinstance(node, exp.Lateral) and isinstance(node.this, exp.Expression):
+        return _expands_table_column(node.this)
+    if not isinstance(node, (exp.Unnest, exp.Explode)):
+        return False
+    parts: list[exp.Expression] = []
+    if node.this is not None:
+        parts.append(node.this)
+    parts.extend(node.expressions or [])
+    return bool(parts) and all(isinstance(_unwrap_payload(p), exp.Column) for p in parts)
+
+
 def row_source_why(root_expr: exp.Expression) -> str | None:
     """Why a statement may add rows no table holds, or None.
 
-    VALUES, UNNEST/EXPLODE and LATERAL are rows from no table. A generator
-    that is the whole query (``SELECT UNNEST([1, 2])``, ``FROM UNNEST(...)``)
-    does not multiply another table's rows. Beside a stored table it does:
+    VALUES, UNNEST of a constant, GENERATE_SERIES/RANGE and LATERAL that is
+    not UNNEST(column) are rows from no table. A generator that is the whole
+    query (``SELECT UNNEST([1, 2])``, ``FROM generate_series(1, 2)``) does not
+    multiply another table's rows. Beside a stored table it does:
     ``SELECT s.name, UNNEST([1, 2]) FROM schools s JOIN districts d`` served 6
-    for a true 3 (JOIN-HOLE-01 verifier). Both the one-read path and the join
-    path ask this; the join path never did.
+    for a true 3 (JOIN-HOLE-01 verifier).
+
+    One-table ``UNNEST(column)`` expands a column that table already holds
+    (``SELECT name, UNNEST(tags) FROM schools``) and is not this. The same
+    UDTF beside two stored tables still is: the join's rows repeat.
     """
-    if not root_expr.find(exp.UDTF):
+    gens = list(root_expr.find_all(exp.UDTF))
+    series = list(root_expr.find_all(exp.GenerateSeries))
+    if not gens and not series:
         return None
-    for t in root_expr.find_all(exp.Table):
-        if isinstance(t.this, exp.Identifier):
-            return "row_generator"
-    return None
+    cte_names = {
+        str(cte.alias_or_name).lower()
+        for cte in root_expr.find_all(exp.CTE)
+        if cte.alias_or_name
+    }
+    stored = [
+        t
+        for t in root_expr.find_all(exp.Table)
+        if isinstance(t.this, exp.Identifier)
+        and (t.db or t.catalog or t.name.lower() not in cte_names)
+    ]
+    if not stored:
+        return None
+    if series or len(stored) > 1:
+        return "row_generator"
+    if all(_expands_table_column(g) for g in gens):
+        return None
+    return "row_generator"
 
 
 def _ancestors(node: exp.Expression) -> list[exp.Expression]:

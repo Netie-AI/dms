@@ -22,10 +22,12 @@ from typing import Any
 
 import duckdb
 import pytest
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.ontology import LinkType, Ontology
 from dms_executor.plain_path import join_fanout_reason, reset_cache, run_plain
-from dms_executor.space_ontology import unverified_join_reason
+from dms_executor.space_ontology import row_source_why, unverified_join_reason
+from sqlglot import exp, parse_one
 
 JOIN_ON = "s.district_id = d.district_id"
 COUNT_PARENT_ORDER = (
@@ -44,6 +46,14 @@ UNNEST_JOIN = (
     "WHERE d.name = 'North'"
 )
 UNNEST_ONE_TABLE = "SELECT name, UNNEST([1, 2]) AS u FROM schools"
+UNNEST_COLUMN = "SELECT name, UNNEST(tags) AS tag FROM schools"
+UNNEST_COLUMN_ORDERED = "SELECT name, UNNEST(tags) AS tag FROM schools ORDER BY name"
+UNNEST_COLUMN_JOIN = (
+    f"SELECT s.name, UNNEST(s.tags) AS tag FROM schools s JOIN districts d ON {JOIN_ON}"
+)
+SERIES_BESIDE = "SELECT name FROM schools, generate_series(1, 2) AS g(n)"
+RANGE_BESIDE = "SELECT name FROM schools, range(1, 2) AS g(n)"
+SERIES_ONLY = "SELECT * FROM generate_series(1, 2) AS g(n)"
 COUNT_STAR_JOIN = f"SELECT COUNT(*) AS t FROM schools s JOIN districts d ON {JOIN_ON}"
 COUNT_BY_DISTRICT = (
     f"SELECT d.name AS district, COUNT(*) AS n FROM schools s JOIN districts d ON {JOIN_ON} "
@@ -60,7 +70,7 @@ LIST_NORTH = (
 UNNEST_ONLY = "SELECT UNNEST([1, 2]) AS n"
 
 _COLUMNS = {
-    "schools": {"school_id", "district_id", "name"},
+    "schools": {"school_id", "district_id", "name", "tags"},
     "districts": {"district_id", "name"},
 }
 
@@ -105,11 +115,13 @@ def lake(tmp_path: Path) -> Path:
     con.execute("CREATE TABLE districts (district_id INTEGER PRIMARY KEY, name VARCHAR)")
     con.execute("INSERT INTO districts VALUES (1, 'North'), (2, 'South')")
     con.execute(
-        "CREATE TABLE schools (school_id INTEGER PRIMARY KEY, district_id INTEGER, name VARCHAR)"
+        "CREATE TABLE schools ("
+        "school_id INTEGER PRIMARY KEY, district_id INTEGER, name VARCHAR, tags VARCHAR[])"
     )
     con.execute(
-        "INSERT INTO schools VALUES (1, 1, 'Alder'), (2, 1, 'Birch'), (3, 2, 'Cedar'), "
-        "(4, 1, 'Dogwood')"
+        "INSERT INTO schools VALUES "
+        "(1, 1, 'Alder', ['k12']), (2, 1, 'Birch', ['k12']), "
+        "(3, 2, 'Cedar', ['k12']), (4, 1, 'Dogwood', ['k12'])"
     )
     con.close()
     return path
@@ -151,6 +163,48 @@ def test_plain_join_fanout_refuses_unnest_beside_a_table(lake: Path, sql: str) -
     assert why == "unverified_join:row_generator", why
 
 
+def _tree(sql: str) -> exp.Expression:
+    return parse_one(sql, read=SERVING_DIALECT)
+
+
+def test_row_source_why_allows_one_table_unnest_of_a_column() -> None:
+    assert row_source_why(_tree(UNNEST_COLUMN)) is None
+    assert _why(UNNEST_COLUMN) is None
+    assert _why(UNNEST_COLUMN_ORDERED) is None
+
+
+def test_row_source_why_refuses_constant_unnest_and_joined_column_unnest() -> None:
+    assert row_source_why(_tree(UNNEST_ONE_TABLE)) == "row_generator"
+    assert row_source_why(_tree(UNNEST_JOIN)) == "row_generator"
+    assert row_source_why(_tree(UNNEST_COLUMN_JOIN)) == "row_generator"
+    assert _why(UNNEST_COLUMN_JOIN) == "unverified_join:row_generator"
+    assert row_source_why(_tree(SERIES_BESIDE)) == "row_generator"
+    assert row_source_why(_tree(RANGE_BESIDE)) == "row_generator"
+    assert row_source_why(_tree(SERIES_ONLY)) is None
+    assert row_source_why(_tree(UNNEST_ONLY)) is None
+
+
+def test_plain_join_fanout_allows_one_table_unnest_of_a_column(lake: Path) -> None:
+    assert join_fanout_reason(UNNEST_COLUMN, lake, "duckdb") is None
+    assert join_fanout_reason(UNNEST_COLUMN_ORDERED, lake, "duckdb") is None
+
+
+def test_plain_join_fanout_refuses_series_beside_a_table(lake: Path) -> None:
+    assert join_fanout_reason(SERIES_BESIDE, lake, "duckdb") == "unverified_join:row_generator"
+    assert join_fanout_reason(RANGE_BESIDE, lake, "duckdb") == "unverified_join:row_generator"
+    assert join_fanout_reason(UNNEST_COLUMN_JOIN, lake, "duckdb") == "unverified_join:row_generator"
+
+
+def test_one_table_unnest_of_tags_returns_all_four_rows(lake: Path) -> None:
+    rows = _oracle(lake, UNNEST_COLUMN_ORDERED)
+    assert rows == [
+        {"name": "Alder", "tag": "k12"},
+        {"name": "Birch", "tag": "k12"},
+        {"name": "Cedar", "tag": "k12"},
+        {"name": "Dogwood", "tag": "k12"},
+    ]
+
+
 def test_join_rule_still_allows_legitimate_count_and_order_by() -> None:
     assert _why(COUNT_STAR_JOIN) is None
     assert _why(COUNT_BY_DISTRICT) is None
@@ -164,7 +218,9 @@ def test_join_fanout_still_allows_finest_grain_count(lake: Path) -> None:
     assert join_fanout_reason(COUNT_BY_DISTRICT, lake, "duckdb") is None
     assert join_fanout_reason(COUNT_ONE_TABLE, lake, "duckdb") is None
     assert join_fanout_reason(UNNEST_ONLY, lake, "duckdb") is None
+    assert join_fanout_reason(SERIES_ONLY, lake, "duckdb") is None
     assert join_fanout_reason(LIST_NORTH, lake, "duckdb") is None
+    assert join_fanout_reason(UNNEST_COLUMN, lake, "duckdb") is None
 
 
 @pytest.fixture
@@ -237,3 +293,14 @@ def test_plain_path_still_serves_a_joined_listing(plain_lake: Path) -> None:
     result = _plain(plain_lake, LIST_NORTH, "List the schools in the North district")
     assert result["abstained"] is False, result["text"]
     assert [row["name"] for row in result["rows"]] == ["Alder", "Birch", "Dogwood"]
+
+
+def test_plain_path_serves_one_table_unnest_of_tags(plain_lake: Path) -> None:
+    result = _plain(plain_lake, UNNEST_COLUMN_ORDERED, "List each school's tag")
+    assert result["abstained"] is False, result["text"]
+    assert result["rows"] == [
+        {"name": "Alder", "tag": "k12"},
+        {"name": "Birch", "tag": "k12"},
+        {"name": "Cedar", "tag": "k12"},
+        {"name": "Dogwood", "tag": "k12"},
+    ]
