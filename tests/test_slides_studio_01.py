@@ -217,3 +217,10 @@ def test_an_answer_from_a_connected_database_is_read_again_there(
     assert [s["title"] for s in sections] == ["Sales by region?", "Who?"]
     assert "South" in json.dumps(sections[0]) and "example.com" not in json.dumps(sections[1])
     assert left_out == ["Gone?"]
+
+
+def test_the_model_reads_only_the_parts_of_the_guide_a_chat_deck_uses() -> None:
+    guide = "Guide\n\n## 2. Titles\na\n\n## 6. Packed pages (x)\nb"
+    guide += "\n\n## House library (y)\nc\n\n## Output\nd"
+    assert slides._guide(guide) == "Guide\n\n## 2. Titles\na\n\n## Output\nd"
+    assert slides._guide("no headings") == "no headings"

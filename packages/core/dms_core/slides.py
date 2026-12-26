@@ -44,6 +44,8 @@ MAX_PARTS = 10
 _TITLE = 110
 _TRIES = 2
 _MAX_TOKENS = 16_000
+#: Headings of the engine's guide that a deck from a chat has no use for.
+_NOT_HERE = ("Packed", "House library", "Huawei", "Documents (")
 _KEEP = 20
 _CAP = 32
 _RUNS: dict[str, dict[str, Any]] = {}
@@ -296,6 +298,7 @@ def design(
     """The model's layout of the same evidence. Nothing it may not say reaches the screen."""
     send = transport or default_transport
     skills = deck_engine.fetch_skills("deck")
+    skills = {**skills, "prompt": _guide(str(skills.get("prompt") or ""))}
     baseline = current(run)
     issues: list[str] = []
     for _ in range(_TRIES):
@@ -330,6 +333,16 @@ def design(
         return
     figures = any("unsupported_number" in i for i in issues)
     yield {"type": "kept", "code": "figure_not_in_data" if figures else "design_refused"}
+
+
+def _guide(prompt: str) -> str:
+    """The engine's guide without the parts for packed work reports and for documents.
+
+    A deck from a chat uses neither, and they are half of what every change would pay for.
+    """
+    first, *parts = prompt.split("\n## ")
+    kept = [p for p in parts if not any(w in p.split("\n", 1)[0] for w in _NOT_HERE)]
+    return "\n## ".join([first, *kept])
 
 
 def _order(ask: str) -> str:
