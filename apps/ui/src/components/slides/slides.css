@@ -88,7 +88,8 @@ div.shot--wait { display: grid; align-content: center; gap: 4%; padding: 0 12%; 
 @keyframes pop-in { from { opacity: 0; transform: translateY(12px) scale(.85); } }
 
 @media (max-width: 1023.98px) {
-  .box--tall { flex-wrap: wrap; } .box--tall textarea { order: -1; flex: 1 0 100%; padding-inline: 10px; } .box--tall .step--main { margin-left: auto; }
+  .box [data-testid="source-panel-open"] { border: 0; border-radius: 14px; background: none; }
+  .box.box--tall { flex-wrap: wrap; padding: 0 5px 5px; } .box--tall textarea { order: -1; flex: 1 0 100%; padding-inline: 10px; } .box--tall .step--main { margin-left: auto; }
   .box { gap: 2px; padding: 0; border-radius: 23px; } .box textarea { min-height: 44px; padding: 11px 6px 11px 14px; line-height: 1.375; } .box .step--main { padding-inline: 13px; } .box .step { position: relative; } .box .step::before { content: ""; position: absolute; inset: -1px; } /* the corners take a tap too */
   .step { min-height: 44px; } .step--icon { width: 44px; } .box .step { min-height: 44px; } .box .step--icon { width: 44px; } .look { min-height: 44px; }
   .deck { inset: 0; width: 100%; border: 0; border-radius: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); animation-name: sheet-up; }
