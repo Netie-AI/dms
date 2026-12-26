@@ -377,6 +377,9 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
     """
     if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
         return sql
+    # Most asks are not unions. Skip the parse unless both tokens are present.
+    if "union" not in sql.lower() or "*" not in sql:
+        return sql
     from sqlglot import exp, parse_one
 
     try:

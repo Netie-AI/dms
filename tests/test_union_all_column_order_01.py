@@ -109,6 +109,8 @@ def test_align_rewrites_star_union_and_leaves_controls() -> None:
         "SELECT n FROM r"
     )
     assert "BY NAME" not in align_star_union_sql(rec).upper()
+    plain = "SELECT SUM(amount) AS total FROM bronze.jan_sheet"
+    assert align_star_union_sql(plain) is plain
 
 
 def test_monthly_files_group_by_name_not_position(tmp_path: Path) -> None:
