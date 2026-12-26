@@ -92,17 +92,21 @@ export function ChatPage() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Phone composer: one line until the text needs more, capped at about five.
+  // One line until the text needs more, capped at about five. On a phone, text of more than one line
+  // takes the whole width, with the buttons under it.
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const fitComposer = useCallback((el: HTMLTextAreaElement, text: string, phone: boolean) => {
+  const fitComposer = useCallback((el: HTMLTextAreaElement, text: string) => {
     el.style.height = "";
+    el.form?.classList.remove("box--tall");
     // Empty: stay one line even when the placeholder is wider than the field.
-    if (phone && text) el.style.height = `${Math.min(el.scrollHeight + 2, 148)}px`;
+    if (!text) return;
+    if (el.scrollHeight > el.clientHeight + 1) el.form?.classList.add("box--tall");
+    el.style.height = `${Math.min(el.scrollHeight + 2, 148)}px`;
   }, []);
   useEffect(() => {
     const el = composerRef.current;
-    if (el) fitComposer(el, draft, true);
+    if (el) fitComposer(el, draft);
   }, [draft, isLg, asking, fitComposer]); // `asking` swaps the placeholder, which can wrap
   // A rotation changes the width without changing the draft: the same text wraps to a different
   // number of lines, so the height measured for the old width is wrong (clipped, or too tall).
@@ -117,7 +121,7 @@ export function ChatPage() {
       // Next frame: changing the observed element's height inside its own callback raises
       // "ResizeObserver loop completed with undelivered notifications" on the window.
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => fitComposer(el, draftRef.current, true));
+      raf = requestAnimationFrame(() => fitComposer(el, draftRef.current));
     });
     ro.observe(el);
     return () => {

@@ -44,6 +44,11 @@ MAX_PARTS = 10
 _TITLE = 110
 _TRIES = 2
 _MAX_TOKENS = 16_000
+_NO_DATES = (
+    "\nWrite no date, year or target that <evidence> does not have, also not on the last slide."
+)
+#: A count or a year in a question. A sum of money there is a claim, and is not taken from it.
+_SMALL = re.compile(r"(?<![\d.,])(?:\d{1,2}|20\d\d)(?![\d%]|[.,]\d)")
 #: Headings of the engine's guide that a deck from a chat has no use for.
 _NOT_HERE = ("Packed", "House library", "Huawei", "Documents (")
 _KEEP = 20
@@ -119,11 +124,15 @@ def _section(
         for s in _SENTENCE.split(text.replace("**", ""))
         if s and s.strip() and not _unsupported(deck_design._spaced(s), allowed, ratios, diffs)
     ]
-    title = _headline(said) or question or f"Part {n}"
+    # A title rests on a figure of the rows. "Sales rose all year" has none, so nothing checked it.
+    known = deck_design._pool({"sections": [{"title": question, "body": sql}]})
+    first = bool(said) and _unsupported(deck_design._spaced(said[0]), *known)
+    title = (_headline(said) if first else "") or question or f"Part {n}"
     section: dict[str, Any] = {
         "id": f"part-{n}",
         "title": title.rstrip(".。"),
         "body": " ".join(said)[:700],
+        "asked": question,
     }
     chart = _chart(rows, question or title)
     if chart is not None:
@@ -212,6 +221,7 @@ def new_run(
         "run_id": uuid.uuid4().hex,
         "space_id": space_id,
         "maker": maker,
+        "asked": [s["asked"] for s in sections if s.get("asked")],
         "evidence": evidence,
         "shared": shared,
         "look": FIRST_LOOK,
@@ -301,7 +311,7 @@ def design(
     skills = {**skills, "prompt": _guide(str(skills.get("prompt") or ""))}
     baseline = current(run)
     issues: list[str] = []
-    for _ in range(_TRIES):
+    for turn in range(_TRIES):
         body = deck_design.design_body(skills, run["shared"], baseline, issues)
         body["max_tokens"] = _MAX_TOKENS
         body["messages"][1]["content"] += _order(ask)
@@ -315,8 +325,10 @@ def design(
             issues = ["deck:unreadable"]
             continue
         spec = _in_look(deck_design.tidy(spec, baseline, skills), run["look"])
-        issues = deck_design.spec_issues(spec, run["evidence"])
-        if ask:  # a person who asks for one change is not refused for the layouts already there
+        issues = deck_design.spec_issues(spec, _judged(run))
+        # Layouts are a wish: said once, and never a reason to throw a correct deck away. "auto",
+        # which the engine's guide asks for, reads as the same layout twice here.
+        if ask or turn == _TRIES - 1:
             issues = [i for i in issues if not i.startswith("layout_")]
         if issues:
             continue
@@ -335,6 +347,20 @@ def design(
     yield {"type": "kept", "code": "figure_not_in_data" if figures else "design_refused"}
 
 
+def _judged(run: Mapping[str, Any]) -> dict[str, Any]:
+    """The evidence for the check. Of a question used as a title only its counts and years stay:
+    "top 5" is no claim about the data, "did we sell RM 9,999,999" would be."""
+    asked = [str(q) for q in run.get("asked") or []]
+
+    def of(title: Any) -> str:
+        return " ".join(_SMALL.findall(title)) if str(title) in asked else str(title)
+
+    held = run["evidence"]
+    parts = [{**s, "title": of(s.get("title"))} for s in held["sections"]]
+    parts.append({"title": " ".join(_SMALL.findall(" ".join(asked)))})
+    return {**held, "title": of(held.get("title")), "sections": parts}
+
+
 def _guide(prompt: str) -> str:
     """The engine's guide without the parts for packed work reports and for documents.
 
@@ -348,8 +374,8 @@ def _guide(prompt: str) -> str:
 def _order(ask: str) -> str:
     text = " ".join(ask.split())[:400]
     if not text:
-        return ""
-    return (
+        return _NO_DATES
+    return _NO_DATES + (
         "\n<change_request>\nThe person looked at the baseline and typed this. Return the full "
         "deck with this change and nothing else changed. If it needs a figure that is not in "
         f"<evidence>, leave that part out.\n{text}\n</change_request>"

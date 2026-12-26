@@ -74,7 +74,8 @@ div.shot--wait { display: grid; align-content: center; gap: 4%; padding: 0 12%; 
 .start:hover { border-color: var(--color-accent); transform: translateY(-2px); box-shadow: 0 8px 24px rgb(0 0 0 / .07); } .start:active { transform: scale(.985); }
 .start b { display: flex; align-items: center; gap: 8px; color: var(--color-accent); font-size: 13px; } .start span { font-size: 15px; line-height: 1.4; }
 .say { width: fit-content; max-width: 85%; margin-left: auto; padding: 10px 16px; border-radius: 18px 18px 5px 18px; background: var(--color-accent-soft); color: var(--color-ink); font-size: 15px; overflow-wrap: anywhere; white-space: pre-wrap; animation: step-in .32s var(--ease-in); }
-.arrive { animation: step-in .45s var(--ease-in); }
+.arrive { animation: arrive-in .45s var(--ease-in); }
+@keyframes arrive-in { from { opacity: 0; transform: translateY(8px); } }
 .box { display: flex; align-items: flex-end; gap: 4px; padding: 6px; border: 1px solid var(--color-line); border-radius: 24px; background: var(--color-surface); transition: border-color .16s, box-shadow .16s; }
 .box:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
 .box textarea { flex: 1; min-width: 0; min-height: 40px; max-height: 40vh; padding: 9px 6px; border: 0; background: none; color: inherit; font: inherit; font-size: 16px; line-height: 1.4; resize: none; } .box textarea:focus-visible { outline: 0; }
@@ -87,6 +88,7 @@ div.shot--wait { display: grid; align-content: center; gap: 4%; padding: 0 12%; 
 @keyframes pop-in { from { opacity: 0; transform: translateY(12px) scale(.85); } }
 
 @media (max-width: 1023.98px) {
+  .box--tall { flex-wrap: wrap; } .box--tall textarea { order: -1; flex: 1 0 100%; padding-inline: 10px; } .box--tall .step--main { margin-left: auto; } .box--tall .plus { margin-right: auto; }
   .step { min-height: 44px; } .step--icon { width: 44px; } .box .step { min-height: 44px; } .box .step--icon { width: 44px; } .look { min-height: 44px; }
   .deck { inset: 0; width: 100%; border: 0; border-radius: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); animation-name: sheet-up; }
   .deck__top { flex-wrap: wrap; padding: 10px 14px; } .deck__name { flex-basis: calc(100% - 60px); order: -2; } .deck__top .step--icon { order: -1; } .deck__top .step:not(.step--icon) { flex: 1; }

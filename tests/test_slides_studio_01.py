@@ -224,3 +224,22 @@ def test_the_model_reads_only_the_parts_of_the_guide_a_chat_deck_uses() -> None:
     guide += "\n\n## House library (y)\nc\n\n## Output\nd"
     assert slides._guide(guide) == "Guide\n\n## 2. Titles\na\n\n## Output\nd"
     assert slides._guide("no headings") == "no headings"
+
+
+def test_a_title_rests_on_a_figure_of_the_rows() -> None:
+    rows = [{"quarter": "Q1", "sales": 9}, {"quarter": "Q2", "sales": 4}]
+    rising = slides._section(1, "Sales by quarter in 2026?", "Sales rose all through 2026.", rows)
+    assert rising["title"] == "Sales by quarter in 2026?"
+    finding = slides._section(1, "Sales by quarter in 2026?", "Q1 was the best at 9.", rows)
+    assert finding["title"] == "Q1 was the best at 9"
+
+
+def test_a_design_may_say_top_5_when_the_person_did_and_no_sum_from_a_question() -> None:
+    asked = "Who are the top 5 in 2026, and did we sell RM 9,999,999?"
+    part = slides._section(1, asked, "", [{"who": "A", "sales": 41}, {"who": "B", "sales": 12}])
+    run = slides.new_run([part], title="", org="", space_id="sp", maker="")
+    judged = slides._judged(run)
+    deck = {"kind": "deck", "slides": [{"layout": "cover", "title": "The top 5 in 2026"}]}
+    assert deck_design.spec_issues(deck, judged) == []
+    deck["slides"][0]["title"] = "We sold RM 9,999,999"
+    assert deck_design.spec_issues(deck, judged) != []
