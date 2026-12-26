@@ -562,6 +562,7 @@
   "tests/test_trading_company_ops.py": 7.4,
   "tests/test_ui_chip_typo_01.py": 1.1,
   "tests/test_unicode_ident.py": 3.7,
+  "tests/test_union_all_column_order_01.py": 6.0,
   "tests/test_universal_connectors_nl113.py": 2.9,
   "tests/test_ux_live_progress_01.py": 2.1,
   "tests/test_ux_plain_01.py": 2.1,

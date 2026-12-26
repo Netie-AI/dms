@@ -111,6 +111,8 @@ def test_align_rewrites_star_union_and_leaves_controls() -> None:
     assert "BY NAME" not in align_star_union_sql(rec).upper()
     plain = "SELECT SUM(amount) AS total FROM bronze.jan_sheet"
     assert align_star_union_sql(plain) is plain
+    star_no_union = "SELECT * FROM bronze.jan_sheet"
+    assert align_star_union_sql(star_no_union) is star_no_union
 
 
 def test_monthly_files_group_by_name_not_position(tmp_path: Path) -> None:
