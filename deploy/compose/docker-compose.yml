@@ -27,6 +27,12 @@
 #                    it to 0.0.0.0 or one NIC's address, with DMS_TLS_HOST set.
 #   DMS_USERS_FILE   REQUIRED. Sign-in users (hashes, never passwords); see
 #                    docs/DEPLOY.md. The API does not start without one.
+#   DMS_SUITE_FILE   optional. Path of the Netie apps list (docs/UI_LOOK.md).
+#                    Unset: GET /v1/suite stays off. Swap: a site that runs DMS
+#                    alone leaves it unset.
+#   DMS_SUITE_DIR    optional. Host folder of that file, same path inside.
+#                    Folder not file: Crew rewrites the inode. Unset: an empty
+#                    volume that is never read.
 
 services:
   postgres:
@@ -95,6 +101,8 @@ services:
       # dms#904: the data file, named once for DMS and once as Cortex's.
       DMS_WAREHOUSE_DB: ${DMS_WAREHOUSE_DB:-}
       CORTEX_WAREHOUSE_DB: ${CORTEX_WAREHOUSE_DB:-}
+      # APP-SWITCHER-01: the Netie apps list. Unset: GET /v1/suite stays off.
+      DMS_SUITE_FILE: ${DMS_SUITE_FILE:-}
       DMS_ASK_ENGINE_LAKE: ${DMS_ASK_ENGINE_LAKE:-0}
       DMS_ONTO_LINK_PROPOSE: ${DMS_ONTO_LINK_PROPOSE:-0}
       DMS_ONTO_PROPOSE_AI: ${DMS_ONTO_PROPOSE_AI:-0}
@@ -110,6 +118,10 @@ services:
       - ${DMS_LAKE_DIR:-dms_lake}:${DMS_LAKE_DIR:-/app/lake}
       - dms_data:/app/data
       - ${DMS_USERS_FILE:?DMS_USERS_FILE is required - a sign-in users file, see docs/DEPLOY.md}:/run/netie/sso_users.txt:ro
+      # The host folder of suite.json, at the same path inside. Folder not file
+      # (docs/UI_LOOK.md). Unset: an empty volume; DMS_SUITE_FILE empty so the
+      # route stays off.
+      - ${DMS_SUITE_DIR:-dms_suite}:${DMS_SUITE_DIR:-/run/netie/suite}:ro
     # Not published on host when Caddy is used — internal only
     expose:
       - "8080"
@@ -227,4 +239,5 @@ volumes:
   dms_pg:
   dms_data:
   dms_lake:
+  dms_suite:
   caddy_data:

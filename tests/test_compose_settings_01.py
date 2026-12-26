@@ -61,11 +61,25 @@ def test_an_untouched_install_keeps_the_checks_that_are_on_by_default(
     assert parse_coverage.enabled()
     assert plain_reasons.enabled()
     assert plain_path.enabled()
+    assert os.environ.get("DMS_SUITE_FILE", "") == ""
 
 
 def test_the_lake_folder_has_one_path_inside_and_out() -> None:
     assert "${DMS_LAKE_DIR:-dms_lake}:${DMS_LAKE_DIR:-/app/lake}" in API["volumes"]
     assert "dms_lake" in COMPOSE["volumes"]
+
+
+def test_the_suite_file_reaches_the_api() -> None:
+    """APP-SWITCHER-01: a line in .env is passed on. Unset: no list, compose still starts."""
+    assert API["environment"]["DMS_SUITE_FILE"] == "${DMS_SUITE_FILE:-}"
+    assert re.search(r"^DMS_SUITE_FILE=$", EXAMPLE, re.M)
+    assert re.search(r"^DMS_SUITE_DIR=$", EXAMPLE, re.M)
+    # Folder at the same path inside, not the file: Crew rewrites the inode.
+    assert "${DMS_SUITE_DIR:-dms_suite}:${DMS_SUITE_DIR:-/run/netie/suite}:ro" in API["volumes"]
+    assert "dms_suite" in COMPOSE["volumes"]
+    text = (ROOT / "deploy" / "compose" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "DMS_SUITE_FILE:?" not in text
+    assert "DMS_SUITE_DIR:?" not in text
 
 
 def _run(*args: str, **env: str) -> subprocess.CompletedProcess[str]:
