@@ -98,8 +98,8 @@
 }
 
 .fap-btn-primary {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
+  background: var(--color-fill);
+  border-color: var(--color-fill);
   color: var(--color-on-accent);
 }
 

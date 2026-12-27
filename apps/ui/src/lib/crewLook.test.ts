@@ -127,6 +127,11 @@ export function cssProblems(file: string, css: string): string[] {
       }
     }
   }
+  for (const [selector, body] of rules(css)) {
+    if (/(^|[;\s])color:\s*var\(--color-on-accent\)/.test(body) && !/background(-color)?:\s*var\(--color-fill(-2)?\)/.test(body)) {
+      bad.push(`${where}: ${selector} has white words, so its ground is --color-fill (the accent is light in the dark look)`);
+    }
+  }
   if (tokens) {
     const body = stripComments(css);
     if (!/--sans:\s*"Inter Crew"/.test(body)) bad.push(`${where}: --sans is not Inter Crew`);
@@ -203,6 +208,8 @@ describe("the one Netie look", () => {
     expect(cssProblems(f, ".a { background: linear-gradient(red, blue); }").length).toBeGreaterThan(0);
     expect(cssProblems(f, ".a { box-shadow: 0 0 16px 1px var(--main); }")).toHaveLength(1);
     expect(cssProblems(f, ".a { box-shadow: var(--shade-3); }")).toEqual([]);
+    expect(cssProblems(f, ".a { background: var(--color-accent); color: var(--color-on-accent); }")).toHaveLength(1);
+    expect(cssProblems(f, ".a { background: var(--color-fill); color: var(--color-on-accent); }")).toEqual([]);
     const t = join(src, "Probe.tsx");
     expect(codeProblems(t, '<p className="text-[17px] font-bold" />')).toHaveLength(2);
     expect(codeProblems(t, '<p className="text-3xl" />')).toHaveLength(1);

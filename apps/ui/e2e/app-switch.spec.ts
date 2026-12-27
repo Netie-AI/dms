@@ -165,6 +165,20 @@ test.describe("the app switcher", () => {
   });
 });
 
+for (const width of [360, 390]) {
+  test(`everything in the top bar is on a phone of ${width} px, also with the Guide beside it`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    for (const mode of ["cream", "graphite"]) {
+      await page.addInitScript((m) => localStorage.setItem("dms-theme", m), mode);
+      await open(page, { spaces: SPACES });
+      await expect(tile(page)).toBeVisible();
+      if (mode === "graphite") await expect(page.getByTestId("studio-guide-replay")).toBeVisible();
+      const over = await page.evaluate(() => Math.max(...[...document.querySelectorAll("header > *")].map((el) => el.getBoundingClientRect().right)) - innerWidth);
+      expect(over, mode).toBeLessThanOrEqual(0);
+    }
+  });
+}
+
 for (const size of [
   { name: "phone", width: 390, height: 844 },
   { name: "desk", width: 1440, height: 900 },

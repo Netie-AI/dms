@@ -147,8 +147,8 @@
 .create-go,
 .create-quiet {
   margin-top: 1rem;
-  border: 1px solid var(--color-accent);
-  background: var(--color-accent);
+  border: 1px solid var(--color-fill);
+  background: var(--color-fill);
   color: var(--color-on-accent);
   padding: 0.55rem 0.9rem;
   font-size: var(--s-body);

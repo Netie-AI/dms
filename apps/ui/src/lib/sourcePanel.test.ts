@@ -100,7 +100,9 @@ describe("STUDIO-MOBILE-03 TopBar phone clip", () => {
     expect(bar).toMatch(/overflow-visible/);
     expect(bar).not.toMatch(/overflow-x-auto/);
     expect(bar).not.toMatch(/overflow-x-hidden/);
-    expect(bar).toMatch(/min-w-\[8rem\] flex-1/);
+    // The Space box is the one that gives way on a phone: with the tile and the Guide beside it, 8rem pushed the last
+    // button off the screen. e2e/app-switch.spec.ts looks at the real bar at 360 and 390 px.
+    expect(bar).toMatch(/min-w-\[4\.5rem\] flex-1/);
     expect(bar).toMatch(/data-testid="topbar-new-menu"/);
     expect(bar).not.toMatch(/topbar-title/);
   });

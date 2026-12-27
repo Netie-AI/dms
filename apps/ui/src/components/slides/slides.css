@@ -8,7 +8,7 @@
 .step:hover:not(:disabled) { border-color: var(--color-accent); transform: translateY(-1px); }
 .step:active:not(:disabled) { transform: scale(.97); }
 .step:disabled { opacity: .45; cursor: default; }
-.step--main { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-on-accent); }
+.step--main { border-color: var(--color-fill); background: var(--color-fill); color: var(--color-on-accent); }
 .step--main svg { opacity: 1; }
 .step--ask { font-weight: 400; background: transparent; }
 .step--icon { width: 38px; padding: 0; }
