@@ -173,4 +173,5 @@ def test_no_column_is_added_up_when_the_join_repeats_a_row(tmp_path: Path) -> No
     assert not wrong, f"{len(wrong)} of {seen}:\n" + "\n".join(wrong[:12])
     # The rule must bite on both sides, or the test says nothing.
     assert seen["repeated"] > 200, seen
-    assert seen["right"] - seen["right_refused"] > 50, seen
+    # 168 of 674 right ones are said today. Fewer is a loss that no wrong total would show.
+    assert seen["right"] - seen["right_refused"] >= 168, seen
