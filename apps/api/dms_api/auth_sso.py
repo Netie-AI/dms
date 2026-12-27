@@ -947,14 +947,16 @@ def _exchange_code(
     }
     if code_verifier:
         data["code_verifier"] = code_verifier
-    auth: tuple[str, str] | None = (cfg.client_id, secret) if secret else None
     try:
         with httpx.Client(timeout=10.0) as client:
-            response = client.post(
-                cfg.token_url,
-                data=data,
-                auth=auth,
-            )
+            if secret:
+                response = client.post(
+                    cfg.token_url,
+                    data=data,
+                    auth=(cfg.client_id, secret),
+                )
+            else:
+                response = client.post(cfg.token_url, data=data)
     except httpx.HTTPError as exc:
         raise AuthError("oidc_not_configured") from exc
     if response.status_code >= 400:
