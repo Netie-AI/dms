@@ -42,6 +42,37 @@ export function starters(tables: MapTable[]): Starter[] {
   return found.slice(0, 6);
 }
 
+/**
+ * NO-DEAD-END-01: the next steps DMS itself writes (packages/executor/dms_executor/plain_reasons.py)
+ * that belong to someone else: a missing right, a busy AI service, an administrator's setup. Another
+ * question does not help there. tests/test_no_dead_end_steps_01.py keeps these equal to that table.
+ */
+export const OWN_STEPS = [
+  "Ask the steward who manages this Space to set this up in Studio, then ask again.",
+  "Ask the steward who manages this Space to grant it in Studio, then ask again.",
+  "Ask the steward who manages this Space to check its sources in Studio, then ask again.",
+  "Ask again in a minute.",
+  "Ask again in a minute, and if it keeps happening, tell your administrator.",
+  "Ask again tomorrow, or ask your administrator to raise the limit.",
+  "Ask your administrator to check the setup for this Space, then ask again.",
+  "Ask your administrator to grant it, then ask again.",
+  "The AI service is busy",
+];
+
+const same = (a: string, b: string) => a.trim().replace(/\s+/g, " ").toLowerCase() === b.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * NO-DEAD-END-01: up to three questions this Space can answer, under a refusal that has no card of its
+ * own. Never the question just refused, and nothing where the refusal names its own next step.
+ */
+export function askInstead(envelope: AnswerEnvelope, refused: string, offered: Starter[]): string[] {
+  // A choice card or an access card is drawn by the answer itself (the caller checks those two).
+  if (envelope.reconfirm || envelope.suggestions?.length) return [];
+  const text = envelope.text ?? "";
+  if (OWN_STEPS.some((step) => text.includes(step))) return [];
+  return [...new Set(offered.map((s) => s.question))].filter((q) => !same(q, refused)).slice(0, 3);
+}
+
 const TIME = /^(\d{4}([-/.]\d{1,2}){0,2}|\d{4}[- ]?Q[1-4]|Q[1-4]([- ]?\d{4})?|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*([- ]?\d{2,4})?)$/i;
 const CJK = /[㐀-鿿]/;
 const number = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);

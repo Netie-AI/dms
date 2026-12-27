@@ -54,4 +54,7 @@ def read_features() -> dict[str, bool]:
         "skill_runner": skill_runner_enabled(),
         "estate_catalog": catalog.enabled(),
         "slides": slides_enabled(),
+        # NO-DEAD-END-01 Part C: "You can ask:" under a refusal. The page reads the Space's
+        # tables through /v1/context/map, which DMS_CONTEXT_LENS mounts.
+        "next_after_refusal": os.environ.get("DMS_NEXT_AFTER_REFUSAL", "0") == "1",
     }

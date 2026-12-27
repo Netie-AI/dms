@@ -7,7 +7,7 @@ import { ComposerMenu } from "@/components/slides/ComposerMenu";
 import { StepGlyph } from "@/components/slides/glyphs";
 import { NextSteps } from "@/components/slides/NextSteps";
 import { SlidesStudio, type SlideSeed } from "@/components/slides/SlidesStudio";
-import { isAbstain } from "@/components/studio/abstainReason";
+import { isAbstain, readAccess, readClarify } from "@/components/studio/abstainReason";
 import { ResultView } from "@/components/studio/ResultView";
 import { ScopeChip } from "@/components/ScopeChip";
 import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
@@ -15,7 +15,7 @@ import { SourcesOpenButton } from "@/components/SourcePanel";
 import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppContext";
 import { fetchContextMap } from "@/lib/contextLens";
 import { useFeature } from "@/lib/features";
-import { starters, type Starter } from "@/lib/nextSteps";
+import { askInstead, starters, type Starter } from "@/lib/nextSteps";
 import { useIsLg, useIsNarrowPhone } from "@/lib/viewport";
 import "@/components/slides/slides.css";
 
@@ -35,6 +35,23 @@ function slideSeeds(messages: ChatMessage[], space: string | null): SlideSeed[] 
       : null))
     .filter((x): x is SlideSeed => x !== null)
     .slice(-12);
+}
+
+/** NO-DEAD-END-01: under a refusal, questions this Space can answer. Nothing when there are none. */
+function AskInstead({ questions, onAsk }: { questions: string[]; onAsk: (q: string) => void }) {
+  if (!questions.length) return null;
+  return (
+    <section className="steps" aria-labelledby="ask-instead-lead" data-testid="ask-instead">
+      <p id="ask-instead-lead" className="text-sm text-[var(--color-ink-muted)]">You can ask:</p>
+      <div className="steps__row">
+        {questions.map((q) => (
+          <button key={q} type="button" className="step step--ask" onClick={() => onAsk(q)}>
+            <StepGlyph name="ask" /> {q}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 export function ChatPage() {
@@ -75,6 +92,7 @@ export function ChatPage() {
   const slidesOn = useFeature("slides");
   const mapOn = useFeature("context_lens");
   const businessOn = useFeature("business_view");
+  const nextOn = useFeature("next_after_refusal");
   const spaceId = activeSpace?.id ?? null;
   const seeds = slideSeeds(messages, spaceId);
   const makeSlides = (business = false) => {
@@ -83,11 +101,11 @@ export function ChatPage() {
   // What a new chat offers comes from the tables of this Space, so it is never a question they cannot answer.
   useEffect(() => {
     setStarts([]);
-    if (!mapOn || !spaceId) return;
+    if (!(mapOn || nextOn) || !spaceId) return;
     const ctrl = new AbortController();
     fetchContextMap(spaceId, ctrl.signal).then((m) => setStarts(starters(m.tables))).catch(() => undefined);
     return () => ctrl.abort();
-  }, [mapOn, spaceId]);
+  }, [mapOn, nextOn, spaceId]);
   const closeCreate = useCallback(() => setCreateKind(null), []);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -370,6 +388,16 @@ export function ChatPage() {
                   const last = seeds.at(-1);
                   if (spaceId && last) setStudio({ seeds: [last], business: false });
                 }}
+              />
+            )}
+            {nextOn && latestAnswer && !asking && isAbstain(latestAnswer) && (
+              <AskInstead
+                questions={
+                  readClarify(latestAnswer) || readAccess(latestAnswer)
+                    ? []
+                    : askInstead(latestAnswer, askedBefore(messages, messages.length), starts)
+                }
+                onAsk={(q) => void ask(q)}
               />
             )}
             <div ref={bottomRef} />

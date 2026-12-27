@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MapTable } from "./contextLens";
-import { crewLink, followUps, starters } from "./nextSteps";
+import { askInstead, crewLink, followUps, OWN_STEPS, starters } from "./nextSteps";
 import type { AnswerEnvelope } from "./types";
 
 const table = (label: string, columns: string[], rows = 10): MapTable => ({
@@ -42,5 +42,26 @@ describe("what follows an answer", () => {
     expect(link.startsWith("https://crew.example/app#/jobs?new=")).toBe(true);
     expect(decodeURIComponent(link)).toContain("ask me before anything goes out");
     expect(link.endsWith("&from=dms")).toBe(true);
+  });
+});
+
+describe("NO-DEAD-END-01: what follows a refusal", () => {
+  const offered = starters([table("lots", ["code"], 40), table("machines", ["code"], 30), table("shifts", ["code"], 20), table("orders", ["code"], 10)]);
+  const refusal = (over: Partial<AnswerEnvelope> = {}) =>
+    ({ text: "I could not find an answer I can stand behind, so I did not give a figure. Try asking again in other words.", badge: "ABSTAIN", abstained: true, ...over }) as AnswerEnvelope;
+  it("offers up to three questions of this Space, never the one refused", () => {
+    expect(askInstead(refusal(), "  what is in LOTS, and what stands out? ", offered)).toEqual([
+      "What is in machines, and what stands out?",
+      "What is in shifts, and what stands out?",
+      "What is in orders, and what stands out?",
+    ]);
+  });
+  it("offers nothing without tables", () => expect(askInstead(refusal(), "x", [])).toEqual([]));
+  it("keeps a refusal with its own next step alone", () => {
+    for (const step of OWN_STEPS) expect(askInstead(refusal({ text: `No figure. ${step}` }), "x", offered)).toEqual([]);
+  });
+  it("adds nothing beside a confirm card or offered chips", () => {
+    expect(askInstead(refusal({ reconfirm: { suggested_question: "Sales by month" } } as Partial<AnswerEnvelope>), "x", offered)).toEqual([]);
+    expect(askInstead(refusal({ suggestions: ["Yes — exclude returns", "No — show top 5 without excluding"] }), "x", offered)).toEqual([]);
   });
 });
