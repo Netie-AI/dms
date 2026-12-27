@@ -132,14 +132,53 @@ def with_field(tools: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def on_run_sql(state: Any, args: Mapping[str, Any]) -> None:
-    """Keep what the model declared for this statement. A later statement replaces it."""
+def on_run_sql(state: Any, args: Mapping[str, Any]) -> tuple[str, bool, bool] | None:
+    """Keep what the model declared for this statement. A later statement replaces it.
+
+    The field is required while the flags are on. A ``run_sql`` call whose field is
+    missing, or whose ``future_months`` cannot be read, does not run: the model is
+    told once to fill it. A second such call ends the loop and the ask is refused in
+    one plain sentence (``unfilled``). Returns the tool reply when the statement must
+    not run, else None.
+    """
     if not enabled():
-        return
+        return None
     said = parse(args.get(FIELD))
     state.forecast_said = said
     state.forecast_declared = said if said and "month_column" in said else None
     _DECLARED.set(state.forecast_declared)
+    if said is not None:
+        state.forecast_unfilled = False
+        return None
+    again = bool(getattr(state, "forecast_told", False))
+    state.forecast_told = True
+    state.forecast_unfilled = True
+    return UNFILLED_REPLY, True, again
+
+
+#: The tool reply to a ``run_sql`` call without a readable ``forecast`` field.
+UNFILLED_REPLY = (
+    '{"error": "forecast_field_missing: the forecast field was missing or '
+    'future_months was not true or false", "next": "It did not run. Send run_sql '
+    'again with forecast.future_months set to true or false. When it is true, also '
+    'set month_column, value_column and months_ahead, and return the monthly '
+    'history."}'
+)
+UNFILLED_REASON = "forecast_field_missing"
+#: The one sentence an ask reads when the model twice left the field unfilled.
+UNFILLED_TEXT = (
+    "The query was not run because it did not say whether it asks about months that "
+    "have not happened yet, so no figure is shown. Ask again."
+)
+
+
+def unfilled(state: Any) -> bool:
+    """The model was told to fill the field and its last ``run_sql`` still left it out."""
+    return (
+        enabled()
+        and bool(getattr(state, "forecast_unfilled", False))
+        and not getattr(state, "rows", None)
+    )
 
 
 def parse(raw: Any) -> dict[str, Any] | None:

@@ -1038,6 +1038,60 @@ def test_projected_months_are_not_history(
     _refused_at_ask(desk.ask(), desk)
 
 
+class _Unfilled(_Forecaster):
+    """Leaves the field out, or fills it with text, on every run_sql; each call a new one."""
+
+    def __init__(self, declare: Any, sql: str) -> None:
+        super().__init__(None, sql=sql)
+        self.raw = declare
+        self.run_sql_calls = 0
+        self.replies: list[str] = []
+
+    def __call__(self, messages: list[dict[str, Any]], *, tools: Any = None, **kw: Any) -> Any:
+        names = {t["function"]["name"] for t in tools or []}
+        if "return_answer" in names or "list_quantities" in names:
+            return super().__call__(messages, tools=tools, **kw)
+        self.replies = [str(m.get("content")) for m in messages if m.get("role") == "tool"]
+        self.run_sql_calls += 1
+        sql = self.sql + " " * self.run_sql_calls
+        args: dict[str, Any] = {"sql": sql, "answers_question": True}
+        if self.raw is not None:
+            args["forecast"] = self.raw
+        return _call("run_sql", args)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "Forecast net revenue for the next 3 months",
+        "预测未来三个月的净收入",
+        "Ramalkan hasil bersih untuk 3 bulan akan datang",
+    ],
+    ids=["en", "zh", "ms"],
+)
+@pytest.mark.parametrize("raw", [None, "text"], ids=["missing", "text"])
+def test_an_unfilled_field_runs_no_sql_and_shows_no_figure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: str, raw: Any
+) -> None:
+    """Recheck 2. Told once to fill the field; the second time the ask is refused."""
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, sql=AVERAGE_TIMES_THREE)
+    model = _Unfilled(raw, AVERAGE_TIMES_THREE)
+    monkeypatch.setattr(plain_path, "_guarded_ov", lambda: model)
+    env = desk.ask(asked)
+    assert env["abstained"] is True, (env["text"], env.get("assumptions"))
+    assert env["text"] == forecast_ask.UNFILLED_TEXT
+    assert env["rows"] == [] and env["values"] == []
+    assert not re.search(r"\d", env["text"])
+    assert "forecast_request" not in env
+    assert forecast_ask.UNFILLED_REASON in env["assumptions"]
+    # Told once, then refused on the second call: the SQL never ran.
+    assert model.run_sql_calls == 2
+    assert model.replies == [forecast_ask.UNFILLED_REPLY]
+    assert not env.get("sql_used")
+    assert model.answer_calls == 0
+
+
 def test_table_months_check_reads_cells_only() -> None:
     span = {"first_month": "2022-01", "last_month": "2025-01"}
     inside = [{"month": "2024-12-01", "sales": 1.0}, {"month": "2025-01", "sales": 2.0}]

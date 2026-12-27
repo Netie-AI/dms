@@ -466,6 +466,18 @@ def run_plain(
             ),
             state,
         )
+    elif forecast_ask.unfilled(state) and not state.asked and not state.model_error:
+        env = _stamp(
+            _abstain_env(
+                question,
+                forecast_ask.UNFILLED_REASON,
+                space_id=space_id,
+                session_id=session_id,
+                ask_back=False,
+                text=forecast_ask.UNFILLED_TEXT,
+            ),
+            state,
+        )
     else:
         env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
     forecast_ask.stamp(env, state)
@@ -1508,7 +1520,9 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
     if name == "run_sql":
-        forecast_ask.on_run_sql(state, args)
+        declined = forecast_ask.on_run_sql(state, args)
+        if declined:
+            return declined
         declined = answer_declared.on_run_sql(state, args)
         if declined:
             return declined
