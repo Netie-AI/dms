@@ -1445,7 +1445,7 @@ def test_a_forecast_below_zero_gets_a_note() -> None:
     values = [p["value"] for p in out["forecast"]]
     assert values[0] > 0 > values[1] > values[2]
     assert ml_studio.part_month_notes(out) == [
-        f"The forecast is below zero for 2025-02 ({values[1]:,.2f}) and 2025-03 "
+        f"The forecast is below zero for Feb 2025 ({values[1]:,.2f}) and Mar 2025 "
         f"({values[2]:,.2f}). Check whether this measure can be negative before you use it."
     ]
 
