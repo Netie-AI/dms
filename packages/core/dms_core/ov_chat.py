@@ -17,7 +17,9 @@ What it does on every call:
   with its retry seconds. It is never ``ov_unreachable``;
 - retries a busy answer only when ``Retry-After`` plus 0-20% jitter fits in
   the time left, and at most :data:`MAX_RETRIES` times. Nothing else is
-  retried: 400, 401, 402, 403 and 422 go straight back to the caller;
+  retried: 400, 401, 402, 403 and 422 go straight back to the caller. A 400
+  for a conversation with tool calls in it is the exception: it is sent once
+  more without the signatures beside them (SIGNED-CALLS-01);
 - a 402 with ``error.type`` ``openvault_ask_budget_exceeded`` is
   :class:`OvBudgetStop`, a typed budget stop, not busy.
 
@@ -960,6 +962,39 @@ def _post_direct(
     raise OvCallError(CODE_DIRECT_HOPS_INVALID)
 
 
+# ------------------------------------------------------------------ signed calls
+#: What Gemini takes where a signature is missing (its own documentation:
+#: https://ai.google.dev/gemini-api/docs/thought-signatures).
+UNSIGNED = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+
+
+def _called(messages: Any) -> bool:
+    """True when an earlier answer in this conversation called a tool."""
+    return isinstance(messages, list) and any(
+        isinstance(m, Mapping) and m.get("tool_calls") for m in messages
+    )
+
+
+def _signed(messages: list[Any], *, sign: bool) -> list[Any]:
+    """The conversation with a signature beside the first call of each answer, or with none.
+
+    Gemini 3 refuses the whole conversation (HTTP 400) without it, also when
+    another model made the call. A signature that came with the call is kept.
+    """
+    out: list[Any] = []
+    for message in messages:
+        calls = message.get("tool_calls") if isinstance(message, Mapping) else None
+        if not calls:
+            out.append(message)
+        elif sign:
+            first = {"extra_content": UNSIGNED, **calls[0]}
+            out.append({**message, "tool_calls": [first, *calls[1:]]})
+        else:
+            bare = [{k: v for k, v in call.items() if k != "extra_content"} for call in calls]
+            out.append({**message, "tool_calls": bare})
+    return out
+
+
 # ------------------------------------------------------------------ the call
 def post_chat(body: Mapping[str, Any], **kwargs: Any) -> Any:
     """:func:`_post_chat`, held to the adopted model when a pin is set (MODEL-PIN-01).
@@ -1083,6 +1118,11 @@ def _post_chat(
     budget = _OUTPUT_BUDGET.get()
     if budget is not None and sent.get("max_tokens") is None:
         sent["max_tokens"] = budget
+    # SIGNED-CALLS-01: OpenVault picks the model for each turn and does not try the next one
+    # after a 400. What one model needs and another refuses is sent both ways, once each.
+    signed = _called(sent.get("messages"))
+    if signed:
+        sent["messages"] = _signed(sent["messages"], sign=True)
     # BUSY-LINE-01: with the setting on, a busy answer waits its turn. Time in the
     # line is not counted against this call's own deadline (the 3 s first hop finds a
     # dead OpenVault; a 429 shows it is alive).
@@ -1116,7 +1156,14 @@ def _post_chat(
         headers[MAX_WAIT_HEADER] = str(wait_s)
         try:
             return _send(target, headers, dict(sent), min(wait_s + upstream, left + upstream), post)
-        except OvBusy as busy:
+        except OvCallError as exc:
+            if not isinstance(exc, OvBusy):
+                if exc.status != 400 or not signed:
+                    raise
+                signed = False
+                sent["messages"] = _signed(sent["messages"], sign=False)
+                continue
+            busy = exc
             busy.attempts = attempt
             if lined:
                 busy_seen, waiting = busy, True

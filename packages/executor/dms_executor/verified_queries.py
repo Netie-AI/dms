@@ -552,7 +552,9 @@ def rank_texts(
     else:
         scores = _bm25_scores(question, docs)
     kept = [(score, index) for index, score in enumerate(scores) if score > floor]
-    kept.sort(key=lambda item: item[0], reverse=True)
+    # Score desc, original index asc: a tie keeps the caller order (filename,
+    # passage_idx for company rules), so the same question gets the same send set.
+    kept.sort(key=lambda item: (-item[0], item[1]))
     return kept[:limit]
 
 

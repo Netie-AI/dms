@@ -28,6 +28,7 @@ const ICONS: Record<NavId | "more", ReactNode> = {
   ),
   amend: <path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4" {...stroke} />,
   audit: <path d="M6 3h9l4 4v14H6zM9 9h5M9 13h6M9 17h4" {...stroke} />,
+  rules: <path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16l1.5 1.5L14 14" {...stroke} />,
   runs: <path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 7v5l3.5 2" {...stroke} />,
   admin: (
     <path
