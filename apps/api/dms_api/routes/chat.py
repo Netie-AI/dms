@@ -6,6 +6,8 @@ import asyncio
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -172,6 +174,9 @@ class AskBody(BaseModel):
     #: Steward text for this ask only. Passed to the model when
     #: DMS_SPACE_KNOWLEDGE is on. Qualifier and PII gates keep ``question``.
     context: str | None = Field(default=None, max_length=4000)
+    #: DMS_COMPANY_RULES: approved rules the person named for this ask; they are sent
+    #: with the question whatever the ranking says. Ignored while the flag is off.
+    rule_ids: list[str] | None = Field(default=None, max_length=12)
 
 
 #: The ask_path values only a measurement origin may run (GEN-03).
@@ -421,16 +426,17 @@ def chat_ask(
         # Asks that never reach the gate (the lane refusal, an unknown Space) are
         # rejected requests, not asks, and are not recorded.
         try:
-            env = _answer_ask(
-                body,
-                decision,
-                settings=settings,
-                store=store,
-                cortex=cortex,
-                ask=ask,
-                request=request,
-                caller_actor=resolved_caller,
-            )
+            with _naming_rules(body.rule_ids):
+                env = _answer_ask(
+                    body,
+                    decision,
+                    settings=settings,
+                    store=store,
+                    cortex=cortex,
+                    ask=ask,
+                    request=request,
+                    caller_actor=resolved_caller,
+                )
             with span("reconfirm_build"):
                 note_stage("reconfirm_build", "started")
                 try:
@@ -751,6 +757,18 @@ def _answer_ask(
             end = getattr(ask, "end_client_watch", None)
             if callable(end):
                 end(watch[0])
+
+
+@contextmanager
+def _naming_rules(rule_ids: list[str] | None) -> Iterator[None]:
+    """DMS_COMPANY_RULES: the rules the person named go with this ask. Off: nothing."""
+    if not rule_ids:
+        yield
+        return
+    from dms_api.wiring import naming_company_rules
+
+    with naming_company_rules(rule_ids):
+        yield
 
 
 def _rules_pick_caller(request: Request, settings: Settings, space_id: str | None) -> Any:

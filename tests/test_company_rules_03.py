@@ -160,7 +160,9 @@ def test_a_rule_is_cited_only_with_a_part_that_is_in_the_executed_sql(tmp_path: 
         "Sales were {f1}.",
         170.0,
         [],
-        applied=[{"rule_id": "R1", "sql_part": "STATUS  =  'paid'"}],
+        applied=[
+            {"rule_id": "R1", "sql_part": "STATUS  =  'paid'", "rule_condition": "status = 'paid'"}
+        ],
     )
     env = _ask(db, script)["envelope"]
     assert [r["quote"] for r in env["rules"]] == [RULE_LINE]
@@ -184,7 +186,8 @@ def test_when_the_check_cannot_run_no_rule_is_named_and_the_figure_still_stands(
     env = _ask(db, chat)["envelope"]  # type: ignore[arg-type]
     assert env["rules"] == []
     assert env["rules_note"] == RULES_UNCHECKED
-    assert env["text"].startswith("Sales were 170")
+    # No rule was proven used: DMS's own line, not the model's sentence.
+    assert env["text"] == "Sales: 170."
     assert [row["sales"] for row in env["rows"]] == [170.0]
     assert "rules_not_used" in env  # the answer claimed R1; nothing backs it
 

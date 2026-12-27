@@ -104,7 +104,8 @@ def test_a_phone_number_in_a_rule_never_comes_back_as_a_customers_phone(tmp_path
         # The worst case: the model repeats the token it read in the rule.
         if script.calls[-1]["tools"] == ["rules_applied"]:
             sql_part = "status = 'paid'"
-            return _use("rules_applied", {"applied": [{"rule_id": "R1", "sql_part": sql_part}]})
+            applied = [{"rule_id": "R1", "sql_part": sql_part, "rule_condition": sql_part}]
+            return _use("rules_applied", {"applied": applied})
         if not any(c["name"] == "run_sql" for c in _calls_made(messages)):
             return _use("run_sql", {"sql": PAID_SQL}, "q1")
         prompt = json.dumps(script.calls[0]["messages"])
@@ -179,7 +180,8 @@ def test_a_plain_sum_applies_no_rule_and_a_not_equal_filter_does(tmp_path: Path)
     )
     env = _ask(db, summed)["envelope"]
     assert env["rules"] == []
-    assert env["text"].startswith("Sales were 250")
+    # No rule was proven used: DMS's own line, not the model's sentence.
+    assert env["text"] == "Sales: 250."
     assert [row["sales"] for row in env["rows"]] == [250.0]
 
     not_refunded = "select sum(amount) as sales from orders where status <> 'refunded'"
@@ -189,7 +191,13 @@ def test_a_plain_sum_applies_no_rule_and_a_not_equal_filter_does(tmp_path: Path)
         "Sales were {f1}.",
         170.0,
         [],
-        applied=[{"rule_id": "R1", "sql_part": "status &lt;&gt; 'refunded'"}],
+        applied=[
+            {
+                "rule_id": "R1",
+                "sql_part": "status &lt;&gt; 'refunded'",
+                "rule_condition": "status <> 'refunded'",
+            }
+        ],
     )
     env = _ask(db, filtered)["envelope"]
     assert [r["quote"] for r in env["rules"]] == [RULE_LINE]

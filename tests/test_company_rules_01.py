@@ -242,7 +242,10 @@ def _model(
     checked = (
         applied
         if applied is not None
-        else [{"rule_id": key, "sql_part": _sql_part(sql)} for key in cite or []]
+        else [
+            {"rule_id": key, "sql_part": _sql_part(sql), "rule_condition": _sql_part(sql)}
+            for key in cite or []
+        ]
     )
 
     def step(messages: list[dict[str, Any]]) -> dict[str, Any]:

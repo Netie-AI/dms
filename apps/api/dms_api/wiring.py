@@ -400,6 +400,10 @@ def revise_company_rule(
     )
 
 
+def naming_company_rules(rule_ids: list[str]) -> Any:
+    return dms_executor.company_rules.naming(rule_ids)
+
+
 def company_rules_enabled() -> bool:
     return bool(dms_executor.company_rules.enabled())
 

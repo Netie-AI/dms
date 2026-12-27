@@ -104,7 +104,8 @@ def test_a_rule_picked_on_a_connected_database_runs_there_over_http(
             told = [re.search(r"Apply company rule (R\d+)\.", p) for p in prompts]
             short = next((m.group(1) for m in told if m), "R1")
             part = "status &lt;&gt; 'refunded'"
-            return _call("rules_applied", {"applied": [{"rule_id": short, "sql_part": part}]})
+            item = {"rule_id": short, "sql_part": part, "rule_condition": part}
+            return _call("rules_applied", {"applied": [item]})
         if picked is None and "rules_disagree" in names:
             return _call("rules_disagree", {"rule_ids": ["R1", "R2"]})
         if "run_sql" in names and not any(
@@ -241,6 +242,8 @@ def test_a_file_part_saved_is_not_shown_and_is_cleared(
         "rules": [],
         "total": 0,
         "files": [],
+        "disputes": [],
+        "today": company_rules.company_today().isoformat(),
     }
 
 

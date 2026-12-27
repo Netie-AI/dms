@@ -452,7 +452,13 @@ def run_plain(
         if state.rows:
             # DMS_COMPANY_RULES: which sent rule the executed SQL applies. Off: no call.
             cost += company_rules.check_and_tell(
-                rules, state.sql, caller, state.messages, timeout=model_call_s()
+                rules,
+                state.sql,
+                caller,
+                state.messages,
+                timeout=model_call_s(),
+                run=_proof_runner(state),
+                dialect=str(state.mapped.get("dialect") or ""),
             )
             with _stage("check") as checked:
                 can_skip = (
@@ -488,6 +494,9 @@ def run_plain(
     cost += state.judge_cost
     env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
     company_rules.stamp(env, rules)
+    env = company_rules.disputed(
+        env, rules, question=question, space_id=space_id, session_id=session_id
+    )
     _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -1851,6 +1860,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     key = " ".join(statement.split()).casefold()
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
+    if state.rules is not None:
+        # DMS_COMPANY_RULES: a rule's mask token in the query is never run,
+        # also when the same query comes back.
+        token = company_rules.masked_sql(state, statement)
+        if token:
+            return token
     if key in state.seen_sql:
         # What the first run was refused for is the reason. That it was sent twice is not.
         state.repeated = state.failed
@@ -2329,6 +2344,18 @@ def _apply_answer(state: _Loop, reply: Mapping[str, Any]) -> None:
             if call["name"] == "return_answer":
                 company_rules.note_answer(rules, call["args"])
                 break
+
+
+def _proof_runner(state: _Loop) -> Callable[[str], list[dict[str, Any]]]:
+    """DMS_COMPANY_RULES: one read-only count on the asked data, never stored or shown."""
+
+    def run(sql: str) -> list[dict[str, Any]]:
+        result, err = _execute(state.mapped["path"], state.mapped["dialect"], sql, store=False)
+        if err or result is None:
+            raise RuntimeError(err or "no_result")
+        return list(result.get("rows") or [])
+
+    return run
 
 
 def _answer_tools(state: _Loop) -> list[dict[str, Any]]:
@@ -5449,6 +5476,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         said = state.repeated if state.failed == "identical_sql" else ""
         text = plain_text(reason_code(said or state.failed or "no_sql"), fallback)
+        # DMS_COMPANY_RULES: a rule refusal has its own sentence. Off, no such code.
+        text = company_rules.refusal_text(said or state.failed) or text
         env = build_abstain(
             reason=state.failed or "no_sql",
             question=state.question,
@@ -5714,6 +5743,8 @@ def _abstain_env(
         text = "That join would count the same records more than once."
     elif reason == "answer_check":
         text = ANSWER_CHECK_TEXT
+    # DMS_COMPANY_RULES: a rule refusal has its own sentence. Off, no such code.
+    stated = stated or company_rules.refusal_text(reason) or ""
     return build_abstain(
         reason=reason,
         question=question,

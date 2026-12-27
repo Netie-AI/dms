@@ -418,6 +418,8 @@ def test_broken_locked_and_textless_files_end_the_same_way_over_http(
         "rules": [],
         "total": 0,
         "files": [],
+        "disputes": [],
+        "today": company_rules.company_today().isoformat(),
     }
 
 
@@ -537,7 +539,16 @@ def _inplace_reply(names: list[str], sql: str) -> dict[str, Any]:
 
     if "rules_applied" in names:
         return call(
-            "rules_applied", {"applied": [{"rule_id": "R1", "sql_part": "status <> 'refunded'"}]}
+            "rules_applied",
+            {
+                "applied": [
+                    {
+                        "rule_id": "R1",
+                        "sql_part": "status <> 'refunded'",
+                        "rule_condition": "status <> 'refunded'",
+                    }
+                ]
+            },
         )
     if "run_sql" in names:
         return call(

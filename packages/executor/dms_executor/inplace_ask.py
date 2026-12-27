@@ -527,7 +527,15 @@ def run_inplace_ask(
         cost = _run_loop(state, caller)
         if state.rows and state.denied_source is None:
             cost += company_rules.check_and_tell(
-                rules, state.sql, caller, state.messages, timeout=model_call_s()
+                rules,
+                state.sql,
+                caller,
+                state.messages,
+                timeout=model_call_s(),
+                run=lambda proof: [
+                    dict(row) for row in execute_space_sql(proof, state.catalog).rows
+                ],
+                dialect=SERVING_DIALECT,
             )
             can_skip = (
                 skip_compose_enabled()
@@ -558,6 +566,9 @@ def run_inplace_ask(
     cost += state.judge_cost
     env = say_model_pin(_build_envelope(state, session_id=session_id), state)
     company_rules.stamp(env, rules)
+    env = company_rules.disputed(
+        env, rules, question=question, space_id=space_id, session_id=session_id
+    )
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
     )
@@ -758,6 +769,12 @@ def _handle_run_sql(
         return [list(dict(row).values()) for row in execute_space_sql(probe, state.catalog).rows]
 
     key = " ".join(statement.split()).casefold()
+    if getattr(state, "rules", None) is not None:
+        # DMS_COMPANY_RULES: a rule's mask token in the query is never run,
+        # also when the same query comes back.
+        token = company_rules.masked_sql(state, statement)
+        if token:
+            return token
     if key in state.seen_sql:
         state.repeated = state.failed
         state.failed = "identical_sql"
@@ -1274,7 +1291,8 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         text=(
             ANSWER_CHECK_TEXT
             if reason == "answer_check"
-            else plain_text(
+            else company_rules.refusal_text(reason)
+            or plain_text(
                 state.stop_code
                 or reason_code((reason == "identical_sql" and state.repeated) or reason),
                 "I could not complete a query for this question.",
