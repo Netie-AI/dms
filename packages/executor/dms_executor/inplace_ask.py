@@ -23,6 +23,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    forecast_ask,
     join_measured,
     parse_coverage,
     personal_output,
@@ -90,6 +91,7 @@ from dms_executor.plain_path import (
     _with_earlier,
     _xml,
     database_error,
+    forecast_refusal_env,
     join_fanout_reason,
     mask_result,
     model_call_s,
@@ -507,7 +509,11 @@ def run_inplace_ask(
     cost = 0.0
     try:
         cost = _run_loop(state, caller)
-        if state.rows and state.denied_source is None:
+        if state.denied_source is None and forecast_ask.settle(state):
+            # The same decision as the plain path: a declared history is worded by the
+            # server, and a refused forecast gets one sentence. The model words neither.
+            pass
+        elif state.rows and state.denied_source is None:
             can_skip = (
                 skip_compose_enabled()
                 and state.tool_turns > 0
@@ -531,7 +537,16 @@ def run_inplace_ask(
         _note_plain_stage("find", "done")
 
     cost += state.judge_cost
-    env = say_model_pin(_build_envelope(state, session_id=session_id), state)
+    refused = (
+        None
+        if state.denied_source is not None
+        else forecast_refusal_env(state, space_id=space_id, session_id=session_id)
+    )
+    if refused is not None:
+        env = _stamp_meta(refused, state)
+    else:
+        env = say_model_pin(_build_envelope(state, session_id=session_id), state)
+    forecast_ask.stamp(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
     )
@@ -547,7 +562,7 @@ def run_inplace_ask(
 
 def _run_loop(state: _InplaceState, chat: Chat) -> float:
     cost = 0.0
-    tools = answer_declared.run_sql_tool(_inplace_tools())
+    tools = forecast_ask.with_field(answer_declared.run_sql_tool(_inplace_tools()))
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(
             state.messages,
@@ -625,6 +640,9 @@ def _dispatch_tool(state: _InplaceState, call: Mapping[str, Any]) -> tuple[str, 
     if name == "report_access_denied":
         return _handle_report_denied(state, str(args.get("source_id") or ""))
     if name == "run_sql":
+        declined = forecast_ask.on_run_sql(state, args)
+        if declined:
+            return declined
         declined = answer_declared.on_run_sql(state, args)
         if declined:
             return declined
@@ -876,11 +894,27 @@ def _handle_run_sql(
         "pushed_queries": [pq.as_dict() for pq in res.pushed_queries],
     }
     if not peek:
+        forecast_ask.note_reads(state, _where(res.sources_touched))
+    if not peek and not forecast_ask.serves_history(state):
+        # A declared forecast's history is not judged as an answer to the future.
         refused = answer_check.apply(state, res.sql_used, res.columns, preview, len(rows))
         if refused:
             state.exec_result = None
             return refused
     return json.dumps(payload, default=str), False, True
+
+
+def _where(touched: Sequence[Mapping[str, Any]]) -> str:
+    """``forecast_ask.LAKE`` when every table is one DMS holds (an upload, a daily copy).
+
+    A connected source asked live is ``LIVE``: the forecast block reads the lake and
+    cannot read it again. The Space's people map is ``OTHER``.
+    """
+    if any(s.get("in_place") and s.get("kind") != "people_map" for s in touched):
+        return forecast_ask.LIVE
+    if any(s.get("kind") == "people_map" for s in touched):
+        return forecast_ask.OTHER
+    return forecast_ask.LAKE
 
 
 #: Engines that read text as a number without an error: ``'RM 5000'`` is 0, ``'1,200'`` is 1.

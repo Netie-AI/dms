@@ -98,6 +98,34 @@ _SCHEMA: dict[str, Any] = {
 _DECLARED: ContextVar[dict[str, Any] | None] = ContextVar("forecast_declared", default=None)
 
 
+#: Where the statement's tables are, set by the path that ran it (``note_reads``).
+#: ``lake``: tables DMS holds itself (an upload, a daily copy). The forecast block reads
+#: them again. ``live``: a connected source asked where it is. ``other``: anything else
+#: (the Space's people map). The plain path reads the lake only.
+LAKE, LIVE, OTHER = "lake", "live", "other"
+LIVE_REASON = "forecast_needs_daily_copy"
+#: The words of the sources page: "Live" and "Daily copy", under Sources.
+LIVE_TEXT = (
+    "A forecast needs a daily copy of this table. An admin can switch it on under Sources."
+)
+MONTHS_REASON = "forecast_months_unread"
+#: The declared month column holds cells that are not months. Not "no history".
+MONTHS_TEXT = (
+    "The month column could not be read as months, so no forecast is shown. Ask for one "
+    "total per month, with the month as a date or as text such as 2025-07."
+)
+PROJECTED_REASON = "forecast_months_after_data"
+
+
+def note_reads(state: Any, where: str) -> None:
+    """Keep where the last executed statement's tables are: ``LAKE``, ``LIVE`` or ``OTHER``."""
+    state.forecast_reads = where
+
+
+def _reads(state: Any) -> str:
+    return str(getattr(state, "forecast_reads", LAKE) or LAKE)
+
+
 def history_for_forecast() -> bool:
     """True while the envelope of an ask whose model declared a whole forecast is built.
 
@@ -258,7 +286,8 @@ def monthly_history(rows: Sequence[Mapping[str, Any]] | None, declared: Mapping[
 
 def serves_history(state: Any) -> bool:
     """A whole forecast was declared and the rows that came back are its monthly history."""
-    if not enabled():
+    if not enabled() or _reads(state) != LAKE:
+        # A live source cannot be read again by the block, so its rows are no history.
         return False
     declared = getattr(state, "forecast_declared", None)
     if not declared:
@@ -318,6 +347,58 @@ def refused(state: Any) -> bool:
     if not getattr(state, "rows", None):
         return False
     return not serves_history(state)
+
+
+def settle(state: Any) -> str:
+    """After the model's last statement: ``history``, ``refused`` or "" (the ask goes on).
+
+    The one place both ask paths decide a forecast. ``history``: the rows are a whole,
+    real monthly history and the server has written the fixed sentence; the model is not
+    asked to word it. ``refused``: ``refusal`` gives the one sentence; nothing is composed.
+    "": no forecast was asked, and the model words the answer as always.
+    """
+    if not enabled() or not getattr(state, "rows", None):
+        return ""
+    check_table_dates(state)
+    if serves_history(state):
+        write_history_answer(state)
+        return "history"
+    return "refused" if refusal(state) else ""
+
+
+def refusal(state: Any) -> tuple[str, str] | None:
+    """(reason, sentence) when the ask is refused in one plain sentence, else None.
+
+    Decided from the model's field, where the tables are, and the executed rows. The
+    sentence is the server's, never the model's, and holds no figure.
+    """
+    if not enabled():
+        return None
+    if refused(state):
+        if _reads(state) == LIVE:
+            return LIVE_REASON, LIVE_TEXT
+        if _months_unread(state):
+            return MONTHS_REASON, MONTHS_TEXT
+        return REFUSED_REASON, REFUSED_TEXT
+    if (
+        unfilled(state)
+        and not getattr(state, "asked", None)
+        and not getattr(state, "model_error", None)
+    ):
+        return UNFILLED_REASON, UNFILLED_TEXT
+    return None
+
+
+def _months_unread(state: Any) -> bool:
+    """A whole declaration whose columns are in the rows, and a month cell that is no month."""
+    from dms_executor.ml_forecast_script import year_month
+
+    said = getattr(state, "forecast_said", None) or {}
+    rows = getattr(state, "rows", None) or []
+    month = said.get("month_column")
+    if not month or not rows or not all(isinstance(r, Mapping) and month in r for r in rows):
+        return False
+    return any(year_month(r[month]) is None for r in rows)
 
 
 def history_sentence(rows: Sequence[Any], asked: int | None = None) -> str:

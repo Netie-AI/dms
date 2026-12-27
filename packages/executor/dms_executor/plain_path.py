@@ -418,14 +418,10 @@ def run_plain(
                 # The model has not seen what the remembered statement was refused for.
                 state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
-        if state.rows:
-            # A declared history's months must be months the table holds.
-            forecast_ask.check_table_dates(state)
-        if state.rows and forecast_ask.serves_history(state):
-            # A declared forecast's history: the server words it, the model is not asked.
-            forecast_ask.write_history_answer(state)
-        elif state.rows and forecast_ask.refused(state):
-            pass  # future months without a monthly history: refused in one sentence below
+        if forecast_ask.settle(state):
+            # A declared forecast's history is worded by the server, and a refused one
+            # gets one sentence below: the model is not asked to word either.
+            pass
         elif state.rows:
             can_skip = (
                 skip_compose_enabled(skip_compose)
@@ -453,31 +449,9 @@ def run_plain(
     else:
         _note_plain_stage("find", "done")
     cost += state.judge_cost
-    if state.rows and forecast_ask.refused(state):
-        env = _stamp(
-            _abstain_env(
-                question,
-                forecast_ask.REFUSED_REASON,
-                space_id=space_id,
-                session_id=session_id,
-                ask_back=False,
-                sql=state.sql,
-                text=forecast_ask.REFUSED_TEXT,
-            ),
-            state,
-        )
-    elif forecast_ask.unfilled(state) and not state.asked and not state.model_error:
-        env = _stamp(
-            _abstain_env(
-                question,
-                forecast_ask.UNFILLED_REASON,
-                space_id=space_id,
-                session_id=session_id,
-                ask_back=False,
-                text=forecast_ask.UNFILLED_TEXT,
-            ),
-            state,
-        )
+    forecast_env = forecast_refusal_env(state, space_id=space_id, session_id=session_id)
+    if forecast_env is not None:
+        env = _stamp(forecast_env, state)
     else:
         env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
     forecast_ask.stamp(env, state)
@@ -5680,6 +5654,29 @@ def _abstain_env(
         session_id=session_id,
         ask_mode="live",
         route="abstain",
+    )
+
+
+def forecast_refusal_env(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any] | None:
+    """The abstain of a refused forecast ask, for the plain and the connected path alike.
+
+    None when ``forecast_ask.refusal`` refuses nothing (always, with the flags off).
+    No rows and no figure: the sentence is the server's.
+    """
+    refused = forecast_ask.refusal(state)
+    if refused is None:
+        return None
+    reason, text = refused
+    return _abstain_env(
+        state.question,
+        reason,
+        space_id=space_id,
+        session_id=session_id,
+        ask_back=False,
+        sql=state.sql,
+        text=text,
     )
 
 
