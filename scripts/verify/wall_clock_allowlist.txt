@@ -3,6 +3,11 @@
 # Identity is path + qualname + snippet. A file move is allowed only when
 # the old path is gone. A copied site is a new site.
 # Columns: path, qualname, snippet.
+tests/test_bank_02_audit_export.py	test_a_hung_audit_database_does_not_hang_the_ask	assert out["first_s"] < 10
+tests/test_bank_02_audit_export.py	test_a_hung_audit_database_does_not_hang_the_ask	assert out["second_s"] < 2, "after one timeout the store backs off instead of waiting again"
+tests/test_bank_02_audit_export.py	test_an_adversarial_ask_neither_stalls_the_ask_nor_the_asks_beside_it	assert slow < 3.0, f"{family}: the adversarial ask took {slow:.2f}s"
+tests/test_bank_02_audit_export.py	test_an_adversarial_ask_neither_stalls_the_ask_nor_the_asks_beside_it	assert slow <= 3 * control + 0.5, ( f"{family}: the adversarial ask took {slow:.2f}s, its control {control:.2f}s" )
+tests/test_bank_02_audit_export.py	test_an_adversarial_ask_neither_stalls_the_ask_nor_the_asks_beside_it	assert wait <= 3 * control_wait + 0.5, ( f"{family}: a benign ask waited {wait:.2f}s, beside the control {control_wait:.2f}s" )
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert time.perf_counter() - benign < 2.0
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert took < 3.0, f"a {len(q)}-char question took {took:.1f}s"
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert took <= 3 * control + 0.5, ( f"a {len(q)}-char question took {took:.2f}s, its control {control:.2f}s" )
@@ -49,6 +54,8 @@ tests/test_inplace_timeout_01.py	test_connected_query_is_interrupted_at_the_limi
 tests/test_lake_hold.py	test_a_reader_that_comes_back_while_a_writer_waits_is_let_in	assert time.monotonic() - started < 1
 tests/test_lake_hold.py	test_idle_pages_do_not_use_up_the_slots	assert time.monotonic() - started < 0.5
 tests/test_latency_01.py	test_ask_deadline_cancels_a_call_the_leg_timeout_would_keep	assert elapsed < 2.0
+tests/test_name_echo_01.py	test_sixty_ungranted_names_scrub_under_200ms	assert best < 0.2, sixty
+tests/test_name_echo_01.py	test_sixty_ungranted_names_scrub_under_200ms	assert best <= 25 * min(small), (small, sixty)
 tests/test_ov_busy_line_01.py	test_when_the_wait_runs_out_it_says_busy	assert time.monotonic() - started < 3
 tests/test_ov_busy_line_02.py	test_asks_over_the_bound_are_told_too_busy_and_health_still_answers.run	assert time.monotonic() - started < 1
 tests/test_ov_wait_01.py	test_ask_with_24s_left_and_retry_after_30_abstains_busy_with_no_retry	assert spent < 24.0
@@ -63,6 +70,7 @@ tests/test_query_jobs_01.py	test_cancel_stops_a_running_job	assert time.monotoni
 tests/test_rank_window_01.py	test_ungroundable_rank_window_is_fast_named_abstain	assert time.monotonic() - started < 5.0
 tests/test_scale_01.py	test_leg_stops_at_the_budget_and_the_suggestion_does_not_start	assert 0.8 < elapsed < 2.2
 tests/test_scale_01.py	test_leg_stops_at_the_budget_and_the_suggestion_does_not_start	assert early < 0.5
+tests/test_schema_retrieve_01.py	test_three_hundred_table_shortlist_p95_under_two_seconds	assert p95 < 2.0, timing
 tests/test_shared_wh_lock_976.py	test_upload_while_cortex_holds_the_file_too_long_is_a_named_refusal	assert elapsed < bound + 2.0, elapsed
 tests/test_skills_quarantine_01.py	test_result_hash_timeout_excludes_row	assert elapsed < 8
 tests/test_sources_live.py	test_a_cancelled_export_stops_at_once	assert time.perf_counter() - started < 30

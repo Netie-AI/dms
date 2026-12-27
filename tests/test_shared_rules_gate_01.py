@@ -8,13 +8,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WALL_CLOCK_CEILING_SHA256 = (
-    "a9bfcd1b8b3c63956c586ac9e91c109a92f9493a492526f5fce195899e6018b7"
+    "4daef71ab6682c3559df32b2fb0eaf0b5bf7bc352d8dfedc4ed2e60576b2f87c"
 )
 WEAKEN_CEILING_SHA256 = (
     "2745f97b34c9823043eacee02680ab42774a663f2711347982e1da28f629055e"
 )
 TOOL_CALL_CEILING_SHA256 = (
-    "85f19c16cc617eee2fb3160627757f36ddab04890f5789e04b662cdd88da42ea"
+    "0e3415320888db13136f2ee1488070ec99b1bf80546547131aac2b0c365b609b"
 )
 
 
@@ -41,6 +41,45 @@ def test_wall_clock_self_check_and_a_new_assert_fails() -> None:
     )
     assert any("Remove the assert" in item for item in messages)
     assert any("Do not add a line" in item for item in messages)
+
+
+def test_wall_clock_nested_map_helper_and_percentile() -> None:
+    gate = _verify("wall_clock_assert_gate")
+    source = """
+import time
+
+def test_nested_map():
+    out = {}
+    t0 = time.monotonic()
+    def run():
+        out["first_s"] = time.monotonic() - t0
+    run()
+    assert out["first_s"] < 10
+
+def _ask_beside():
+    done = {}
+    def run_slow():
+        t0 = time.perf_counter()
+        done["slow"] = time.perf_counter() - t0
+    run_slow()
+    return done["slow"], 0.0
+
+def test_helper_from_nested():
+    slow, wait = _ask_beside()
+    assert slow < 3.0
+
+def test_percentile():
+    times = []
+    t0 = time.perf_counter()
+    times.append(time.perf_counter() - t0)
+    ordered = sorted(times)
+    p95 = ordered[0]
+    assert p95 < 2.0
+"""
+    snippets = {snippet for _line, snippet in gate.hits_in_source(source)}
+    assert "assert out[\"first_s\"] < 10" in snippets
+    assert "assert slow < 3.0" in snippets
+    assert "assert p95 < 2.0" in snippets
 
 
 def test_wall_clock_helper_chained_subscript_attr_and_reversed() -> None:
@@ -131,6 +170,36 @@ def test_runtime():
     assert "test_runtime" not in hits
 
 
+def test_weaken_param_marks_and_skipif_condition_true() -> None:
+    gate = _verify("test_weaken_gate")
+    source = """
+import pytest
+
+@pytest.mark.skipif(condition=True, reason="always")
+def test_always():
+    return
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("SELECT 1", marks=pytest.mark.skip),
+        pytest.param("SELECT 2", marks=pytest.mark.xfail(reason="open")),
+        pytest.param(
+            "SELECT 3",
+            marks=pytest.mark.xfail(strict=True, reason="open PR #1"),
+        ),
+    ],
+)
+def test_rows(sql):
+    return
+"""
+    hits = "\n".join(gate.hits_in_source(source))
+    assert "test_always" in hits
+    assert "test_rows" in hits
+    assert "pytest.mark.skip" in hits
+    assert "strict=True" not in hits
+
+
 def test_tool_call_keep_self_check_and_a_drop_fails() -> None:
     gate = _verify("tool_call_keep_gate")
     assert gate.main(["--self-check"]) == 0
@@ -219,6 +288,41 @@ def _deterministic_turn(prompt):
             "name": "run_sql",
             "arguments": {"sql": sql},
         }
+"""
+    assert gate.hits_in_source(source) == []
+
+
+def test_a_bound_id_from_an_existing_call_is_flagged() -> None:
+    gate = _verify("tool_call_keep_gate")
+    source = """
+def parse_cli_output(raw, tools):
+    for index, call in enumerate(calls):
+        call_id = str(call.get("id") or f"call_{index + 1}")
+        name = str(call.get("name") or "")
+        args = call.get("arguments")
+        shaped.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": args},
+            }
+        )
+"""
+    hits = "\n".join(gate.hits_in_source(source))
+    assert "parse_cli_output" in hits
+    assert "call_id" in hits
+
+
+def test_extra_content_under_another_key_is_a_keep() -> None:
+    gate = _verify("tool_call_keep_gate")
+    source = """
+def _beside(call):
+    return {
+        "id": call["id"],
+        "type": "function",
+        "beside": call.get("extra_content"),
+        "function": {"name": call["name"], "arguments": "{}"},
+    }
 """
     assert gate.hits_in_source(source) == []
 

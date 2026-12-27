@@ -83,10 +83,39 @@ def _extra_from_original(value: ast.AST) -> bool:
     return False
 
 
-def _keeps_extra(node: ast.Dict) -> bool:
+def _is_extra_content_read(node: ast.AST) -> bool:
+    """True when node reads extra_content off a call object."""
+    if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+        return node.slice.value == "extra_content"
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr == "get" and node.args:
+            arg0 = node.args[0]
+            if isinstance(arg0, ast.Constant) and arg0.value == "extra_content":
+                return True
+        return any(_is_extra_content_read(arg) for arg in node.args)
+    if isinstance(node, ast.IfExp):
+        return _is_extra_content_read(node.body) or _is_extra_content_read(node.orelse)
+    if isinstance(node, ast.BoolOp):
+        return any(_is_extra_content_read(elt) for elt in node.values)
+    if isinstance(node, ast.BinOp):
+        return _is_extra_content_read(node.left) or _is_extra_content_read(node.right)
+    return False
+
+
+def _keeps_extra(node: ast.Dict, extra_names: set[str]) -> bool:
+    """Keep when extra_content is copied, even under another key (beside)."""
     for key, value in zip(node.keys, node.values, strict=False):
+        if value is None:
+            continue
         if isinstance(key, ast.Constant) and key.value == "extra_content":
-            return _extra_from_original(value)
+            if _extra_from_original(value):
+                return True
+        if _is_extra_content_read(value):
+            return True
+        if isinstance(value, ast.Name) and value.id in extra_names:
+            return True
+        if isinstance(value, ast.Dict) and _keeps_extra(value, extra_names):
+            return True
     return False
 
 
@@ -105,46 +134,63 @@ def _field_read(node: ast.AST, sources: set[str], keys: frozenset[str]) -> bool:
     return False
 
 
-def _contains_field_read(node: ast.AST, sources: set[str], keys: frozenset[str]) -> bool:
+def _contains_field_read(
+    node: ast.AST,
+    sources: set[str],
+    keys: frozenset[str],
+    field_names: set[str] | None = None,
+) -> bool:
+    names = field_names or set()
+    if isinstance(node, ast.Name) and node.id in names:
+        return True
     if _field_read(node, sources, keys):
         return True
     if isinstance(node, ast.Call):
-        return any(_contains_field_read(arg, sources, keys) for arg in node.args)
-    if isinstance(node, ast.BoolOp):
-        return any(_contains_field_read(elt, sources, keys) for elt in node.values)
-    if isinstance(node, ast.BinOp):
-        return _contains_field_read(node.left, sources, keys) or _contains_field_read(
-            node.right, sources, keys
+        return any(
+            _contains_field_read(arg, sources, keys, names) for arg in node.args
         )
+    if isinstance(node, ast.BoolOp):
+        return any(
+            _contains_field_read(elt, sources, keys, names) for elt in node.values
+        )
+    if isinstance(node, ast.BinOp):
+        return _contains_field_read(
+            node.left, sources, keys, names
+        ) or _contains_field_read(node.right, sources, keys, names)
     if isinstance(node, ast.UnaryOp):
-        return _contains_field_read(node.operand, sources, keys)
+        return _contains_field_read(node.operand, sources, keys, names)
     if isinstance(node, ast.IfExp):
         return (
-            _contains_field_read(node.body, sources, keys)
-            or _contains_field_read(node.orelse, sources, keys)
-            or _contains_field_read(node.test, sources, keys)
+            _contains_field_read(node.body, sources, keys, names)
+            or _contains_field_read(node.orelse, sources, keys, names)
+            or _contains_field_read(node.test, sources, keys, names)
         )
     if isinstance(node, ast.JoinedStr):
         return any(
-            _contains_field_read(part.value, sources, keys)
+            _contains_field_read(part.value, sources, keys, names)
             for part in node.values
             if isinstance(part, ast.FormattedValue)
         )
     return False
 
 
-def _from_existing_call(node: ast.Dict, sources: set[str]) -> bool:
+def _from_existing_call(
+    node: ast.Dict, sources: set[str], field_names: set[str]
+) -> bool:
     """id or function fields are read from another call object.
 
-    A Name used as a value (``{"sql": sql}``, ``"name": name``) is not a
-    field read. Only ``source["id"]`` / ``source.get("name")`` counts.
+    A Name bound from ``source["id"]`` / ``source.get("name")`` counts.
+    A Name used as a value that was not bound that way (``{"sql": sql}``)
+    does not.
     """
     for value in node.values:
         if value is None:
             continue
-        if _contains_field_read(value, sources, CALL_FIELD_KEYS):
+        if _contains_field_read(value, sources, CALL_FIELD_KEYS, field_names):
             return True
-        if isinstance(value, ast.Dict) and _from_existing_call(value, sources):
+        if isinstance(value, ast.Dict) and _from_existing_call(
+            value, sources, field_names
+        ):
             return True
     return False
 
@@ -169,11 +215,16 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
             self.qual: list[str] = []
             self.fn_dicts: set[str] = set()
             self.sources: set[str] = set()
+            self.field_names: set[str] = set()
+            self.extra_names: set[str] = set()
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
             prev_fn, prev_src = self.fn_dicts, self.sources
+            prev_fields, prev_extra = self.field_names, self.extra_names
             self.fn_dicts = set(prev_fn)
             self.sources = set(prev_src)
+            self.field_names = set(prev_fields)
+            self.extra_names = set(prev_extra)
             for arg in node.args.args:
                 self.sources.add(arg.arg)
             for arg in node.args.kwonlyargs:
@@ -182,6 +233,7 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
             self.generic_visit(node)
             self.qual.pop()
             self.fn_dicts, self.sources = prev_fn, prev_src
+            self.field_names, self.extra_names = prev_fields, prev_extra
 
         visit_AsyncFunctionDef = visit_FunctionDef
 
@@ -191,9 +243,21 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
             self.qual.pop()
 
         def _bind_object(self, target: ast.AST, value: ast.AST) -> None:
-            if _contains_field_read(value, self.sources, CALL_OBJECT_KEYS):
+            if _contains_field_read(
+                value, self.sources, CALL_OBJECT_KEYS, self.field_names
+            ):
                 for name in _assign_names(target):
                     self.sources.add(name)
+            if _contains_field_read(
+                value, self.sources, CALL_FIELD_KEYS, self.field_names
+            ):
+                for name in _assign_names(target):
+                    self.field_names.add(name)
+            if _contains_field_read(
+                value, self.sources, frozenset({"extra_content"}), self.extra_names
+            ) or _is_extra_content_read(value):
+                for name in _assign_names(target):
+                    self.extra_names.add(name)
             if _dict_has_arguments(value):
                 for name in _assign_names(target):
                     self.fn_dicts.add(name)
@@ -210,11 +274,15 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
 
         def visit_For(self, node: ast.For) -> None:
             prev = self.sources
+            prev_fields, prev_extra = self.field_names, self.extra_names
             self.sources = set(prev)
+            self.field_names = set(prev_fields)
+            self.extra_names = set(prev_extra)
             for name in _assign_names(node.target):
                 self.sources.add(name)
             self.generic_visit(node)
             self.sources = prev
+            self.field_names, self.extra_names = prev_fields, prev_extra
 
         def visit_ListComp(self, node: ast.ListComp) -> None:
             self._visit_comp(node.elt, node.generators)
@@ -227,7 +295,10 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
 
         def _visit_comp(self, elt: ast.AST, generators: list[ast.comprehension]) -> None:
             prev = self.sources
+            prev_fields, prev_extra = self.field_names, self.extra_names
             self.sources = set(prev)
+            self.field_names = set(prev_fields)
+            self.extra_names = set(prev_extra)
             for gen in generators:
                 for name in _assign_names(gen.target):
                     self.sources.add(name)
@@ -236,6 +307,7 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
                     self.visit(iff)
             self.visit(elt)
             self.sources = prev
+            self.field_names, self.extra_names = prev_fields, prev_extra
 
         def _nested_function(self, node: ast.Dict) -> bool:
             for key, value in zip(node.keys, node.values, strict=False):
@@ -253,11 +325,11 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
                 return False
             if not self._nested_function(node):
                 return False
-            if _keeps_extra(node):
+            if _keeps_extra(node, self.extra_names):
                 return False
             if _has_star(node):
                 return False
-            return _from_existing_call(node, self.sources)
+            return _from_existing_call(node, self.sources, self.field_names)
 
         def _is_parse_shape(self, node: ast.Dict) -> bool:
             keys_found = _str_keys(node)
@@ -265,11 +337,11 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
                 return False
             if "args" not in keys_found and "arguments" not in keys_found:
                 return False
-            if _keeps_extra(node):
+            if _keeps_extra(node, self.extra_names):
                 return False
             if _has_star(node):
                 return False
-            return _from_existing_call(node, self.sources)
+            return _from_existing_call(node, self.sources, self.field_names)
 
         def visit_Dict(self, node: ast.Dict) -> None:
             if self._is_openai_rebuild(node) or self._is_parse_shape(node):
@@ -339,6 +411,19 @@ def _none_extra(call):
         "extra_content": None,
         "function": {"name": call["name"], "arguments": "{}"},
     }
+
+def parse_cli_output(raw, tools):
+    for index, call in enumerate(calls):
+        call_id = str(call.get("id") or f"call_{index + 1}")
+        name = str(call.get("name") or "")
+        args = call.get("arguments")
+        shaped.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": args},
+            }
+        )
 '''
     good = '''
 def _assistant_message(call):
@@ -354,6 +439,14 @@ def _kept(call):
         "id": call["id"],
         "type": "function",
         "extra_content": call.get("extra_content"),
+        "function": {"name": call["name"], "arguments": "{}"},
+    }
+
+def _beside(call):
+    return {
+        "id": call["id"],
+        "type": "function",
+        "beside": call.get("extra_content"),
         "function": {"name": call["name"], "arguments": "{}"},
     }
 
@@ -387,7 +480,7 @@ def _deterministic_turn(prompt):
         }
 '''
     bad_hits = hits_in_source(bad)
-    if len(bad_hits) < 4:
+    if len(bad_hits) < 5:
         print(f"self-check: dropped extra_content was accepted: {bad_hits}", file=sys.stderr)
         return 1
     if hits_in_source(good):

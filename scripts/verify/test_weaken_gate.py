@@ -17,7 +17,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shrink_allowlist import ceiling_sha256, load_keys, render, violations
+from shrink_allowlist import ceiling_sha256 as ceiling_sha256
+from shrink_allowlist import load_keys, render, violations
 
 NEW = (
     "{site}: new unconditional pytest.mark.skip or xfail without strict=True. "
@@ -73,6 +74,26 @@ def _constant_true(node: ast.AST) -> bool:
     return isinstance(node, ast.Constant) and node.value is True
 
 
+def _skipif_always(call: ast.Call) -> bool:
+    if call.args and _constant_true(call.args[0]):
+        return True
+    for kw in call.keywords:
+        if kw.arg == "condition" and _constant_true(kw.value):
+            return True
+    return False
+
+
+def _mark_values(node: ast.AST) -> list[ast.AST]:
+    if isinstance(node, (ast.List, ast.Tuple)):
+        out: list[ast.AST] = []
+        for elt in node.elts:
+            out.extend(_mark_values(elt))
+        return out
+    if isinstance(node, ast.IfExp):
+        return [*_mark_values(node.body), *_mark_values(node.orelse)]
+    return [node]
+
+
 def _mark_kind(
     node: ast.AST,
     aliases: dict[str, tuple[str, bool]],
@@ -99,14 +120,14 @@ def _mark_kind(
         if kind == "xfail":
             return None if (_strict_true(node) or strict) else "xfail"
         if kind == "skipif":
-            return "skip" if node.args and _constant_true(node.args[0]) else None
+            return "skip" if _skipif_always(node) else None
         return None
     if _is_pytest_attr(func, "skip"):
         return "skip"
     if _is_pytest_attr(func, "xfail"):
         return None if _strict_true(node) else "xfail"
     if _is_pytest_attr(func, "skipif"):
-        return "skip" if node.args and _constant_true(node.args[0]) else None
+        return "skip" if _skipif_always(node) else None
     return None
 
 
@@ -127,7 +148,7 @@ def _alias_binding(node: ast.AST) -> tuple[str, bool] | None:
         if _is_pytest_attr(func, "xfail"):
             return ("xfail", _strict_true(node))
         if _is_pytest_attr(func, "skipif"):
-            if node.args and _constant_true(node.args[0]):
+            if _skipif_always(node):
                 return ("skip", False)
             return ("skipif", False)
     return None
@@ -209,8 +230,18 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
                     keys.append(f"{rel}\t{qual}\t{kind}\t{_snippet(source, dec)}")
 
         def visit_Call(self, node: ast.Call) -> None:
-            # pytest.mark.skip() as a value, already covered as decorator.
+            # pytest.param(..., marks=...) or any marks= skip / non-strict xfail.
             # Do not flag pytest.skip("reason") runtime calls.
+            for kw in node.keywords:
+                if kw.arg != "marks":
+                    continue
+                qual = ".".join(self.qual) or "<module>"
+                for item in _mark_values(kw.value):
+                    kind = _mark_kind(item, self.aliases)
+                    if kind:
+                        keys.append(
+                            f"{rel}\t{qual}\t{kind}\t{_snippet(source, item)}"
+                        )
             self.generic_visit(node)
 
     Visitor().visit(tree)
@@ -264,6 +295,10 @@ def test_skip_reason():
 def test_skipif_true():
     return
 
+@pytest.mark.skipif(condition=True, reason="always")
+def test_skipif_condition_true():
+    return
+
 @pytest.mark.skipif(sys.platform == "win32", reason="env")
 def test_skipif_ok():
     return
@@ -290,6 +325,20 @@ def test_xfail_strict():
 
 def test_runtime_skip():
     pytest.skip("postgres down")
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("SELECT 1", marks=pytest.mark.skip),
+        pytest.param("SELECT 2", marks=pytest.mark.xfail(reason="open")),
+        pytest.param(
+            "SELECT 3",
+            marks=pytest.mark.xfail(strict=True, reason="open PR #1"),
+        ),
+    ],
+)
+def test_param_marks(sql):
+    return
 """
     hits = hits_in_source(planted)
     kinds = {key.split("\t")[2] for key in hits}
@@ -302,6 +351,16 @@ def test_runtime_skip():
         return 1
     if "test_skipif_true" not in blob:
         print("self-check: skipif(True) missed", file=sys.stderr)
+        return 1
+    if "test_skipif_condition_true" not in blob:
+        print("self-check: skipif(condition=True) missed", file=sys.stderr)
+        return 1
+    if "test_param_marks" not in blob or "pytest.mark.skip" not in blob:
+        print("self-check: pytest.param marks= skip missed", file=sys.stderr)
+        return 1
+    param_blob = "\n".join(item for item in hits if "test_param_marks" in item)
+    if "strict=True" in param_blob:
+        print("self-check: strict xfail in param was flagged", file=sys.stderr)
         return 1
     if "<module>" not in blob:
         print("self-check: pytestmark skip missed", file=sys.stderr)

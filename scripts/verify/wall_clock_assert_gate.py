@@ -16,7 +16,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shrink_allowlist import ceiling_sha256, load_keys, render, violations
+from shrink_allowlist import ceiling_sha256 as ceiling_sha256
+from shrink_allowlist import load_keys, render, violations
 
 NEW = (
     "{site}: new wall-clock upper-bound assert. "
@@ -44,7 +45,7 @@ HEADER = (
 )
 CLOCK_FUNCS = frozenset({"monotonic", "perf_counter", "time", "process_time", "thread_time"})
 CLOCK_MODS = frozenset({"time", "timeit"})
-WRAP_FUNCS = frozenset({"float", "int", "min", "max"})
+WRAP_FUNCS = frozenset({"float", "int", "min", "max", "sorted", "list", "tuple"})
 
 
 def _is_clock_call(node: ast.AST, imported: dict[str, str]) -> bool:
@@ -86,7 +87,7 @@ def _duration_expr(
     helpers: set[str],
 ) -> bool:
     if isinstance(node, ast.Name):
-        return node.id in clocks
+        return node.id in clocks or node.id in maps
     if _is_clock_call(node, imported):
         return True
     if isinstance(node, ast.Call):
@@ -102,7 +103,7 @@ def _duration_expr(
             isinstance(node.left, ast.Name) and node.left.id in clocks
         )
     if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-        return node.value.id in maps
+        return node.value.id in maps or node.value.id in clocks
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
         return node.value.id in clocks
     if isinstance(node, ast.Tuple):
@@ -170,14 +171,87 @@ def _note_value(
             maps.add(target.value.id)
 
 
-class _SkipNested(ast.NodeVisitor):
-    """Walk a function body without entering nested defs or classes."""
+def _bind_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_bind_names(elt))
+        return names
+    return []
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+
+def _function_locals(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Names this function binds. nonlocal/global names are not local."""
+    names: set[str] = set()
+    free: set[str] = set()
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        names.add(arg.arg)
+    if fn.args.vararg:
+        names.add(fn.args.vararg.arg)
+    if fn.args.kwarg:
+        names.add(fn.args.kwarg.arg)
+
+    class Collect(ast.NodeVisitor):
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            if node is fn:
+                self.generic_visit(node)
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            return
+
+        def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+            free.update(node.names)
+
+        def visit_Global(self, node: ast.Global) -> None:
+            free.update(node.names)
+
+        def visit_Assign(self, node: ast.Assign) -> None:
+            for target in node.targets:
+                names.update(_bind_names(target))
+            self.generic_visit(node)
+
+        def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+            names.update(_bind_names(node.target))
+            self.generic_visit(node)
+
+        def visit_For(self, node: ast.For) -> None:
+            names.update(_bind_names(node.target))
+            self.generic_visit(node)
+
+        def visit_With(self, node: ast.With) -> None:
+            for item in node.items:
+                if item.optional_vars is not None:
+                    names.update(_bind_names(item.optional_vars))
+            self.generic_visit(node)
+
+        def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+            if node.name:
+                names.add(node.name)
+            self.generic_visit(node)
+
+    Collect().visit(fn)
+    return names - free
+
+
+def _note_append(
+    node: ast.Call,
+    imported: dict[str, str],
+    clocks: set[str],
+    maps: set[str],
+    helpers: set[str],
+) -> None:
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "append":
         return
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-    visit_ClassDef = visit_FunctionDef
+    if not node.args:
+        return
+    if not _duration_expr(node.args[0], imported, clocks, maps, helpers):
+        return
+    if isinstance(node.func.value, ast.Name):
+        maps.add(node.func.value.id)
 
 
 def _is_clock_helper(
@@ -190,7 +264,20 @@ def _is_clock_helper(
     helpers = set(outer_helpers)
     hit = False
 
-    class Body(_SkipNested):
+    class Body(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.depth = 0
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            self.depth += 1
+            self.generic_visit(node)
+            self.depth -= 1
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            return
+
         def visit_Assign(self, node: ast.Assign) -> None:
             _note_value(node.value, _assign_targets(node), imported, clocks, maps, helpers)
             self.generic_visit(node)
@@ -202,10 +289,16 @@ def _is_clock_helper(
                 )
             self.generic_visit(node)
 
+        def visit_Call(self, node: ast.Call) -> None:
+            _note_append(node, imported, clocks, maps, helpers)
+            self.generic_visit(node)
+
         def visit_Return(self, node: ast.Return) -> None:
             nonlocal hit
-            if node.value is not None and _duration_expr(
-                node.value, imported, clocks, maps, helpers
+            if (
+                self.depth == 0
+                and node.value is not None
+                and _duration_expr(node.value, imported, clocks, maps, helpers)
             ):
                 hit = True
             self.generic_visit(node)
@@ -247,7 +340,12 @@ def _collect_keys(source: str, rel: str) -> list[str]:
             self.qual.append(node.name)
             self.generic_visit(node)
             self.qual.pop()
+            locals_here = _function_locals(node)
+            leaked_maps = {name for name in self.maps if name not in locals_here}
+            leaked_clocks = {name for name in self.clocks if name not in locals_here}
             self.clocks, self.maps, self.helpers = prev
+            self.maps.update(leaked_maps)
+            self.clocks.update(leaked_clocks)
 
         visit_AsyncFunctionDef = visit_FunctionDef
 
@@ -278,6 +376,10 @@ def _collect_keys(source: str, rel: str) -> list[str]:
                     self.maps,
                     self.helpers,
                 )
+            self.generic_visit(node)
+
+        def visit_Call(self, node: ast.Call) -> None:
+            _note_append(node, imported, self.clocks, self.maps, self.helpers)
             self.generic_visit(node)
 
         def visit_Assert(self, node: ast.Assert) -> None:
@@ -382,6 +484,34 @@ def test_reversed():
     elapsed = time.monotonic() - t0
     assert 5 > elapsed
 
+def test_nested_map():
+    out = {}
+    t0 = time.monotonic()
+    def run():
+        out["first_s"] = time.monotonic() - t0
+    run()
+    assert out["first_s"] < 10
+
+def _ask_beside():
+    done = {}
+    def run_slow():
+        t0 = time.perf_counter()
+        done["slow"] = time.perf_counter() - t0
+    run_slow()
+    return done["slow"], 0.0
+
+def test_helper_from_nested():
+    slow, wait = _ask_beside()
+    assert slow < 3.0
+
+def test_percentile():
+    times = []
+    t0 = time.perf_counter()
+    times.append(time.perf_counter() - t0)
+    ordered = sorted(times)
+    p95 = ordered[0]
+    assert p95 < 2.0
+
 def test_not_a_clock():
     n = 3
     assert n < 5
@@ -411,6 +541,9 @@ def test_imported():
         "assert time.monotonic() - started < sc.INDEX_BUILD_BUDGET_S",
         "assert 5 > elapsed",
         "assert perf_counter() - t0 < 1.0",
+        "assert out[\"first_s\"] < 10",
+        "assert slow < 3.0",
+        "assert p95 < 2.0",
     }
     if hits != wanted:
         print(f"self-check: hits {hits} != {wanted}", file=sys.stderr)
