@@ -1288,8 +1288,6 @@ class _Loop:
         self.owners: dict[str, frozenset[str]] = {}
         self.result: dict[str, Any] | None = None
         self.sql: str | None = None
-        # The rows come from a month join or a labelled list: no column is added up.
-        self.joined_or_listed = False
         # After a join, a column is added up only when this proves that nothing repeats.
         self.adds_once: AddsOnce | None = proof(self)
         self.reads: tuple[Any, ...] = ()
@@ -1708,10 +1706,12 @@ def join_fanout_reason(
     dialect: str,
     tables: Mapping[str, Any] | None = None,
     measure: Callable[[Mapping[str, Any], frozenset[str]], bool] | None = None,
+    held: dict[Any, bool] | None = None,
 ) -> str | None:
     """Why a total over a join can count one row twice, or None (``join_grain``).
 
     ``measure`` asks the database that holds the table, for one that is not in ``warehouse``.
+    ``held`` keeps what was measured, for a caller that asks about one statement again.
 
     Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
     map: the 2x class.
@@ -1761,7 +1761,12 @@ def join_fanout_reason(
                 return True
             if measure is not None and isinstance(info, Mapping) and info.get("in_place"):
                 return measure(info, keys)
-            return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys))
+            seen = {} if held is None else held
+            if (base, keys) not in seen:
+                seen[base, keys] = _unique_among_keys(
+                    Path(warehouse), dialect, base, sorted(keys)
+                )
+            return seen[base, keys]
 
         return base, columns, unique
 
@@ -2159,7 +2164,6 @@ def _compose(state: _Loop, chat: Chat) -> float:
     stats = build_summary_stats(
         masked,
         sql=state.sql or "",
-        joined_or_listed=state.joined_or_listed,
         adds_once=state.adds_once,
     )
     # A preview is display-only and says so: the stored result keeps every row.
@@ -2273,7 +2277,6 @@ def _answer_ok(state: _Loop) -> bool:
         state.rows or [],
         question=state.question,
         sql=state.sql or "",
-        joined_or_listed=state.joined_or_listed,
         adds_once=state.adds_once,
     ):
         state.failed = "figure_not_in_rows"
@@ -5754,7 +5757,6 @@ def _numbers_in_rows(
     question: str = "",
     *,
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> bool:
     from dms_executor.plain_figures import numbers_backed
@@ -5764,7 +5766,6 @@ def _numbers_in_rows(
         rows,
         question=question,
         sql=sql,
-        joined_or_listed=joined_or_listed,
         adds_once=adds_once,
     )
 

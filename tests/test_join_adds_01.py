@@ -42,9 +42,14 @@ CREATE TABLE codes (code VARCHAR, name VARCHAR);
 INSERT INTO codes VALUES ('1', 'One'), ('01', 'One again'), ('2', 'Two');
 CREATE TABLE sales (id INTEGER PRIMARY KEY, code VARCHAR, number INTEGER, amount INTEGER);
 INSERT INTO sales VALUES (1, '1', 1, 155), (2, '2', 2, 200);
+CREATE TABLE visits (seen_at TIMESTAMP, guard VARCHAR);
+INSERT INTO visits VALUES ('2026-07-02 08:00:00', 'Ann'), ('2026-07-02 17:00:00', 'Bo'),
+  ('2026-07-09 09:00:00', 'Cy');
+CREATE TABLE takings (day DATE, till VARCHAR, amount INTEGER);
+INSERT INTO takings VALUES ('2026-07-02', 'T1', 155), ('2026-07-09', 'T1', 200);
 """
 TABLES = ("clients", "inv", "paid", "lines", "products", "depots", "trucks", "plan", "codes",
-          "sales")
+          "sales", "visits", "takings")
 
 
 @pytest.fixture
@@ -109,6 +114,13 @@ RIGHT = {
     "only_some_clients": (
         f"SELECT i.id, c.label, i.amount FROM bronze.inv i {CLIENT} WHERE i.client IN "
         "(SELECT client FROM bronze.clients WHERE credit_limit > 500) ORDER BY i.id", 755),
+    "names_given_at_the_with": (
+        "WITH s(client, total) AS (SELECT client, SUM(amount) FROM bronze.inv GROUP BY client) "
+        "SELECT c.label, s.total FROM s JOIN bronze.clients c ON c.client = s.client", 755),
+    "a_worked_out_key_with_the_second_one": (
+        "WITH v AS (SELECT CAST(seen_at AS DATE) AS day, 'T1' AS till, COUNT(*) AS n "
+        "FROM bronze.visits GROUP BY 1, 2) SELECT v.n AS visits, t.amount FROM bronze.takings t "
+        "JOIN v ON v.day = t.day AND v.till = t.till ORDER BY 2", 355),
     "km_beside_the_depot": (f"SELECT t.truck, d.depot, t.km {TRUCKS} ORDER BY 1", 119),
 }
 
@@ -154,6 +166,26 @@ WRONG = {
     "key_converted_in_a_step": (
         "WITH c AS (SELECT CAST(code AS INTEGER) AS k, name FROM bronze.codes) "
         "SELECT c.name, s.amount FROM bronze.sales s JOIN c ON c.k = s.number", 510),
+    "key_converted_in_a_grouped_step": (
+        "WITH c AS (SELECT CAST(code AS INTEGER) AS k, name FROM bronze.codes GROUP BY 1, 2) "
+        "SELECT c.name, s.amount FROM bronze.sales s JOIN c ON c.k = s.number", 510),
+    "time_cut_to_a_day_in_a_grouped_step": (
+        "WITH v AS (SELECT CAST(seen_at AS DATE) AS day, guard FROM bronze.visits GROUP BY 1, 2) "
+        "SELECT v.guard, t.amount FROM bronze.takings t JOIN v ON v.day = t.day", 510),
+    "company_total_named_at_the_with": (
+        "WITH s(client, total) AS (SELECT client, amount + (SELECT SUM(amount) FROM bronze.inv) "
+        "FROM bronze.inv) SELECT c.label, s.total FROM s JOIN bronze.clients c "
+        "ON c.client = s.client ORDER BY 2", 3775),
+    "highest_named_at_the_with": (
+        "WITH s(client, top) AS (SELECT client, MAX(amount) FROM bronze.inv GROUP BY client) "
+        "SELECT c.label, s.top FROM s JOIN bronze.clients c ON c.client = s.client", 580),
+    "average_named_at_the_with": (
+        "WITH s(client, mean) AS (SELECT client, CAST(AVG(amount) AS INTEGER) FROM bronze.inv "
+        "GROUP BY client) SELECT c.label, s.mean FROM s JOIN bronze.clients c "
+        "ON c.client = s.client", 377),
+    "pair_compared_in_a_later_left_join": (
+        "SELECT i.amount, p.product FROM bronze.inv i CROSS JOIN bronze.products p "
+        "LEFT JOIN bronze.sales s ON s.id = i.id AND i.client = p.sku", 1510),
     "key_converted_in_where": (
         "SELECT c.name, s.amount FROM bronze.sales s, bronze.codes c "
         "WHERE CAST(c.code AS INTEGER) = s.number", 510),

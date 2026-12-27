@@ -993,7 +993,7 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
     masked = state.rows_masked if state.rows_masked is not None else []
     shown_rows = _compose_rows_preview(masked)
     stats = build_summary_stats(
-        masked, sql=state.sql or "", joined_or_listed=state.joined_or_listed
+        masked, sql=state.sql or ""
     )
     state.messages.append(
         {

@@ -215,7 +215,6 @@ def _result_shape(state: Any) -> dict[str, Any]:
     """What ``addable_columns`` needs to know about where the rows came from."""
     return {
         "sql": str(getattr(state, "sql", "") or ""),
-        "joined_or_listed": bool(getattr(state, "joined_or_listed", False)),
         "adds_once": getattr(state, "adds_once", None),
     }
 
@@ -229,7 +228,6 @@ def unbacked_quantity(
     question: str = "",
     declared: Sequence[Decimal] = (),
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> Decimal | None:
     """First quantity ``list_quantities`` read in ``text`` that the rows do not back."""
@@ -248,7 +246,7 @@ def unbacked_quantity(
     backed_plus_derived = sorted(
         backed
         + derived_row_figures(
-            rows, sql=sql, joined_or_listed=joined_or_listed, adds_once=adds_once
+            rows, sql=sql, adds_once=adds_once
         )
     )
     for value in stated:
@@ -367,7 +365,6 @@ def addable_columns(
     rows: Sequence[Mapping[str, Any]],
     *,
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> set[str]:
     """The result columns whose cells may be added up (REPEAT-TOTAL-01).
@@ -377,10 +374,9 @@ def addable_columns(
     ``_amount_columns``): with no statement, or one that cannot be read, nothing
     is. A column is also refused when a cell is missing or is not a number, when
     every row holds the same figure, when it holds one figure for each value of a
-    label that repeats, when the existing name list refuses it, and when the
-    caller says the rows come from a month join or a labelled list.
+    label that repeats, and when the existing name list refuses it.
     """
-    if joined_or_listed or len(rows) < 2 or not all(isinstance(r, Mapping) for r in rows):
+    if len(rows) < 2 or not all(isinstance(r, Mapping) for r in rows):
         return set()
     cols = list(dict.fromkeys(str(key) for row in rows for key in row))
     cells = {col: [row.get(col) for row in rows] for col in cols}
@@ -389,13 +385,20 @@ def addable_columns(
         for values in cells.values()
         if any(v is not None and _number(v) is None for v in values)
     ]
-    amounts = _amount_columns(sql, cols, adds_once)
-    out: set[str] = set()
+    numbers: dict[str, list[Any]] = {}
     for col in cols:
-        if col not in amounts or not _is_additive_column(col):
-            continue
         nums = [_number(v) for v in cells[col]]
-        if any(n is None for n in nums) or len(set(nums)) == 1:
+        if _is_additive_column(col) and None not in nums and len(set(nums)) > 1:
+            numbers[col] = nums
+
+    def proved(statement: str, col: str) -> bool:
+        # The proof reads the tables, so it is asked only for a column of numbers.
+        return adds_once is not None and col in numbers and adds_once(statement, col)
+
+    amounts = _amount_columns(sql, cols, proved)
+    out: set[str] = set()
+    for col, nums in numbers.items():
+        if col not in amounts:
             continue
         if not any(_one_figure_per_label(nums, label) for label in labels):
             out.add(col)
@@ -456,6 +459,16 @@ def _amount_columns(
     named: dict[str, list[exp.Expression]] = {}
     for alias in tree.find_all(exp.Alias):
         named.setdefault(alias.alias.casefold(), []).append(alias.this)
+    for given in tree.find_all(exp.TableAlias):
+        if not given.columns:
+            continue
+        # WITH s(client, total) AS (...): the names stand outside the step that made them.
+        step = given.parent.this if given.parent is not None else None
+        made = step.selects if isinstance(step, exp.Select) else []
+        if len(made) != len(given.columns) or any(item.is_star for item in made):
+            return set()
+        for column, item in zip(given.columns, made, strict=True):
+            named.setdefault(column.name.casefold(), []).append(item.unalias())
 
     def refuses(node: exp.Expression, seen: set[str]) -> bool:
         if isinstance(node, (exp.Sum, exp.Count)):
@@ -539,7 +552,6 @@ def derived_row_figures(
     rows: Sequence[Mapping[str, Any]],
     *,
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> list[Decimal]:
     """Same-row differences, and the sums of the columns ``addable_columns`` allows."""
@@ -564,7 +576,7 @@ def derived_row_figures(
                         seen.add(cand)
                         out.append(cand)
     for col in addable_columns(
-        rows, sql=sql, joined_or_listed=joined_or_listed, adds_once=adds_once
+        rows, sql=sql, adds_once=adds_once
     ):
         total = sum((_number(row.get(col)) or Decimal(0) for row in rows), Decimal(0))
         if total not in seen:
@@ -1496,7 +1508,6 @@ def build_summary_stats(
     rows: Sequence[Mapping[str, Any]],
     *,
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> dict[str, Any]:
     """Summary statistics computed over the full result set."""
@@ -1522,7 +1533,7 @@ def build_summary_stats(
             label_col = col
             break
     addable = addable_columns(
-        rows, sql=sql, joined_or_listed=joined_or_listed, adds_once=adds_once
+        rows, sql=sql, adds_once=adds_once
     )
     numeric_stats: dict[str, dict[str, Any]] = {}
     categorical_stats: dict[str, dict[str, Any]] = {}
@@ -1607,7 +1618,6 @@ def first_unbacked_literal(
     *,
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> str | None:
     """First numeric literal in ``text`` not supported by rows, stats, or question."""
@@ -1617,7 +1627,7 @@ def first_unbacked_literal(
     stat_figs = summary_stat_figures(rows)
     pct_figs = derived_percent_figures(rows)
     derived = derived_row_figures(
-        rows, sql=sql, joined_or_listed=joined_or_listed, adds_once=adds_once
+        rows, sql=sql, adds_once=adds_once
     )
     figures = sorted(row_figures(rows) + derived + question_literals(question))
     date_years = _date_cell_years(string_source)
@@ -1673,7 +1683,6 @@ def numbers_backed(
     *,
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> bool:
     """True when every numeric literal in ``text`` is supported by rows or the question."""
@@ -1683,7 +1692,6 @@ def numbers_backed(
         question=question,
         masked_rows=masked_rows,
         sql=sql,
-        joined_or_listed=joined_or_listed,
         adds_once=adds_once,
     )
     return bad is None
@@ -2185,7 +2193,6 @@ def format_figures(
     *,
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
     sql: str = "",
-    joined_or_listed: bool = False,
     adds_once: AddsOnce | None = None,
 ) -> str:
     """Rewrite row-backed literals as grouped money. Years, padded codes, and counts stay."""
@@ -2194,7 +2201,7 @@ def format_figures(
     all_rows = [*rows, *(masked_rows or ())]
     spaced = _space_currency(text or "", all_rows)
     derived = derived_row_figures(
-        rows, sql=sql, joined_or_listed=joined_or_listed, adds_once=adds_once
+        rows, sql=sql, adds_once=adds_once
     )
     figures = sorted(row_figures(rows) + derived + question_literals(question))
     asked = question_literals(question)

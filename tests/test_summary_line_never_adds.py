@@ -261,23 +261,6 @@ def test_the_line_dms_writes_ranges_and_never_adds_up(tmp_path: Path) -> None:
     assert "They range over amount overdue from 100 to 700." in text
 
 
-def test_a_month_join_or_labelled_list_adds_up_nothing() -> None:
-    from dms_executor.plain_figures import (
-        addable_columns,
-        build_summary_stats,
-        derived_row_figures,
-    )
-
-    rows = [{"mon": f"2026-{n:02d}", "revenue": n * 10} for n in range(1, 7)]
-    sql = "select mon, revenue from sales"
-    assert addable_columns(rows, sql=sql) == {"revenue"}
-    assert addable_columns(rows, sql=sql, joined_or_listed=True) == set()
-    assert 210 in derived_row_figures(rows, sql=sql)
-    assert 210 not in derived_row_figures(rows, sql=sql, joined_or_listed=True)
-    stats = build_summary_stats(rows, sql=sql, joined_or_listed=True)
-    assert "sum" not in stats["numeric_columns"]["revenue"]
-
-
 @pytest.mark.parametrize(
     ("sql", "may"),
     [
