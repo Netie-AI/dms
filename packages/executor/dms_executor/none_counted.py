@@ -11,7 +11,10 @@ says 0. Found in the statement, then asked of the data, so these stay as they ar
 
 from __future__ import annotations
 
+import contextvars
 import logging
+import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
@@ -21,6 +24,8 @@ from dms_executor.demo_warehouse import SERVING_DIALECT
 
 REASON = "none_counted"
 _KEY = "dms_other_key"
+#: All questions to the data for one statement. After this the answer goes out unchecked.
+BUDGET_S = 5.0
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +34,7 @@ Run = Callable[[str], Sequence[Sequence[Any]]]
 
 def hint(sql: str, dialect: str, run: Run) -> str:
     """What to tell the writer, or '' when no record without a match is counted."""
+    run = _within(run, time.monotonic() + BUDGET_S)
     try:
         root = parse_one(sql, read=dialect or SERVING_DIALECT)
         for select in root.find_all(exp.Select):
@@ -39,8 +45,40 @@ def hint(sql: str, dialect: str, run: Run) -> str:
                     if _wrong(root, joined, outer, other, key, own, dialect, run):
                         return _words(other, key, own)
     except Exception as exc:  # noqa: BLE001 - the other checks still stand
-        log.info("none_counted could not check: %s", type(exc).__name__)
+        late = isinstance(exc, TimeoutError) or "timeout" in str(exc)
+        log.warning(
+            "%s error=%s", "none_counted_timeout" if late else "none_counted_unchecked",
+            type(exc).__name__,
+        )
     return ""
+
+
+def _within(run: Run, until: float) -> Run:
+    """``run``, not waited for after ``until``. Its own statement limit then stops it."""
+
+    def asked(sql: str) -> Sequence[Sequence[Any]]:
+        got: list[Any] = []
+        here = contextvars.copy_context()
+
+        def read() -> None:
+            try:
+                got.append(here.run(run, sql))
+            except Exception as exc:  # noqa: BLE001 - handed over to the waiting side
+                got.append(exc)
+
+        left = until - time.monotonic()
+        if left > 0:
+            worker = threading.Thread(target=read, name="none-counted", daemon=True)
+            worker.start()
+            worker.join(left)
+        if not got:
+            raise TimeoutError("none_counted_budget")
+        if isinstance(got[0], Exception):
+            raise got[0]
+        rows: Sequence[Sequence[Any]] = got[0]
+        return rows
+
+    return asked
 
 
 def _words(other: exp.Expression, key: exp.Column, own: exp.Column | None) -> str:

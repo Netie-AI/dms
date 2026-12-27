@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -170,6 +171,9 @@ def test_nothing_is_never_counted_as_one(tmp_path: Path, name: str) -> None:
     env, told = _run(tmp_path, WRONG[name])
     assert env["abstained"] is True and env["rows"] == [] and env["values"] == []
     assert "Boron" not in env["text"] and "5" not in env["text"], env["text"]
+    # The advice is for the model. The person reads no name out of its statement.
+    for word in ("COUNT", "JOIN", "none_counted", "supplier_id", "sales_orders", "order_id"):
+        assert word not in env["text"], env["text"]
     assert any("none_counted" in t and "never COUNT(*)" in t for t in told), told
 
 
@@ -239,7 +243,9 @@ def test_a_calendar_month_without_an_order_is_not_one_order() -> None:
     con.close()
 
 
-def test_a_check_that_cannot_ask_the_data_changes_nothing() -> None:
+def test_a_check_that_cannot_ask_the_data_changes_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     from dms_executor import none_counted
 
     def down(_sql: str) -> Any:
@@ -247,6 +253,48 @@ def test_a_check_that_cannot_ask_the_data_changes_nothing() -> None:
 
     assert none_counted.hint(WRONG["all_open_orders"], "duckdb", down) == ""
     assert none_counted.hint("not sql at all (", "duckdb", down) == ""
+    assert "none_counted_unchecked" in caplog.text and "timeout" not in caplog.text
+
+
+def test_a_slow_check_is_not_waited_for_and_says_so_in_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The answer goes out as it does today, and the log holds a reason of its own."""
+    from dms_executor import none_counted, plain_path
+
+    def slow(_state: Any, _sql: str) -> Any:
+        time.sleep(3)
+        return []
+
+    monkeypatch.setattr(none_counted, "BUDGET_S", 0.3)
+    monkeypatch.setattr(plain_path, "_probe", slow)
+    start = time.monotonic()
+    none_counted.hint(WRONG["all_open_orders"], "duckdb", lambda q: slow(None, q))
+    assert time.monotonic() - start < 2
+    env, _told = _run(tmp_path, WRONG["all_open_orders"])
+    assert "none_counted_timeout" in caplog.text
+    assert env["abstained"] is False and [r["n"] for r in env["rows"]] == [5]
+    assert "5" in env["text"]
+
+
+def test_with_two_joined_tables_the_hint_names_the_one_without_a_match() -> None:
+    """Every supplier has several bills. Only the second table, the orders, misses one."""
+    from dms_executor import none_counted
+
+    con = duckdb.connect()
+    con.execute("CREATE TABLE sup (id VARCHAR); INSERT INTO sup VALUES ('S1'), ('S2')")
+    con.execute("CREATE TABLE bills (sup_id VARCHAR); CREATE TABLE orders (sup_ref VARCHAR)")
+    con.execute("INSERT INTO bills VALUES ('S1'), ('S1'), ('S2'), ('S2')")
+    con.execute("INSERT INTO orders VALUES ('S1'), ('S1')")
+    told = none_counted.hint(
+        "SELECT s.id, COUNT(*) AS n FROM sup s LEFT JOIN bills b ON b.sup_id = s.id "
+        "LEFT JOIN orders o ON o.sup_ref = s.id GROUP BY s.id",
+        "duckdb",
+        lambda q: con.execute(q).fetchall(),
+    )
+    con.close()
+    assert "nothing in orders" in told and "COUNT(o.sup_ref)" in told, told
+    assert "bills" not in told and "b.sup_id" not in told, told
 
 
 def test_the_prompt_asks_for_the_key_and_not_the_star() -> None:
