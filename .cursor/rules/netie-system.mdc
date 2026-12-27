@@ -38,11 +38,23 @@ Ticket Runner (execute). Spec: `D:\Netie\Internal\Agents\AGENT_SYSTEM.md`.
 rules do not override it. Only subagent fan-out is pinned: in Cursor use **Grok 4.5 high**
 for hard work or **Composer 2.5** for routine.
 
-## File law - five files per repo, no sixth
+## Log it, then fix the cause (DR-0005)
+
+A bug outside your task gets one line in `BUGS.md`, then you carry on. No quick fix.
+
+- Third open line with one cause, or a cause that came back after a fix: open one ticket and
+  fix it once at the root, with a test or lint that fails without the fix.
+- Fix at once instead: a bug in your own change, one that blocks you, lost data, or a wrong
+  figure a customer sees.
+- Security holes and customer data never go in the file. Tell the founder.
+- Say "pre-existing" only after running the old code and seeing it fail there.
+
+## File law - six files per repo, no seventh
 
 `CLAUDE.md` (law) - `docs/ACTIVE.md` (map) - `STATUS.md` (state, <=60 lines) -
 `CHANGELOG.md` (history, append-only) - `PARKING_LOT.md` (deferred, every entry carries an
-unlock condition). Decisions go in `docs/decisions/DR-NNNN-*.md`.
+unlock condition) - `BUGS.md` (bugs seen, not yet fixed). Decisions go in
+`docs/decisions/DR-NNNN-*.md`.
 
 No per-agent files. No per-session files - the answer to "what filename do I store this
 session in" is: none, update `STATUS.md`. No dates in filenames outside an archive. IDs

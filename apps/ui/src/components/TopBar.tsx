@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { NavIcon } from "@/components/NavIcon";
 import { useSession } from "@/components/SignInGate";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
 import { ceoSafeHref, type ProductMode } from "@/lib/productMode";
+import { emitGuide } from "@/lib/studioGuide";
 import { phoneNavTarget, useFocusHandoff } from "@/lib/useFocusHandoff";
 import type { AppRole } from "@/lib/types";
 
@@ -35,6 +36,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
   const toggle = useRef<HTMLButtonElement | null>(null);
   useFocusHandoff((lost) => (lost === toggle.current ? phoneNavTarget(null) : null));
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [newOpen, setNewOpen] = useState(false);
   const newMenu = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -75,6 +77,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       </label>
       <select
         id="space-switcher"
+        data-tour="space"
         value={activeSpaceId ?? ""}
         onChange={(e) =>
           setActiveSpaceId(e.target.value === "" ? null : e.target.value)
@@ -215,6 +218,22 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         <NavIcon id="library" size={16} />
         <span className="hidden sm:inline">Library</span>
       </Link>
+
+      {productMode === "graphite" || pathname === "/studio" ? (
+        <button
+          type="button"
+          data-testid="studio-guide-replay"
+          className="flex h-11 shrink-0 items-center border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] lg:h-8"
+          aria-label="Replay Studio guide"
+          title="Replay the Studio intro and tour"
+          onClick={() => {
+            emitGuide("intro");
+            if (pathname !== "/studio") navigate("/studio");
+          }}
+        >
+          Guide
+        </button>
+      ) : null}
 
       <div className="mx-auto hidden flex-1 lg:block" />
 
