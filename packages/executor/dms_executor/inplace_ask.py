@@ -492,6 +492,9 @@ def run_inplace_ask(
     )
     # DMS_COMPANY_RULES=1: the Space's approved rules, as on the plain path. Off: None.
     rules = company_rules.begin(question, space_id=space_id)
+    if rules is not None and rules.unreadable:
+        env = company_rules.unreadable_envelope(question, space_id=space_id, session_id=session_id)
+        return _pack_result(env, started=started, cost=0.0, turns=0)
     content = company_rules.with_block(content, rules)
     messages: list[dict[str, Any]] = [
         _system_message(mapped["prefix"]),
@@ -515,6 +518,9 @@ def run_inplace_ask(
     try:
         cost = _run_loop(state, caller)
         if state.rows and state.denied_source is None:
+            cost += company_rules.check_and_tell(
+                rules, state.sql, caller, state.messages, timeout=model_call_s()
+            )
             can_skip = (
                 skip_compose_enabled()
                 and state.tool_turns > 0

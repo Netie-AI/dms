@@ -365,6 +365,9 @@ def run_plain(
     content = _with_earlier(content, question, grants, session_id, space_id)
     # DMS_COMPANY_RULES=1: approved rules of this Space, as data. Off: None, unchanged.
     rules = company_rules.begin(question, space_id=space_id)
+    if rules is not None and rules.unreadable:
+        env = company_rules.unreadable_envelope(question, space_id=space_id, session_id=session_id)
+        return _finish(env, started=started, cost=0.0)
     content = company_rules.with_block(content, rules)
     chosen = _PICKED.get()
     if chosen:
@@ -425,6 +428,10 @@ def run_plain(
                 state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
         if state.rows:
+            # DMS_COMPANY_RULES: which sent rule the executed SQL applies. Off: no call.
+            cost += company_rules.check_and_tell(
+                rules, state.sql, caller, state.messages, timeout=model_call_s()
+            )
             with _stage("check") as checked:
                 can_skip = (
                     skip_compose_enabled(skip_compose)
