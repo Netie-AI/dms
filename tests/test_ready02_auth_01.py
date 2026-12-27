@@ -108,7 +108,7 @@ def sso(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
     app = create_app()
     _allow_login(monkeypatch)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
     clear_for_tests()
     reset_for_tests()
@@ -437,7 +437,7 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
 
     auth.set_secret_loader(lambda ref: _SECRET)
     def _cb(name: str) -> str:
-        return f"http://testserver/v1/auth/oidc/{name}/callback"
+        return f"http://127.0.0.1/v1/auth/oidc/{name}/callback"
 
     entra = sso.get(
         "/v1/auth/oidc/entra/start",

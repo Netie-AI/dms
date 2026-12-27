@@ -16,12 +16,12 @@ Client secrets come from ``DMS_OIDC_<PROVIDER>_CLIENT_SECRET`` or an OpenVault
 Authorize uses PKCE S256, ``state``, and ``nonce``. The callback requires the
 HttpOnly ``dms_oidc_state`` cookie. Redirect URIs are the allowlist when
 ``DMS_OIDC_REDIRECT_URIS`` is set, else only this request's same-origin
-callback.
+callback. Plain ``http://`` without an allowlist is loopback only.
 
 Guest demo (``DMS_GUEST_DEMO_ENABLED=1``, off otherwise) mints a short-lived
 viewer session pinned to ``DMS_GUEST_DEMO_SPACE_ID``. Each call gets its own
 ephemeral user. It cannot open another Space, admin, gov, connect, audit,
-export, or key routes.
+export, feedback, runs, or key routes.
 """
 
 from __future__ import annotations
@@ -77,8 +77,11 @@ _GUEST_DENIED_PREFIXES = (
     "/keys",
     "/v1/keys",
     "/v1/audit",
+    "/v1/feedback",
+    "/v1/runs",
 )
 _GUEST_DENIED_STARTS = ("/v1/chat/export",)
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 _ROLE_RANK = {"viewer": 0, "analyst": 1, "steward": 2, "admin": 3}
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -662,6 +665,13 @@ def _origin_port(scheme: str, port: int | None) -> int:
     return 443 if scheme == "https" else 80
 
 
+def _http_loopback_ok(scheme: str, host: str) -> bool:
+    """Plain HTTP without an allowlist is loopback only. HTTPS may use any host."""
+    if scheme != "http":
+        return True
+    return host in _LOOPBACK_HOSTS
+
+
 def _request_origin(request: Request) -> tuple[str, str, int]:
     """Scheme, host, port of this request. ``X-Forwarded-Proto: https`` upgrades scheme."""
     forwarded = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0]
@@ -701,6 +711,8 @@ def _redirect_ok(url: str, *, request: Request, provider: str) -> bool:
         _origin_port(parts.scheme, parts.port),
     )
     if got != _request_origin(request):
+        return False
+    if not _http_loopback_ok(got[0], got[1]):
         return False
     return _callback_path_ok(parts.path, provider)
 

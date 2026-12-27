@@ -44,7 +44,7 @@ def sso(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
     app = create_app()
     _allow_login(monkeypatch)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
     clear_for_tests()
     reset_for_tests()
@@ -287,7 +287,7 @@ def test_oidc_env_secret_without_cred_ref(sso: TestClient, monkeypatch: pytest.M
     monkeypatch.delenv("DMS_OIDC_GOOGLE_CRED_REF", raising=False)
     start = sso.get(
         "/v1/auth/oidc/google/start",
-        params={"redirect_uri": "http://testserver/api/v1/auth/oidc/google/callback"},
+        params={"redirect_uri": "http://127.0.0.1/api/v1/auth/oidc/google/callback"},
         follow_redirects=False,
     )
     assert start.status_code == 302, start.text
@@ -361,7 +361,7 @@ def test_oidc_callback_without_state_cookie_is_rejected(
     monkeypatch.setenv("DMS_OIDC_GOOGLE_CLIENT_SECRET", _SECRET)
     start = sso.get(
         "/v1/auth/oidc/google/start",
-        params={"redirect_uri": "http://testserver/v1/auth/oidc/google/callback"},
+        params={"redirect_uri": "http://127.0.0.1/v1/auth/oidc/google/callback"},
         follow_redirects=False,
     )
     assert start.status_code == 302, start.text
@@ -391,7 +391,7 @@ def test_oidc_redirect_refuses_evil_https_when_allowlist_unset(
     assert _code(stolen) == "oidc_redirect_rejected"
     same = sso.get(
         "/v1/auth/oidc/google/start",
-        params={"redirect_uri": "http://testserver/v1/auth/oidc/google/callback"},
+        params={"redirect_uri": "http://127.0.0.1/v1/auth/oidc/google/callback"},
         follow_redirects=False,
     )
     assert same.status_code == 302
@@ -474,3 +474,36 @@ def test_guest_cannot_export_audit_or_chat(guest: TestClient) -> None:
     bi = guest.post("/v1/chat/export.bi", headers=headers, json={"envelope": {}})
     assert bi.status_code == 403
     assert _code(bi) == "guest_demo_forbidden"
+
+
+def test_guest_cannot_read_feedback_or_runs(guest: TestClient) -> None:
+    token = _guest_token(guest)
+    headers = _auth(token)
+    feedback = guest.get("/v1/feedback/audit", headers=headers)
+    assert feedback.status_code == 403, feedback.text
+    assert _code(feedback) == "guest_demo_forbidden"
+    runs = guest.get("/v1/runs", params={"space_id": _FINANCE}, headers=headers)
+    assert runs.status_code == 403, runs.text
+    assert _code(runs) == "guest_demo_forbidden"
+
+
+def test_oidc_http_redirect_rejects_spoofed_non_loopback_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DMS_SSO", "1")
+    monkeypatch.setenv("DMS_OIDC_GOOGLE_CLIENT_ID", "unit-test-client")
+    monkeypatch.setenv("DMS_OIDC_GOOGLE_CLIENT_SECRET", _SECRET)
+    monkeypatch.delenv("DMS_OIDC_REDIRECT_URIS", raising=False)
+    reset_for_tests()
+    from dms_api.app import create_app
+
+    _allow_login(monkeypatch)
+    with TestClient(create_app(), base_url="http://evil.example") as client:
+        stolen = client.get(
+            "/v1/auth/oidc/google/start",
+            params={"redirect_uri": "http://evil.example/v1/auth/oidc/google/callback"},
+            follow_redirects=False,
+        )
+    assert stolen.status_code == 400
+    assert _code(stolen) == "oidc_redirect_rejected"
+    reset_for_tests()
