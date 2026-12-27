@@ -67,6 +67,7 @@ from dms_executor.plain_path import (
     _learned_examples,
     _Loop,
     _mask_cell,
+    _none_counted,
     _note_model,
     _note_plain_stage,
     _ontology_text,
@@ -841,6 +842,14 @@ def _handle_run_sql(
         said = _tell_once(state, key, notices(res.sql_used, _space_source(state.catalog)))
         if said:
             return said, True, False
+        nothing_there = _none_counted(
+            state,
+            res.sql_used,
+            key,
+            lambda q: [list(dict(r).values()) for r in execute_space_sql(q, state.catalog).rows],
+        )
+        if nothing_there:
+            return nothing_there
 
     # If the query reads from the Space's own People-Aware Data Map tables, allow
     # directory colleague names/channels to unmask on the served envelope.
