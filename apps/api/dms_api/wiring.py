@@ -337,6 +337,51 @@ def list_space_knowledge(*, space_id: str) -> list[dict[str, Any]]:
     return dms_executor.list_space_knowledge_notes(space_id=space_id)
 
 
+# DMS_COMPANY_RULES: company rules read from Word and PDF files.
+def propose_company_rules(
+    *, space_id: str, filename: str, data: bytes, actor: str
+) -> dict[str, Any]:
+    return dms_executor.company_rules.propose_from_document(
+        space_id=space_id, filename=filename, data=data, actor=actor
+    )
+
+
+def company_rule_error(code: str, filename: str) -> Any:
+    return dms_executor.company_rules.RuleDocError(code, filename)
+
+
+def list_company_rules(
+    *, space_id: str, include_ended: bool, limit: int, offset: int
+) -> dict[str, Any]:
+    return dms_executor.company_rules.list_rules(
+        space_id=space_id, include_ended=include_ended, limit=limit, offset=offset
+    )
+
+
+def approve_company_rule(*, rule_id: str, actor: str) -> dict[str, Any]:
+    return dms_executor.company_rules.approve_rule(rule_id=rule_id, actor=actor)
+
+
+def withdraw_company_rule(*, rule_id: str, actor: str) -> dict[str, Any]:
+    return dms_executor.company_rules.withdraw_rule(rule_id=rule_id, actor=actor)
+
+
+def revise_company_rule(
+    *, rule_id: str, quote: str, passage: int | None, actor: str
+) -> dict[str, Any]:
+    return dms_executor.company_rules.revise_rule(
+        rule_id=rule_id, quote=quote, passage=passage, actor=actor
+    )
+
+
+def company_rule_document_passages(*, doc_id: str, space_id: str) -> dict[str, Any]:
+    return dms_executor.company_rules.document_passages(doc_id=doc_id, space_id=space_id)
+
+
+def company_rule_document_file(*, doc_id: str, space_id: str) -> tuple[str, str, bytes]:
+    return dms_executor.company_rules.document_file(doc_id=doc_id, space_id=space_id)
+
+
 def preview_adjusted_sql(*, space_id: str, sql: str) -> dict[str, Any]:
     return dms_executor.preview_adjusted_sql(
         space_id=space_id,

@@ -70,6 +70,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    company_rules,
     onto_struct,
     parse_coverage,
     personal_output,
@@ -257,6 +258,8 @@ def take_plain(
 _PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
 #: The card this reading came from named the cells its figure leaves out (dms#947).
 _LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
+#: DMS_COMPANY_RULES: this ask's prompt carries quoted document text (egress ``docs``).
+_DOCS_SENT: ContextVar[bool] = ContextVar("plain_docs_sent", default=False)
 
 
 @contextmanager
@@ -362,6 +365,9 @@ def run_plain(
         mapped=mapped,
     )
     content = _with_earlier(content, question, grants, session_id, space_id)
+    # DMS_COMPANY_RULES=1: approved rules of this Space, as data. Off: None, unchanged.
+    rules = company_rules.begin(question, space_id=space_id)
+    content = company_rules.with_block(content, rules)
     chosen = _PICKED.get()
     if chosen:
         content = (
@@ -384,6 +390,8 @@ def run_plain(
     state.judge_chat = caller
     state.picked = chosen[0] if chosen else ""
     state.may_leave_out = bool(chosen) and _LEAVES_OUT.get()
+    state.rules = rules
+    docs_sent = _DOCS_SENT.set(True) if rules is not None and rules.sent else None
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -418,13 +426,15 @@ def run_plain(
                 state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
         if state.rows:
-            can_skip = (
-                skip_compose_enabled(skip_compose)
-                and (state.tool_turns > 0 or skip_compose is True)
-                and _try_deterministic_compose(state)
-            )
-            if not can_skip:
-                cost += _compose(state, caller)
+            with _stage("check") as checked:
+                can_skip = (
+                    skip_compose_enabled(skip_compose)
+                    and (state.tool_turns > 0 or skip_compose is True)
+                    and _try_deterministic_compose(state)
+                )
+                if not can_skip:
+                    cost += _compose(state, caller)
+                checked["ok"] = not state.failed
         elif state.ungranted:
             state.ask_back = True
         elif not state.about:
@@ -443,8 +453,12 @@ def run_plain(
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
+    finally:
+        if docs_sent is not None:
+            _DOCS_SENT.reset(docs_sent)
     cost += state.judge_cost
     env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
+    company_rules.stamp(env, rules)
     _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -520,10 +534,10 @@ def ov_chat(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    egress = Egress(
-        role=ROLE,
-        sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
-    )
+    sends = {Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}
+    if _DOCS_SENT.get():
+        sends.add(Sends.DOCS)
+    egress = Egress(role=ROLE, sends=frozenset(sends))
     if deadline is None and default_wait_s is None:
         reply = post_chat(body, egress=egress, upstream_s=timeout)
     else:
@@ -738,6 +752,30 @@ def _note_plain_stage(stage: str, status: str) -> None:
     from dms_core.ask_stream import note_stage
 
     note_stage(stage, status)
+
+
+#: DMS_PLAIN_STAGES=1 (digit 1 only, default off): the plain path emits ``write``
+#: around each model turn, ``run`` around each database run, and ``check`` around
+#: the answer check. Off, the events are as before.
+STAGES_FLAG = "DMS_PLAIN_STAGES"
+
+
+def stages_enabled() -> bool:
+    return os.environ.get(STAGES_FLAG, "").strip() == "1"
+
+
+@contextmanager
+def _stage(name: str) -> Iterator[dict[str, bool]]:
+    """One real stage: started when the work starts, closed when it ends, also on Stop."""
+    if not stages_enabled():
+        yield {"ok": True}
+        return
+    from dms_core.ask_stream import stage_span
+
+    from dms_executor.lake_registry import ask_disconnected
+
+    with stage_span(name, stopped=ask_disconnected) as mark:
+        yield mark
 
 
 def _fall_through(started: float, miss: str) -> dict[str, Any]:
@@ -1356,6 +1394,8 @@ class _Loop:
         self.repeated = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
+        #: DMS_COMPANY_RULES: the rules sent on this ask and the ones cited. None when off.
+        self.rules: company_rules.AskRules | None = None
         if personal_output.enabled():
             # DMS_PII_BY_DATA: the prompt's sample tokens are never turned back into values.
             # ``withhold`` gives back the ones in an output this asker may see.
@@ -1416,8 +1456,10 @@ def _say_why(env: dict[str, Any], state: _Loop) -> None:
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
+    tools += company_rules.loop_tools(state.rules)
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=model_call_s())
+        with _stage("write"):
+            reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
@@ -1516,6 +1558,13 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
         return json.dumps({"ok": True}), False, True
     if name == "list_spellings":
         return _list_spellings(state, args)
+    if name == "rules_disagree" and state.rules is not None:
+        disagree = company_rules.on_disagree(state.rules, args)
+        if disagree is None:
+            body = {"error": "rule_ids_not_sent: name two ids from <company_rules>"}
+            return json.dumps(body), True, False
+        state.asked = disagree
+        return json.dumps({"asked": True}), False, True
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -1894,18 +1943,20 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         )
         if told:
             return told, True, False
-    try:
-        # A peek's rows are never served, so nothing could ever fetch a stored copy.
-        result, err = _execute(
-            state.mapped["path"],
-            state.mapped["dialect"],
-            statement,
-            # DMS_PII_BY_DATA stores the rows after the personal outputs are withheld.
-            store=not peek and not by_data,
-        )
-    except Exception as exc:  # noqa: BLE001
-        err = database_error(exc, statement, state.mapped["dialect"])
-        result = None
+    with _stage("run") as ran:
+        try:
+            # A peek's rows are never served, so nothing could ever fetch a stored copy.
+            result, err = _execute(
+                state.mapped["path"],
+                state.mapped["dialect"],
+                statement,
+                # DMS_PII_BY_DATA stores the rows after the personal outputs are withheld.
+                store=not peek and not by_data,
+            )
+        except Exception as exc:  # noqa: BLE001
+            err = database_error(exc, statement, state.mapped["dialect"])
+            result = None
+        ran["ok"] = not err and result is not None
     state.executes += 1
     if err or result is None:
         state.sql_failures += 1
@@ -2191,7 +2242,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
             ),
         }
     )
-    reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+    reply = chat(state.messages, tools=_answer_tools(state), timeout=model_call_s())
     _note_model(state, reply)
     if answer_declared.on_answer(state, reply):
         return _cost(reply)
@@ -2216,7 +2267,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
         }
     )
     try:
-        repair = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+        repair = chat(state.messages, tools=_answer_tools(state), timeout=model_call_s())
     except Exception:  # noqa: BLE001 - keep first_fail so recover sees what failed
         state.failed = first_fail
         return _cost(reply) + spent
@@ -2248,6 +2299,17 @@ def _apply_answer(state: _Loop, reply: Mapping[str, Any]) -> None:
     state.explanation = masker.unmask(state.explanation_src)
     state.chart_hint = masker.unmask(state.chart_src)
     state.caveats = masker.unmask(state.caveats_src)
+    rules = getattr(state, "rules", None)
+    if rules is not None:
+        for call in _tool_calls(reply):
+            if call["name"] == "return_answer":
+                company_rules.note_answer(rules, call["args"])
+                break
+
+
+def _answer_tools(state: _Loop) -> list[dict[str, Any]]:
+    """``return_answer``, with ``rules_used`` only when company rules were sent."""
+    return company_rules.answer_tools(_answer_tool(), getattr(state, "rules", None))
 
 
 def _answer_ok(state: _Loop) -> bool:
