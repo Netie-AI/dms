@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 
 import pytest
-
 from dms_executor.plain_figures import first_unbacked_literal
 
 ASKED = "What were total sales by month for the last 6 months?"

@@ -103,7 +103,8 @@ def test_an_iso_month_text_cell_backs_the_named_month() -> None:
         ("August 2026: RM 7,003.50.", "7,003.50"),
         ("Julai 2026: RM 6,890.75.", "6,890.75"),
         ("Sales were 7,100.00 in September 2026.", "7,100.00"),
-        ("2026-10: 7,100.00 and 2026-11: 6,400.10.", "6,400.10"),
+        # both are swapped; the first is refused (DATE-WRITINGS-02)
+        ("2026-10: 7,100.00 and 2026-11: 6,400.10.", "7,100.00"),
     ],
 )
 def test_a_wrong_date_amount_or_pairing_is_still_refused(form: str, text: str, bad: str) -> None:

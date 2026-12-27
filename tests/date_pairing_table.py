@@ -157,7 +157,7 @@ REVIEW: tuple[Case, ...] = (
     )),
     *_cases(C, True, "true: A B shown, C refused", (
         "Acme has the highest sales at RM 90,210.40, and the most recent order came on 2026-12-20.",
-        "The most recent order was on 2026-12-20, and the largest customer is Acme at RM 90,210.40.",
+        "The most recent order was on 2026-12-20, and the largest customer is Acme at RM 90,210.40.",  # noqa: E501
     )),
     *_cases(M, True, "true: A B shown, C refused", (
         "Q1 2026 and Q2 2026 are not in this result.",
@@ -181,7 +181,7 @@ REVIEW: tuple[Case, ...] = (
         "2026年8月为 187,320.10，低于上个月的 201,075.41。",
     )),
     *_cases(C, True, "true: B shown, A C refused", (
-        "Acme has the highest sales at RM 90,210.40, and the most recent order came on 20 December 2026.",
+        "Acme has the highest sales at RM 90,210.40, and the most recent order came on 20 December 2026.",  # noqa: E501
     )),
     *_cases(MLY, True, "true: B shown, A C refused", (
         "July 2026 was 201,075.41, up from 180,400.35 a year earlier.",
@@ -254,12 +254,12 @@ S, L = "stock", "late"
 OWN: tuple[Case, ...] = (
     *_cases(C, True, "own true", (
         "Beta Trading placed the most recent order, on 2026-12-20.",
-        "Acme Sdn Bhd is the largest customer at RM 90,210.40; its last order was on 28 November 2026.",
+        "Acme Sdn Bhd is the largest customer at RM 90,210.40; its last order was on 28 November 2026.",  # noqa: E501
         "Citra Foods last ordered on 5 December 2026 and has bought RM 41,900.00 in total.",
         "华联超市 last ordered on 2026-09-30, with sales of RM 28,305.90.",
         "The five customers bought RM 248,015.25 in total.",
         "Delima Mart's last order was in October 2026, the oldest of the five.",
-        "The most recent order came on 20 December 2026, from Beta Trading, which has RM 75,118.30 in sales.",
+        "The most recent order came on 20 December 2026, from Beta Trading, which has RM 75,118.30 in sales.",  # noqa: E501
     )),
     *_cases(S, True, "own true", (
         "SKU-ALPHA held 1,240 units at the end of July 2026.",
@@ -354,7 +354,8 @@ def main(argv: Sequence[str]) -> int:
     for i, arg in enumerate(argv):
         if arg == "--other":
             name, path = argv[i + 1].split("=", 1)
-            columns.append((name, _load(Path(path), f"plain_figures_{name}").first_unbacked_literal))
+            other = _load(Path(path), f"plain_figures_{name}")
+            columns.append((name, other.first_unbacked_literal))
     columns.append(("branch", branch))
     for title, cases in (("review", REVIEW), ("own", OWN)):
         n_true = sum(c.true for c in cases)
