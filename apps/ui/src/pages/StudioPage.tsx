@@ -17,6 +17,7 @@ import { ActionConnectorsPanel } from "@/components/studio/ActionConnectorsPanel
 import { SkillRunnerPanel } from "@/components/studio/SkillRunnerPanel";
 import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
+import { emitGuide } from "@/lib/studioGuide";
 import { chatVisibilityLine, fileNote, isRefused, shapeLabel } from "@/lib/receiptLines";
 import { lgMedia } from "@/lib/viewport";
 import {
@@ -398,6 +399,15 @@ export function StudioPage() {
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
+            data-testid="studio-guide-open"
+            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-sm font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+            aria-label="Replay Studio guide"
+            onClick={() => emitGuide("intro")}
+          >
+            Guide
+          </button>
+          <button
+            type="button"
             title="Upload a whole folder, including nested workbooks"
             disabled={busy}
             onClick={() => folderInput.current?.click()}
@@ -418,13 +428,17 @@ export function StudioPage() {
         </div>
       </div>
 
-      <CreateSurface spaceId={activeSpaceId} />
-      <ForecastActionPanel spaceId={activeSpaceId} seeds={seedsFromMessages(messages)} />
-      <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
-      <CreateAppPanel spaceId={activeSpaceId} />
-      <ActionConnectorsPanel />
-      <SkillsGate />
-      <SkillRunnerPanel spaceId={activeSpaceId} />
+      <div id="studio-guide-slot" data-testid="studio-guide-slot" />
+
+      <div data-testid="studio-create" data-tour="create">
+        <CreateSurface spaceId={activeSpaceId} />
+        <ForecastActionPanel spaceId={activeSpaceId} seeds={seedsFromMessages(messages)} />
+        <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
+        <CreateAppPanel spaceId={activeSpaceId} />
+        <ActionConnectorsPanel />
+        <SkillsGate />
+        <SkillRunnerPanel spaceId={activeSpaceId} />
+      </div>
       <GovConsole />
       <CatalogPanel />
 
@@ -546,6 +560,7 @@ export function StudioPage() {
           <div
             id="connector"
             data-testid="studio-sql-source"
+            data-tour="connect"
             className="max-lg:mt-4 lg:col-span-2 lg:row-start-2"
           >
             {sourcesPage ? (
@@ -596,7 +611,11 @@ export function StudioPage() {
 
       <PeopleMapPanel spaceId={activeSpaceId} />
 
-      <div className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
+      <div
+        className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4"
+        data-tour="sql"
+        data-testid="studio-certified"
+      >
         <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
           Certified question
         </p>

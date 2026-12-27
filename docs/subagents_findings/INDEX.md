@@ -11,6 +11,8 @@ This index still names them. November rows stay in this directory.
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
 | 2026-12-18 | action-connectors-nl110 | DMS_ACTION_CONNECTORS, policy gate, spend cap, audit receipt, ov_chat | Default-off generic JSON connectors; nested spend fail-closed; four-eyes manager; durable JSONL; live POST needs OpenVault + HTTPS/loopback. Not PASS. | `2026-12-18_action-connectors-nl110.md` |
+| 2026-12-27 | studio-onboarding-tour | studio, onboarding, pipeline intro, spotlight tour, localStorage, prefers-reduced-motion | Studio first-run walkthrough preview (connect -> schema -> ask -> export) plus spotlight tour on real anchors. Live Space line only. Replay from Guide. UI only. | `2026-12-27_studio-onboarding-tour.md` |
+
 | 2026-12-27 | sqlserver-odbc-image | sqlserver, pyodbc, msodbcsql18, ACCEPT_EULA, Dockerfile, inplace TLS, guest trial | API image installs msodbcsql18 + unixodbc + pyodbc; dms-executor pins pyodbc like PyMySQL; live TLS follows settings.tls. Not PASS. | `2026-12-27_sqlserver-odbc-image.md` |
 
 | 2026-12-26 | union-all-column-order | UNION ALL, SELECT *, column order, BY NAME, ingest grouping, 460, 1120 | Positional UNION ALL SELECT * mixed columns when monthly files shared names in a different order (460 vs 1120). Group by sorted name set, project by name, rewrite star unions to UNION ALL BY NAME. | `2026-12-26_union-all-column-order.md` |
