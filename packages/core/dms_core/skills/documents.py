@@ -1,12 +1,17 @@
 """Upload PDF, DOCX, or Markdown. Chunk it. Embed only through a caller-supplied
 OpenVault embedder. Citations are short excerpts, not the file.
+
+``read_passages`` keeps where each passage sits: the PDF page, or the Word
+heading it falls under, and a Word table row as its own passage. Company rules
+(``DMS_COMPANY_RULES``) cite that place.
 """
 
 from __future__ import annotations
 
 import io
 import zipfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from xml.etree import ElementTree
 
 from dms_core.skills.errors import SkillError
@@ -73,6 +78,164 @@ def _docx(data: bytes) -> str:
     except ElementTree.ParseError as exc:
         raise SkillError("docx_unreadable") from exc
     return " ".join(node.text or "" for node in root.iter(_W_T))
+
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+#: An encrypted Office file is an OLE compound file, not a zip.
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+#: Company rules read whole handbooks. Swap: an object-store stream reader.
+RULE_DOC_MAX = 50_000_000
+_RULE_DOCX_XML_MAX = 64_000_000
+
+
+@dataclass(frozen=True)
+class Passage:
+    """One paragraph or table row, and where it sits in its file."""
+
+    text: str
+    page: int | None
+    section: str
+    kind: str  # "paragraph" or "table_row"
+    table: int | None = None
+    row: int | None = None
+
+    def place(self) -> str:
+        """Plain words for where this passage is: page, section, table row."""
+        bits: list[str] = []
+        if self.page is not None:
+            bits.append(f"page {self.page}")
+        if self.section:
+            bits.append(f"section “{self.section}”")
+        if self.kind == "table_row" and self.table is not None and self.row is not None:
+            bits.append(f"table {self.table}, row {self.row}")
+        return ", ".join(bits) or "start of the file"
+
+
+def read_passages(
+    filename: str, data: bytes, *, max_bytes: int = RULE_DOC_MAX
+) -> tuple[list[Passage], int | None]:
+    """Passages in reading order, and the PDF page count (None for Word).
+
+    Raises ``SkillError`` with ``document_type``, ``document_too_large``,
+    ``document_password``, ``document_no_text`` or ``document_unreadable``.
+    """
+    if len(data) > max_bytes:
+        raise SkillError("document_too_large")
+    suffix = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if suffix == "pdf":
+        passages, pages = _pdf_passages(data)
+    elif suffix == "docx":
+        passages, pages = _docx_passages(data), None
+    else:
+        raise SkillError("document_type")
+    if not passages:
+        raise SkillError("document_no_text")
+    return passages, pages
+
+
+def _pdf_passages(data: bytes) -> tuple[list[Passage], int]:
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        raise SkillError("pdf_reader_missing") from exc
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception as exc:
+        raise SkillError("document_unreadable") from exc
+    if reader.is_encrypted:
+        # An owner-only password still opens with an empty user password.
+        try:
+            opened = reader.decrypt("")
+        except Exception as exc:
+            raise SkillError("document_password") from exc
+        if not opened:
+            raise SkillError("document_password")
+    out: list[Passage] = []
+    try:
+        pages = list(reader.pages)
+        for number, page in enumerate(pages, 1):
+            text = page.extract_text() or ""
+            for para in _paragraphs(text):
+                out.append(Passage(text=para, page=number, section="", kind="paragraph"))
+    except SkillError:
+        raise
+    except Exception as exc:
+        raise SkillError("document_unreadable") from exc
+    return out, len(pages)
+
+
+def _paragraphs(text: str) -> Iterator[str]:
+    """Blank-line blocks; a page with no blank lines gives one passage per line."""
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    blocks = [block for block in raw.split("\n\n") if block.strip()]
+    if len(blocks) <= 1:
+        blocks = raw.split("\n")
+    for block in blocks:
+        line = " ".join(block.split())
+        if line:
+            yield line
+
+
+def _docx_passages(data: bytes) -> list[Passage]:
+    if data[:8] == _OLE_MAGIC:
+        raise SkillError("document_password")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise SkillError("document_unreadable") from exc
+    try:
+        info = archive.getinfo("word/document.xml")
+    except KeyError as exc:
+        raise SkillError("document_unreadable") from exc
+    if info.file_size > _RULE_DOCX_XML_MAX:
+        raise SkillError("document_too_large")
+    try:
+        root = ElementTree.fromstring(archive.read(info))
+    except (ElementTree.ParseError, zipfile.BadZipFile, OSError) as exc:
+        raise SkillError("document_unreadable") from exc
+    body = root.find(f"{_W}body")
+    if body is None:
+        raise SkillError("document_unreadable")
+    out: list[Passage] = []
+    section = ""
+    tables = 0
+    for child in body:
+        if child.tag == f"{_W}p":
+            text = _run_text(child)
+            if not text:
+                continue
+            if _is_heading(child):
+                section = text[:120]
+            out.append(Passage(text=text, page=None, section=section, kind="paragraph"))
+        elif child.tag == f"{_W}tbl":
+            tables += 1
+            for number, row in enumerate(child.iter(f"{_W}tr"), 1):
+                cells = [_run_text(cell) for cell in row.findall(f"{_W}tc")]
+                line = " | ".join(cell for cell in cells if cell)
+                if line:
+                    out.append(
+                        Passage(
+                            text=line,
+                            page=None,
+                            section=section,
+                            kind="table_row",
+                            table=tables,
+                            row=number,
+                        )
+                    )
+    return out
+
+
+def _run_text(node: ElementTree.Element) -> str:
+    return " ".join("".join(t.text or "" for t in node.iter(_W_T)).split())
+
+
+def _is_heading(paragraph: ElementTree.Element) -> bool:
+    style = paragraph.find(f"{_W}pPr/{_W}pStyle")
+    if style is None:
+        return False
+    name = (style.get(f"{_W}val") or "").casefold()
+    return name.startswith("heading") or name == "title"
 
 
 def chunk_text(text: str) -> list[str]:
