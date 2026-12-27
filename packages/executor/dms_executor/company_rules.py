@@ -472,7 +472,8 @@ def propose_from_document(
     if retired:
         message += (
             f" {_count(retired, 'approved rule')} from version {version - 1} "
-            f"{'is' if retired == 1 else 'are'} no longer used; approve the rules from this version."
+            f"{'is' if retired == 1 else 'are'} no longer used; "
+            "approve the rules from this version."
         )
     return {
         "doc_id": doc_id,
