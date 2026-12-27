@@ -2224,8 +2224,9 @@ def summary_stat_figures(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
     return out
 
 
-#: Figure-check scan only. SI-style k/m/b on an amount; any other letter suffix is unread.
-#: Shared ``NUMBER_LITERAL`` in ``pii.py`` is unchanged.
+#: Figure-check scan only. Amount suffixes are k/m/b; other digit+letter tokens
+#: (3rd, 10x, 5kg, 24h, 4K) are ignored, as ``NUMBER_LITERAL`` was. Shared
+#: ``NUMBER_LITERAL`` in ``pii.py`` is unchanged.
 _FIGURE_TOKEN = re.compile(
     r"(?<![A-Za-z0-9_.])"
     r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
@@ -2239,8 +2240,42 @@ _FIGURE_SCALE = {
 }
 
 
+def _currency_before(text: str, start: int) -> bool:
+    """True when a currency mark sits immediately before ``text[start]``."""
+    left = text[:start]
+    marks = list(_CURRENCY_MARK.finditer(left))
+    return bool(marks) and left[marks[-1].end() :].strip() == ""
+
+
+def _verbatim_suffixed(question: str, rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Suffixed tokens written in the question or stored as cell text."""
+    found: set[str] = set()
+
+    def _take(blob: str) -> None:
+        for match in _FIGURE_TOKEN.finditer(blob or ""):
+            if match.group(2):
+                found.add(match.group(0))
+
+    _take(question or "")
+    _take(_space_currency(question or ""))
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        for value in row.values():
+            if not isinstance(value, str) or not value:
+                continue
+            found.add(value)
+            _take(value)
+            _take(_space_currency(value))
+    return found
+
+
 def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int]]:
-    """Numeric literals plus optional k/m/b. ``None`` value: unread suffix, refuse it."""
+    """Numeric literals plus k/m/b amounts. Other digit+letter tokens are skipped.
+
+    Lowercase k/m/b always scale. Uppercase K/M/B scale only after a currency mark
+    (``RM 250K``, ``$1.2M``), so ``4K`` is not 4000.
+    """
     out: list[tuple[str, Decimal | None, int, int]] = []
     for match in _FIGURE_TOKEN.finditer(text or ""):
         digits, suffix = match.group(1), match.group(2) or ""
@@ -2249,9 +2284,10 @@ def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int]]:
             out.append((match.group(0), None, match.start(), match.end()))
             continue
         if suffix:
-            scale = _FIGURE_SCALE.get(suffix.casefold())
+            scale = _FIGURE_SCALE.get(suffix.casefold()) if len(suffix) == 1 else None
             if scale is None:
-                out.append((match.group(0), None, match.start(), match.end()))
+                continue
+            if suffix.isupper() and not _currency_before(text, match.start()):
                 continue
             parsed = parsed * scale
         out.append((match.group(0), parsed, match.start(), match.end()))
@@ -2274,11 +2310,14 @@ def first_unbacked_literal(
     dated, mentions = _blank_backed_dates(text or "", rows, masked_rows)
     stripped = _strip_cell_strings(dated, string_source)
     scanned = _space_currency(stripped, string_source)
+    verbatim = _verbatim_suffixed(question, string_source)
     pending: list[tuple[str, Decimal, int, int]] = []
     seen_spans: set[int] = set()
     for raw, parsed, start, end in _figure_tokens(scanned):
         if parsed is None:
             return raw
+        if raw in verbatim:
+            continue
         if "." not in raw and parsed in stat_figs:
             continue
         after = scanned[end : end + 2].lstrip()

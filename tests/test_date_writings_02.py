@@ -128,9 +128,41 @@ def test_a_1_2m_suffixed_amount_the_rows_hold_is_backed() -> None:
     assert first_unbacked_literal("Sales were 1.2m.", held, "What were sales?") is None
 
 
-def test_an_unread_numeric_suffix_is_refused() -> None:
-    held = [{"month": "2026-07-01", "total_sales": 250}]
-    assert first_unbacked_literal("Sales were 250xyz.", held, "What were sales?") == "250xyz"
+def test_uppercase_k_after_currency_is_an_amount() -> None:
+    held = [{"month": "2026-07-01", "total_sales": 250_000}]
+    assert (
+        first_unbacked_literal(
+            "July 2026 sales were about RM 250K.",
+            held,
+            "What were July 2026 sales?",
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We finished 3rd with 7 sales.",
+        "Growth was 10x at 7.",
+        "The bag is 5kg; sales were 7.",
+        "Open 24h; sales were 7.",
+        "The 4K pack sold 7.",
+    ],
+)
+def test_letter_suffixes_that_are_not_amounts_are_ignored(text: str) -> None:
+    held = [{"n": 7}]
+    assert first_unbacked_literal(text, held, "What were sales?") is None
+
+
+def test_a_suffixed_token_in_the_question_is_backed() -> None:
+    held = [{"n": 7}]
+    assert first_unbacked_literal("Sales were 250k, and 7.", held, "What about 250k?") is None
+
+
+def test_a_suffixed_token_in_a_row_is_backed() -> None:
+    held = [{"sku": "250k", "n": 7}]
+    assert first_unbacked_literal("SKU 250k sold 7.", held, "What sold?") is None
 
 
 @pytest.mark.parametrize("form", FORMS)
