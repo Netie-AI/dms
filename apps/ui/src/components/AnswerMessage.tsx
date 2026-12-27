@@ -4,6 +4,7 @@ import { Badge, ConfidenceBadge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
+import { ForecastCard } from "@/components/studio/ForecastCard";
 import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import {
@@ -971,6 +972,7 @@ export function AnswerMessage({
         <SimpleChart chart={envelope.chart} rows={rows} />
       </div>
     )}
+    <ForecastCard envelope={envelope} spaceId={activeSpaceId} question={question} />
     </>
   );
   const createDocs = (
