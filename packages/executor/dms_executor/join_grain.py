@@ -9,11 +9,18 @@ served only when each term it adds up reads at least one read that is not repeat
 ``o.amount * rate.rate`` adds up orders, ``o.amount`` after joining its notes does
 not. A row count is served while the joined rows are still the rows of one table.
 A grain that cannot be worked out counts as repeated.
+
+A key is what the join compares (CAST-KEY-01, dms#265). Codes "1" and "01" are two texts
+and one number: ``ON o.customer_id = CAST(c.code AS INTEGER)`` matches both, and so does
+``ON o.customer_id = c.code`` when the database turns the text into a number by itself.
+Such a key is a ``Compared`` and is measured as the join compares it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from sqlglot import exp
@@ -22,6 +29,83 @@ from sqlglot import exp
 Term = frozenset[int]
 Value = tuple[Term, ...]
 Unique = Callable[[frozenset[str]], bool]
+#: Column name to the type it is stored as, where it is known.
+Types = Mapping[str, str]
+_NO_TYPES: Types = MappingProxyType({})
+
+
+class Compared(str):
+    """A join key compared through an expression over one side: ``CAST(code AS INT)``.
+
+    Its rows are unique only where the expression's values are, so it is measured as
+    written. ``node`` holds it with bare lower-case column names.
+    """
+
+    node: exp.Expression
+
+    def __new__(cls, node: exp.Expression) -> Compared:
+        made = super().__new__(cls, node.sql())
+        made.node = node
+        return made
+
+    def render(self, dialect: str, names: Mapping[str, str]) -> str | None:
+        """The key in ``dialect`` over the stored names, or None if a column is not there."""
+        out = self.node.copy()
+        for col in list(out.find_all(exp.Column)):
+            stored = names.get(col.name.lower())
+            if stored is None:
+                return None
+            col.replace(exp.column(stored, quoted=True))
+        try:
+            return out.sql(dialect=dialect)
+        except Exception:  # noqa: BLE001 - what cannot be written cannot be measured
+            return None
+
+
+#: What a measuring query cannot repeat: other rows, other tables, chance.
+_UNMEASURABLE = (exp.Query, exp.AggFunc, exp.Window, exp.Anonymous, exp.Rand, exp.Star)
+
+
+def _compared(node: exp.Expression) -> Compared | None:
+    """``node`` as a key, or None when no query on its one table can measure it."""
+    if node.find(exp.Column) is None or node.find(*_UNMEASURABLE) is not None:
+        return None
+    out = node.copy()
+    for col in list(out.find_all(exp.Column)):
+        col.replace(exp.column(col.name.lower()))
+    return Compared(out)
+
+
+@lru_cache(maxsize=256)
+def _family(type_name: str | None) -> str | None:
+    """text, number, time, another type's name, or None when the type is not known."""
+    if not type_name:
+        return None
+    try:
+        kind = exp.DataType.build(type_name, udt=True).this
+    except Exception:  # noqa: BLE001
+        return None
+    if kind in exp.DataType.TEXT_TYPES:
+        return "text"
+    if kind in exp.DataType.NUMERIC_TYPES:
+        return "number"
+    if kind in exp.DataType.TEMPORAL_TYPES:
+        return "time"
+    if kind == exp.DataType.Type.USERDEFINED:
+        return None
+    return str(kind.name).lower()
+
+
+def _converted(have: str | None, want: str | None) -> bool:
+    """Whether a value stored as ``have`` is converted to ``want`` to be compared.
+
+    Text compared with a number or a date is read as one. Any two other types that
+    differ are taken as converted too: the measure then reads the key as compared.
+    """
+    a, b = _family(have), _family(want)
+    if a is None or b is None or a == b:
+        return False
+    return a == "text" or b != "text"
 
 
 class Rel(NamedTuple):
@@ -33,6 +117,7 @@ class Rel(NamedTuple):
     base: bool  # a stored table
     unique: Unique
     label: str
+    types: Types = _NO_TYPES
 
 
 class Fanout(Exception):
@@ -48,6 +133,12 @@ def _name(node: Any) -> str:
 
 def _strip(node: exp.Expression) -> exp.Expression:
     while isinstance(node, (exp.Paren, exp.Cast, exp.TryCast)):
+        node = node.this
+    return node
+
+
+def _bare(node: exp.Expression) -> exp.Expression:
+    while isinstance(node, exp.Paren):
         node = node.this
     return node
 
@@ -72,7 +163,7 @@ class Grain:
     def __init__(
         self,
         tree: exp.Expression,
-        table: Callable[[exp.Table], tuple[str, list[str], Unique]],
+        table: Callable[[exp.Table], tuple[str, list[str], Unique, Types]],
         one_row: Callable[[exp.Select], bool],
     ) -> None:
         from dms_executor.sql_parse import rewrite_duckdb_table_form
@@ -137,7 +228,7 @@ class Grain:
                 rel = self.query(cte.this, depth + 1)._replace(label=name)
                 given: Any = cte.args.get("alias")
             else:
-                label, columns, unique = self._table(cur)
+                label, columns, unique, types = self._table(cur)
                 # With no column list the names are unknown, but its keys can
                 # still be measured on the table.
                 read = self._fresh()
@@ -150,6 +241,7 @@ class Grain:
                     True,
                     unique,
                     label,
+                    types,
                 )
                 given = None
             renames = [given, cur.args.get("alias")]
@@ -163,7 +255,7 @@ class Grain:
                 # Renamed by position: the names are new, the rows are not.
                 every = _dedup(t for v in rel.cols.values() for t in v)
                 cols = {str(c.name).lower(): every for c in alias.columns}
-                rel = rel._replace(cols=cols, unique=lambda _k: False)
+                rel = rel._replace(cols=cols, unique=lambda _k: False, types=_NO_TYPES)
         return rel
 
     def _resolve(
@@ -177,6 +269,41 @@ class Grain:
         if not hits and not qual:
             return extra.get(name, ())
         return _dedup(t for v in hits for t in v)
+
+    def _holders(self, col: exp.Column, sources: list[tuple[str, Rel]]) -> list[int]:
+        qual, name = str(col.table or "").lower(), col.name.lower()
+        if qual:
+            return [i for i, (alias, _r) in enumerate(sources) if alias == qual]
+        return [i for i, (_a, rel) in enumerate(sources) if name in rel.cols]
+
+    def _type(self, node: exp.Expression, sources: list[tuple[str, Rel]]) -> str | None:
+        """The type ``node`` is compared as, where it shows: a cast, a stored column, a number."""
+        node = _bare(node)
+        if isinstance(node, (exp.Cast, exp.TryCast)):
+            return node.to.sql()
+        if isinstance(node, exp.Column):
+            name = node.name.lower()
+            found = {sources[i][1].types.get(name) for i in self._holders(node, sources)}
+            return found.pop() if len(found) == 1 else None
+        if isinstance(node, exp.Literal) and not node.is_string:
+            # A number beside a text column turns the column into numbers. A quoted value
+            # is read as the column's own type.
+            return "DOUBLE"
+        return None
+
+    def _key(
+        self, target: exp.Expression, other: exp.Expression, sources: list[tuple[str, Rel]]
+    ) -> str | None:
+        """``target`` as the join compares it with ``other``: a name, a ``Compared``, or None."""
+        want, have = self._type(other, sources), self._type(target, sources)
+        column = isinstance(target, exp.Column)
+        if column and not _converted(have, want):
+            return target.name.lower()
+        # What an expression gives is not known here: it is measured as it is compared.
+        unknown = not column and have is None and _family(want) is not None
+        if _converted(have, want) or unknown:
+            target = exp.Cast(this=target.copy(), to=exp.DataType.build(str(want), udt=True))
+        return _compared(target)
 
     def _value(
         self, node: Any, sources: list[tuple[str, Rel]], extra: dict[str, Value]
@@ -267,7 +394,9 @@ class Grain:
         )
 
         cols: dict[str, Value] = {}
+        #: an output name, to the source it reads and that source's key for it
         passthrough: dict[str, tuple[int, str]] = {}
+        types: dict[str, str] = {}
         aggregated: set[str] = set()
         known = True
         for proj in q.expressions:
@@ -285,9 +414,12 @@ class Grain:
                         if name not in dropped and name not in cols:
                             cols[name] = value
                             passthrough[name] = (i, name)
+                            if name in rel.types:
+                                types[name] = rel.types[name]
                 for new in (*(star.args.get("replace") or []), *(star.args.get("rename") or [])):
                     cols[_name(new)] = self._value(new, sources, cols)
                     passthrough.pop(_name(new), None)
+                    types.pop(_name(new), None)
                 continue
             name = _name(proj)
             if any(a.find_ancestor(exp.Select) is q for a in proj.find_all(exp.AggFunc)) or (
@@ -295,16 +427,14 @@ class Grain:
             ):
                 aggregated.add(name)
             cols[name] = self._value(proj, sources, cols)
-            body = _strip(proj.this if isinstance(proj, exp.Alias) else proj)
-            if isinstance(body, exp.Column):
-                qual = str(body.table or "").lower()
-                holders = [
-                    i
-                    for i, (alias, rel) in enumerate(sources)
-                    if (alias == qual if qual else body.name.lower() in rel.cols)
-                ]
-                if len(holders) == 1:
-                    passthrough[name] = (holders[0], body.name.lower())
+            body = _bare(proj.this if isinstance(proj, exp.Alias) else proj)
+            typed = self._type(body, sources)
+            if typed is not None and name not in aggregated:
+                types[name] = typed
+            # A converted column names the rows its converted values name, not its own.
+            passed = self._passed(body, sources)
+            if passed is not None:
+                passthrough[name] = passed
 
         aggs = [a for a in q.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is q]
         for agg in aggs:
@@ -327,7 +457,10 @@ class Grain:
 
         single = not sources or self._one_row(q)
         def unique(keys: frozenset[str]) -> bool:
-            found = [passthrough.get(k) for k in keys]
+            found = [
+                self._through(k, passthrough) if isinstance(k, Compared) else passthrough.get(k)
+                for k in keys
+            ]
             mapped = [f for f in found if f is not None]
             owners = {i for i, _c in mapped}
             if len(owners) != 1:
@@ -340,8 +473,43 @@ class Grain:
 
         group = q.args.get("group")
         if aggs or group is not None or q.args.get("distinct"):
-            return self._grouped(q, sources, cols, aggregated, repeated, known, single, unique)
-        return Rel(cols, reads, repeated, known, single, False, unique, "a subquery")
+            grouped = self._grouped(q, sources, cols, aggregated, repeated, known, single, unique)
+            return grouped._replace(types=types)
+        return Rel(cols, reads, repeated, known, single, False, unique, "a subquery", types)
+
+    def _passed(
+        self, body: exp.Expression, sources: list[tuple[str, Rel]]
+    ) -> tuple[int, str] | None:
+        """The one source ``body`` reads, and its key there: a name or a ``Compared``."""
+        found = list(body.find_all(exp.Column))
+        if not found or any(isinstance(c.this, exp.Star) for c in found):
+            return None
+        held = [self._holders(c, sources) for c in found]
+        if any(len(h) != 1 for h in held) or len({h[0] for h in held}) != 1:
+            return None
+        if isinstance(body, exp.Column):
+            return held[0][0], body.name.lower()
+        key = _compared(body)
+        return None if key is None else (held[0][0], key)
+
+    @staticmethod
+    def _through(
+        key: Compared, passthrough: Mapping[str, tuple[int, str]]
+    ) -> tuple[int, str] | None:
+        """``key`` over output names, as the key of the one source those names read."""
+        out = key.node.copy()
+        owners: set[int] = set()
+        for col in list(out.find_all(exp.Column)):
+            got = passthrough.get(col.name.lower())
+            if got is None:
+                return None
+            owners.add(got[0])
+            inner = got[1]
+            col.replace(inner.node.copy() if isinstance(inner, Compared) else exp.column(inner))
+        if len(owners) != 1:
+            return None
+        made = _compared(out)
+        return None if made is None else (owners.pop(), made)
 
     def _grouped(
         self,
@@ -423,10 +591,7 @@ class Grain:
         """``edges[i, k]``: columns of k equated with i. ``fixed[k]``: equated with a value."""
 
         def owners(col: exp.Column) -> list[int]:
-            qual, name = str(col.table or "").lower(), col.name.lower()
-            if qual:
-                return [i for i, (alias, _r) in enumerate(sources) if alias == qual]
-            return [i for i, (_a, rel) in enumerate(sources) if name in rel.cols]
+            return self._holders(col, sources)
 
         edges: dict[tuple[int, int], set[str]] = {}
         fixed: dict[int, set[str]] = {}
@@ -442,19 +607,25 @@ class Grain:
             outer = held_in is not None and bool(joins[held_in - first_join].args.get("side"))
             for eq in _conjuncts_equal(cond):
                 for one, other in ((eq.this, eq.expression), (eq.expression, eq.this)):
-                    target = _strip(other)
-                    if not isinstance(target, exp.Column):
+                    # The key is what the join compares, cast or trimmed or not.
+                    target = _bare(other)
+                    found = list(target.find_all(exp.Column))
+                    held = {k for c in found for k in owners(c)}
+                    if not found or (not isinstance(target, exp.Column) and len(held) != 1):
+                        continue
+                    key = self._key(target, one, sources)
+                    if key is None:
                         continue
                     if isinstance(_strip(one), exp.Literal):
-                        for k in owners(target):
+                        for k in held:
                             if not outer or k == held_in:
-                                fixed.setdefault(k, set()).add(target.name.lower())
+                                fixed.setdefault(k, set()).add(key)
                         continue
-                    for col in list(_strip(one).find_all(exp.Column))[:1]:
+                    for col in list(_bare(one).find_all(exp.Column))[:1]:
                         for i in owners(col):
-                            for k in owners(target):
+                            for k in held:
                                 if i != k:
-                                    edges.setdefault((i, k), set()).add(target.name.lower())
+                                    edges.setdefault((i, k), set()).add(key)
         for offset, join in enumerate(joins):
             k = first_join + offset
             for uexpr in join.args.get("using") or []:
@@ -463,8 +634,11 @@ class Grain:
                     # An earlier source without the column is not joined by it.
                     if sources[i][1].known and uname not in sources[i][1].cols:
                         continue
-                    edges.setdefault((i, k), set()).add(uname)
-                    edges.setdefault((k, i), set()).add(uname)
+                    left, right = (exp.column(uname, table=sources[n][0]) for n in (i, k))
+                    for at, mine, theirs in ((k, right, left), (i, left, right)):
+                        key = self._key(mine, theirs, sources)
+                        if key is not None:
+                            edges.setdefault((k if at == i else i, at), set()).add(key)
         return edges, fixed
 
     def _total(

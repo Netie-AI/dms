@@ -34,7 +34,7 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
-from dms_executor.join_grain import Fanout, Grain
+from dms_executor.join_grain import Compared, Fanout, Grain
 from dms_executor.ontology import Ontology
 
 FLAG = "DMS_JOIN_MEASURED"
@@ -74,9 +74,19 @@ def source_unique(catalog: Mapping[str, Any]) -> Unique:
 
     def unique(info: Mapping[str, Any], keys: frozenset[str]) -> bool:
         names = {str(c["name"]).lower(): str(c["name"]) for c in info.get("columns") or []}
-        if not keys or not keys <= set(names):
+        plain = sorted(k for k in keys if not isinstance(k, Compared))
+        if not keys or not set(plain) <= set(names):
             return False
-        return _verify_parent_key_unique(catalog, info, [names[k] for k in sorted(keys)])
+        # A converted key is measured in the source, written in the source's own SQL.
+        dialect = str(info.get("dialect") or SERVING_DIALECT)
+        written = [k.render(dialect, names) for k in keys if isinstance(k, Compared)]
+        if any(w is None for w in written):
+            return False
+        if not written:
+            return _verify_parent_key_unique(catalog, info, [names[k] for k in plain])
+        return _verify_parent_key_unique(
+            catalog, info, [names[k] for k in plain], exprs=sorted(str(w) for w in written)
+        )
 
     return unique
 
@@ -335,7 +345,9 @@ def _safe(
 
     tables = catalog["tables"]
 
-    def table(node: exp.Table) -> tuple[str, list[str], Callable[[frozenset[str]], bool]]:
+    def table(
+        node: exp.Table,
+    ) -> tuple[str, list[str], Callable[[frozenset[str]], bool], dict[str, str]]:
         full = ".".join(p for p in (node.db, node.name) if p).lower()
         info = tables.get(full)
         if info is None:
@@ -343,8 +355,10 @@ def _safe(
             if len(named) != 1:
                 raise LookupError(full)
             info = named[0]
-        columns = [str(c["name"]).lower() for c in info.get("columns") or []]
-        return str(info["name"]).lower(), columns, lambda keys: unique(info, keys)
+        listed = info.get("columns") or []
+        columns = [str(c["name"]).lower() for c in listed]
+        types = {str(c["name"]).lower(): str(c["type"]) for c in listed if c.get("type")}
+        return str(info["name"]).lower(), columns, lambda keys: unique(info, keys), types
 
     try:
         rel = Grain(tree, table, lambda s: one_row_select(s) is True).query(tree)

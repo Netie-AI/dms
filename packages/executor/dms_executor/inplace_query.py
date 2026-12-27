@@ -1753,14 +1753,21 @@ def _verify_parent_key_unique(
     catalog: Mapping[str, Any],
     info: Mapping[str, Any],
     key_cols: Sequence[str],
+    exprs: Sequence[str] = (),
 ) -> bool:
     """``_measure_key_unique``, once per key for the ask this catalog was built for."""
     seen = catalog.get("key_unique")
-    at = (str(info.get("name")), tuple(key_cols))
-    if not isinstance(seen, dict):
+    at = (str(info.get("name")), tuple(key_cols), *exprs)
+
+    def measure() -> bool:
+        if exprs:
+            return _measure_key_unique(catalog, info, key_cols, exprs)
         return _measure_key_unique(catalog, info, key_cols)
+
+    if not isinstance(seen, dict):
+        return measure()
     if at not in seen:
-        seen[at] = _measure_key_unique(catalog, info, key_cols)
+        seen[at] = measure()
     return bool(seen[at])
 
 
@@ -1768,9 +1775,14 @@ def _measure_key_unique(
     catalog: Mapping[str, Any],
     info: Mapping[str, Any],
     key_cols: Sequence[str],
+    exprs: Sequence[str] = (),
 ) -> bool:
-    """Verify parent key uniqueness & non-nullness via a pushed-down 1-row scalar query."""
-    if not key_cols:
+    """Verify parent key uniqueness & non-nullness via a pushed-down 1-row scalar query.
+
+    ``exprs``: keys the join compares through an expression (CAST-KEY-01), already
+    written in the source's SQL. They are measured as written, never by a declared key.
+    """
+    if not key_cols and not exprs:
         return False
     if info.get("kind") == "people_map":
         return True
@@ -1778,10 +1790,15 @@ def _measure_key_unique(
     # table on each ask: 5 to 25 seconds a key on two million invoices.
     declared = {str(c["name"]).casefold() for c in info.get("columns", []) if c.get("pk")}
     enforced = str(info.get("kind")).lower() in _ENFORCED_KEY_KINDS
-    if info.get("in_place") and enforced and declared == {c.casefold() for c in key_cols}:
+    if (
+        info.get("in_place")
+        and enforced
+        and not exprs
+        and declared == {c.casefold() for c in key_cols}
+    ):
         return True
     dialect = str(info.get("dialect") or SERVING_DIALECT)
-    qcols = [_quote_ident(dialect, c) for c in key_cols]
+    qcols = [_quote_ident(dialect, c) for c in key_cols] + [f"({e})" for e in exprs]
     not_null = " AND ".join(f"{qc} IS NOT NULL" for qc in qcols)
     if len(qcols) == 1:
         dist_expr = f"COUNT(DISTINCT {qcols[0]})"

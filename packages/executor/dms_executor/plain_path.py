@@ -1682,10 +1682,32 @@ def _probe_key_duplicates(
     return bool(result.get("rows"))
 
 
-def _unique_among_keys(warehouse: Path, dialect: str, table: str, keys: Sequence[str]) -> bool:
-    """True when no two rows of ``table`` share a non-NULL key: a NULL key joins nothing."""
-    cols = ", ".join(_quote_ident(k) for k in keys)
-    held = " AND ".join(f"{_quote_ident(k)} IS NOT NULL" for k in keys)
+def _unique_among_keys(
+    warehouse: Path,
+    dialect: str,
+    table: str,
+    keys: Sequence[str],
+    names: Mapping[str, str] | None = None,
+) -> bool:
+    """True when no two rows of ``table`` share a non-NULL key: a NULL key joins nothing.
+
+    A ``Compared`` key is measured as the join compares it, over the stored ``names``.
+    """
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.join_grain import Compared
+
+    read = "sqlite" if str(dialect) == "sqlite" else SERVING_DIALECT
+    terms: list[str] = []
+    for k in keys:
+        if isinstance(k, Compared):
+            written = k.render(read, names or {})
+            if written is None:
+                return False
+            terms.append(f"({written})")
+        else:
+            terms.append(_quote_ident(k))
+    cols = ", ".join(terms)
+    held = " AND ".join(f"{t} IS NOT NULL" for t in terms)
     probe = (
         f"SELECT 1 AS n FROM {_quote_table(table)} WHERE {held} "
         f"GROUP BY {cols} HAVING COUNT(*) > 1 LIMIT 1"
@@ -1736,18 +1758,23 @@ def join_fanout_reason(
         return None
     catalog = tables if isinstance(tables, Mapping) else {}
 
-    def _table(tbl: exp.Table) -> tuple[str, list[str], Callable[[frozenset[str]], bool]]:
+    def _table(
+        tbl: exp.Table,
+    ) -> tuple[str, list[str], Callable[[frozenset[str]], bool], dict[str, str]]:
         joined = ".".join(p for p in (tbl.db, tbl.name) if p).lower()
         bare = str(tbl.name or "").lower()
         base = joined if joined in catalog else next(
             (str(k) for k in catalog if k == bare or _bare(k) == bare), joined or bare
         )
         info = catalog.get(base)
-        columns = [
-            str(c.get("name") or "").lower()
+        listed = [
+            c
             for c in (info.get("columns") or [] if isinstance(info, Mapping) else [])
             if isinstance(c, Mapping)
         ]
+        columns = [str(c.get("name") or "").lower() for c in listed]
+        names = {str(c.get("name") or "").lower(): str(c.get("name") or "") for c in listed}
+        types = {str(c.get("name") or "").lower(): str(c["type"]) for c in listed if c.get("type")}
 
         def unique(keys: frozenset[str]) -> bool:
             if not keys:
@@ -1756,9 +1783,9 @@ def join_fanout_reason(
                 return True
             if measure is not None and isinstance(info, Mapping) and info.get("in_place"):
                 return measure(info, keys)
-            return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys))
+            return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys), names)
 
-        return base, columns, unique
+        return base, columns, unique, types
 
     try:
         Grain(tree, _table, lambda sel: one_row_select(sel) is True).query(tree)
