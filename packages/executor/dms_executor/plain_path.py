@@ -1807,9 +1807,9 @@ def _statement_holds(state: _Loop, sql: str) -> _Holds:
             _shares(left, holds)
             _shares(right, holds)
     for select in tree.find_all(exp.Select):
-        limit = select.args.get("limit")
-        if limit is not None and select.args.get("order") is not None:
-            count = limit.expression
+        top = select.args.get("limit")
+        if top is not None and select.args.get("order") is not None:
+            count = top.expression
             if isinstance(count, exp.Literal) and not count.is_string:
                 value = _amount(str(count.this))
                 if value is not None:
