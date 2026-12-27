@@ -1,0 +1,195 @@
+/* FILM-20. Chat waiting view and the Netie figure. Transform and opacity only. */
+
+.aw-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px;
+  gap: 12px;
+  align-items: stretch;
+}
+.aw-grid--bare {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 640px) {
+  .aw-grid {
+    grid-template-columns: minmax(0, 1fr) 104px;
+  }
+}
+
+.aw-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 112px;
+}
+
+.wf-slot {
+  position: relative;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 96px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  contain: layout paint;
+}
+.wf-snow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: var(--color-ink-muted);
+}
+.wf-fig {
+  position: relative;
+  width: 64px;
+  height: 76px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-ink);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  will-change: transform;
+}
+.wf-fig:active {
+  cursor: grabbing;
+}
+.wf-fig:disabled {
+  cursor: default;
+}
+.wf-fig:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.wf-fig > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.wf-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.wf-body {
+  fill: var(--color-accent-soft, #e6efff);
+  stroke: currentColor;
+}
+.wf-sheen {
+  stroke: var(--color-panel, #fff);
+  opacity: 0.7;
+}
+.wf-shadow {
+  fill: currentColor;
+  opacity: 0.12;
+}
+.wf-eye-white {
+  fill: var(--color-panel, #fff);
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+.wf-lid {
+  fill: var(--color-accent-soft, #e6efff);
+  transform-box: fill-box;
+  transform-origin: top;
+  transform: scaleY(0);
+  animation: wf-blink 5.2s infinite;
+}
+.wf-body-g {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: wf-breathe 3.6s ease-in-out infinite;
+}
+.wf-hop {
+  animation: wf-hop 0.48s cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+.wf-art[data-mood="read"] .wf-scan {
+  animation: wf-scan 1.8s ease-in-out infinite;
+}
+.wf-art[data-mood="lookup"] .wf-body-g {
+  animation: wf-peek 2.4s ease-in-out infinite;
+}
+.wf-pencil-tip {
+  transform-box: fill-box;
+  animation: wf-scribble 0.9s ease-in-out infinite;
+}
+.wf-lens {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wf-lens 1.6s ease-in-out infinite;
+}
+.wf-art[data-mood="pleased"] .wf-body-g {
+  animation: wf-glad 0.9s ease-out 1;
+}
+.wf-art[data-mood="sorry"] .wf-body-g {
+  animation: none;
+  transform: translateY(1px) scaleY(0.97);
+}
+
+/* Hidden tab: every animation holds still. */
+.wf-paused *,
+.wf-paused {
+  animation-play-state: paused !important;
+}
+
+/* Reduced motion or a still picture: nothing moves. */
+.wf-still *,
+.wf-still {
+  animation: none !important;
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wf-slot *,
+  .aw-root * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+@keyframes wf-blink {
+  0%, 92%, 100% { transform: scaleY(0); }
+  95% { transform: scaleY(1); }
+}
+@keyframes wf-breathe {
+  0%, 100% { transform: scaleY(1); }
+  50% { transform: scaleY(1.025); }
+}
+@keyframes wf-hop {
+  0% { transform: translateY(0) scaleY(1); }
+  20% { transform: translateY(0) scaleY(0.9); }
+  50% { transform: translateY(-14px) scaleY(1.04); }
+  80% { transform: translateY(0) scaleY(0.95); }
+  100% { transform: translateY(0) scaleY(1); }
+}
+@keyframes wf-scan {
+  0%, 100% { transform: translateX(-1.4px); }
+  50% { transform: translateX(1.4px); }
+}
+@keyframes wf-peek {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+@keyframes wf-scribble {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(-3px, 1px); }
+}
+@keyframes wf-lens {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(-4px, -1px); }
+}
+@keyframes wf-glad {
+  0% { transform: translateY(0); }
+  40% { transform: translateY(-5px); }
+  100% { transform: translateY(0); }
+}
+
+/* Steps */
+.aw-row-live .aw-dot {
+  animation: ask-breath 1.4s ease-in-out infinite;
+}
