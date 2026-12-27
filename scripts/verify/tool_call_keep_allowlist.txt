@@ -1,0 +1,4 @@
+# tool_calls rebuilds that drop extra_content. This file may only shrink.
+# Do not add a key. Remove a line when that rebuild is deleted or keeps extra_content.
+# Columns: path, qualname, snippet.
+packages/executor/dms_executor/plain_path.py	_assistant_message	{ "id": call["id"], "type": "function", "function": { "name": call["name"], "arguments": json.dumps(call["args"], default=str), }, }

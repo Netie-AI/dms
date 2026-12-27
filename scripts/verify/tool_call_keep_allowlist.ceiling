@@ -1,0 +1,1 @@
+packages/executor/dms_executor/plain_path.py	_assistant_message	{ "id": call["id"], "type": "function", "function": { "name": call["name"], "arguments": json.dumps(call["args"], default=str), }, }

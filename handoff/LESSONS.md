@@ -89,6 +89,15 @@ a test, a CI gate, or a RULES line).
   check, or does it write the answer? The same line is in RULES.md, .cursorrules and
   .cursor/agents/. Retirements are measured one flag per PR (DR-0012 decision 4).
 
+## 2026-12-27 - Month-name writings of a backed figure are already backed
+
+- What went wrong: first_unbacked_literal on "July 2026: RM 7,003.50" with a July
+  cell was xfailed as #1141, then XPASS(strict) on main.
+- Root cause: 2026 and 7,003.50 are already backed; the month *word* is not a
+  figure. #1141 is the wrong-month writing that still passes (August + July figure).
+- Fix folded in: xfail only the false-pass encoding. Do not xfail a case that
+  already passes on main.
+
 ## 2026-12-13 - BIRD street columns PII-masked, F32 CTE aliases, date cells vs year literals
 
 - What went wrong: Live HTTP BIRD 20 cold abstained `pii` on address/name columns, F32

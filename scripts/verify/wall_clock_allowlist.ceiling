@@ -1,0 +1,47 @@
+tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert time.perf_counter() - benign < 2.0
+tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert took < 3.0, f"a {len(q)}-char question took {took:.1f}s"
+tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert took <= 3 * control + 0.5, ( f"a {len(q)}-char question took {took:.2f}s, its control {control:.2f}s" )
+tests/test_bank_02_audit_export.py	test_tables_read_does_not_parse_unbounded_sql	assert took < 0.5, f"{len(sql)} chars of SQL took {took:.2f}s"
+tests/test_bank_02_scrub_redos.py	test_the_bounded_table_scan_is_linear_on_adversarial_sql	assert took < 1.0, f"_TABLE_SCAN on {family} at {n} chars took {took:.2f}s"
+tests/test_bank_02_scrub_redos.py	test_the_bounded_table_scan_is_linear_on_adversarial_sql	assert took < 1.0, f"_scan_tables on {family} at {n} chars took {took:.2f}s"
+tests/test_bank_02_scrub_redos.py	test_the_exact_backslash_repro_returns_at_once	assert took < CEILING, f'{n} backslashes after password=" took {took:.2f}s'
+tests/test_bank_02_scrub_redos.py	test_the_quadratic_repros_stay_flat_at_the_production_windows	assert took < 0.5, f"{family} as {QUESTION_WINDOW} chars of question took {took:.2f}s"
+tests/test_bank_02_scrub_redos.py	test_the_quadratic_repros_stay_flat_at_the_production_windows	assert took < 1.0, f"{family} as {SQL_WINDOW} chars of SQL took {took:.2f}s"
+tests/test_cli_shim_agent_01.py	test_invented_next_turns_are_cut_at_once	assert time.monotonic() - began < 10
+tests/test_cli_shim_agent_01.py	test_it_stops_reading_when_the_call_is_complete	assert time.monotonic() - began < 10
+tests/test_conn_pool_01.py	test_abstain_including_watermark_stays_under_ask_timeout	assert default_s < 3.5
+tests/test_conn_pool_01.py	test_abstain_including_watermark_stays_under_ask_timeout	assert default_s < INSIGHTS_ASK_TIMEOUT_SECONDS
+tests/test_conn_pool_01.py	test_abstain_including_watermark_stays_under_ask_timeout	assert raised_s < INSIGHTS_ASK_TIMEOUT_SECONDS
+tests/test_conn_pool_01.py	test_ask_inside_the_reserve_abstains_at_once	assert elapsed < 0.5
+tests/test_conn_pool_01.py	test_cancelled_waiters_leave_the_queue	assert elapsed < 0.15
+tests/test_conn_pool_01.py	test_cap_and_queue_full_stamp_their_own_reasons	assert cap_s < 1.0
+tests/test_conn_pool_01.py	test_cap_and_queue_full_stamp_their_own_reasons	assert cap_s < INSIGHTS_ASK_TIMEOUT_SECONDS
+tests/test_conn_pool_01.py	test_cap_and_queue_full_stamp_their_own_reasons	assert full_s < 0.5
+tests/test_conn_pool_01.py	test_http_disconnect_after_grant_releases_on_interrupt	assert release_s <= INSIGHTS_ASK_TIMEOUT_SECONDS
+tests/test_conn_pool_01.py	test_http_disconnect_leaves_the_queue_within_half_a_second	assert release_s <= 0.5
+tests/test_conn_pool_01.py	test_late_grant_is_a_named_abstain_not_a_bare_timeout	assert elapsed < 8.0
+tests/test_conn_pool_01.py	test_reserve_under_and_lease_cap_are_different_codes	assert elapsed < 0.5
+tests/test_conn_pool_01.py	test_timed_out_waiters_leave_the_queue	assert elapsed < 0.15
+tests/test_fig_fidelity_01.py	test_verifier_masking_a_long_text_stays_linear	assert elapsed < 5.0, elapsed
+tests/test_inplace_timeout_01.py	test_connected_query_is_interrupted_at_the_limit	assert time.perf_counter() - started < 3
+tests/test_lake_hold.py	test_a_reader_that_comes_back_while_a_writer_waits_is_let_in	assert time.monotonic() - started < 1
+tests/test_lake_hold.py	test_idle_pages_do_not_use_up_the_slots	assert time.monotonic() - started < 0.5
+tests/test_latency_01.py	test_ask_deadline_cancels_a_call_the_leg_timeout_would_keep	assert elapsed < 2.0
+tests/test_ov_busy_line_01.py	test_when_the_wait_runs_out_it_says_busy	assert time.monotonic() - started < 3
+tests/test_ov_busy_line_02.py	test_asks_over_the_bound_are_told_too_busy_and_health_still_answers.run	assert time.monotonic() - started < 1
+tests/test_ov_wait_01.py	test_ask_with_24s_left_and_retry_after_30_abstains_busy_with_no_retry	assert spent < 24.0
+tests/test_ov_wait_01.py	test_busy_retry_after_30_with_24s_left_is_typed_busy_and_no_retry	assert time.monotonic() - started < 2.0
+tests/test_ov_wait_02_cortex_leg.py	test_ask_with_24s_left_and_retry_after_30_abstains_busy_with_no_retry	assert time.monotonic() - started < 24.0
+tests/test_plain_path_01.py	test_no_model_existing_path_still_answers	assert elapsed < 5.0
+tests/test_plain_path_01.py	test_no_model_falls_through_fast	assert elapsed < 1.0
+tests/test_plain_path_01.py	test_unreachable_model_falls_through_fast	assert elapsed < FIRST_CALL_S + 1.0
+tests/test_plain_path_lease_01.py	test_execute_and_build_map_close_on_ok_error_and_timeout	assert time.monotonic() - started < 20.0
+tests/test_plain_path_lease_01.py	test_join_check_runs_while_a_serving_lease_is_held	assert elapsed < 2.0, elapsed
+tests/test_query_jobs_01.py	test_cancel_stops_a_running_job	assert time.monotonic() - t0 < 10
+tests/test_rank_window_01.py	test_ungroundable_rank_window_is_fast_named_abstain	assert time.monotonic() - started < 5.0
+tests/test_scale_01.py	test_leg_stops_at_the_budget_and_the_suggestion_does_not_start	assert early < 0.5
+tests/test_shared_wh_lock_976.py	test_upload_while_cortex_holds_the_file_too_long_is_a_named_refusal	assert elapsed < bound + 2.0, elapsed
+tests/test_skills_quarantine_01.py	test_result_hash_timeout_excludes_row	assert elapsed < 8
+tests/test_sources_live.py	test_a_cancelled_export_stops_at_once	assert time.perf_counter() - started < 30
+tests/test_strict_pin_01.py	test_live_case_pin_unavailable_stays_in_n	assert elapsed < 5.0
+tests/test_strict_pin_01.py	test_live_preflight_pin_unavailable_is_invalid_n0	assert elapsed < 3.0
