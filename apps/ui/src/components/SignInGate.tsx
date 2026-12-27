@@ -1,10 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   SignInError,
+  oidcStartHref,
   onSessionLost,
+  readAuthProviders,
   readSession,
   signIn,
+  signInGuest,
   signOut,
+  type AuthProviders,
   type SessionState,
   type SessionUser,
 } from "@/lib/session";
@@ -51,7 +55,7 @@ export function SignInGate({ children }: { children: ReactNode }) {
   if (state.kind === "checking") return null;
   if (state.kind === "signed-out") {
     return (
-      <SignInView
+      <SignInGateForm
         notice={state.notice}
         onSignedIn={(user) => setState({ kind: "signed-in", user })}
       />
@@ -65,14 +69,42 @@ export function SignInGate({ children }: { children: ReactNode }) {
   );
 }
 
+function SignInGateForm({
+  notice,
+  onSignedIn,
+}: {
+  notice?: string;
+  onSignedIn: (user: SessionUser) => void;
+}) {
+  const [providers, setProviders] = useState<AuthProviders | null>(null);
+  useEffect(() => {
+    let live = true;
+    void readAuthProviders().then((next) => {
+      if (live) setProviders(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <SignInView
+      notice={notice}
+      onSignedIn={onSignedIn}
+      providers={providers ?? { providers: [], guest_demo: { enabled: false } }}
+    />
+  );
+}
+
 export function SignInView({
   notice,
   onSignedIn,
   askCompany = false,
+  providers = { providers: [], guest_demo: { enabled: false } },
 }: {
   notice?: string;
   onSignedIn: (user: SessionUser) => void;
   askCompany?: boolean;
+  providers?: AuthProviders;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -80,6 +112,9 @@ export function SignInView({
   const [needCompany, setNeedCompany] = useState(askCompany);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
+  const sso = providers.providers.filter((p) => p.configured);
+  const guestOn = providers.guest_demo.enabled;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -89,6 +124,18 @@ export function SignInView({
       onSignedIn(await signIn(email.trim(), password, needCompany ? company.trim() : undefined));
     } catch (err) {
       if (err instanceof SignInError && err.code === "company_required") setNeedCompany(true);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const guest = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSignedIn(await signInGuest());
+    } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -161,6 +208,31 @@ export function SignInView({
         >
           {busy ? "Signing in…" : "Sign in"}
         </button>
+        {sso.length > 0 && (
+          <div className="mt-5 space-y-2" data-testid="sign-in-sso">
+            {sso.map((item) => (
+              <a
+                key={item.id}
+                href={origin ? oidcStartHref(item.id, origin) : "#"}
+                data-testid={`sign-in-${item.id}`}
+                className="flex h-11 w-full items-center justify-center border border-[var(--color-line)] bg-[var(--color-surface)] text-sm text-[var(--color-ink)] hover:opacity-90"
+              >
+                Continue with {item.label}
+              </a>
+            ))}
+          </div>
+        )}
+        {guestOn && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void guest()}
+            data-testid="sign-in-guest-demo"
+            className="mt-3 h-11 w-full border border-[var(--color-line)] bg-[var(--color-surface)] text-sm text-[var(--color-ink)] hover:opacity-90 disabled:opacity-50"
+          >
+            Try Guest Demo
+          </button>
+        )}
       </form>
     </main>
   );

@@ -6,11 +6,13 @@ Nothing is read from tests/ traps or held-out fixtures.
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 import socket
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,6 +68,23 @@ from dms_executor.semantic_retrieve import retrieve_schema_sql, retrieve_value_e
 
 _N = 40
 _GROUNDED = "transactions"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _other_tests_do_not_pause_the_clock() -> Iterator[None]:
+    """These tests time asks. pytest holds every collected test of the shard in this process
+    (2.3 million objects on 2026-12-27), and one full garbage collection over them stopped all
+    threads for about 2 s. That pause is pytest's, not the server's. Set those objects
+    aside; everything the tests themselves make is still collected.
+
+    The second collect counts what is left. Without it Python waits for a quarter of the old
+    count before the next full collection, and that one stopped the process for 1.2 s.
+    """
+    gc.collect()
+    gc.freeze()
+    gc.collect()
+    yield
+    gc.unfreeze()
 
 
 @dataclass
