@@ -4,8 +4,13 @@ A dict with ``id`` and a nested ``function.arguments`` (or a local name bound
 to that shape) that does not keep ``extra_content`` from the original call
 drops provider signatures (Gemini thought_signature). The parse shape
 ``{id, name, args}`` used by ``plain_path._tool_calls`` is the same drop.
-Existing sites are `tool_call_keep_allowlist.txt`. That file may only shrink.
-``--dump`` rewrites the allowlist only. It does not touch the ceiling.
+
+Only a rebuild or parse of an existing call is a hit: ``id`` or function
+fields are read from another call object (``call["id"]``, ``call.get("id")``,
+``fn.get("name")``). A call built from scratch with a literal or generated
+id is not. Existing sites are `tool_call_keep_allowlist.txt`. That file may
+only shrink. ``--dump`` rewrites the allowlist only. It does not touch the
+ceiling.
 
     python scripts/verify/tool_call_keep_gate.py --check
     python scripts/verify/tool_call_keep_gate.py --self-check
@@ -19,7 +24,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from shrink_allowlist import ceiling_sha256, load_keys, render, violations
+from shrink_allowlist import ceiling_sha256 as ceiling_sha256
+from shrink_allowlist import load_keys, render, violations
 
 NEW = (
     "{site}: new tool_calls rebuild drops extra_content. "
@@ -47,6 +53,8 @@ HEADER = (
     "# Columns: path, qualname, snippet.\n"
 )
 SCAN_ROOTS = ("packages", "apps", "tools")
+CALL_FIELD_KEYS = frozenset({"id", "name", "function", "args", "arguments", "extra_content"})
+CALL_OBJECT_KEYS = frozenset({"function", "tool_calls"})
 
 
 def _str_keys(node: ast.Dict) -> set[str]:
@@ -82,6 +90,76 @@ def _keeps_extra(node: ast.Dict) -> bool:
     return False
 
 
+def _field_read(node: ast.AST, sources: set[str], keys: frozenset[str]) -> bool:
+    """True when node is source[key] or source.get(key) for a tracked call object."""
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+        sl = node.slice
+        return node.value.id in sources and isinstance(sl, ast.Constant) and sl.value in keys
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr != "get" or not isinstance(node.func.value, ast.Name):
+            return False
+        if node.func.value.id not in sources or not node.args:
+            return False
+        arg0 = node.args[0]
+        return isinstance(arg0, ast.Constant) and arg0.value in keys
+    return False
+
+
+def _contains_field_read(node: ast.AST, sources: set[str], keys: frozenset[str]) -> bool:
+    if _field_read(node, sources, keys):
+        return True
+    if isinstance(node, ast.Call):
+        return any(_contains_field_read(arg, sources, keys) for arg in node.args)
+    if isinstance(node, ast.BoolOp):
+        return any(_contains_field_read(elt, sources, keys) for elt in node.values)
+    if isinstance(node, ast.BinOp):
+        return _contains_field_read(node.left, sources, keys) or _contains_field_read(
+            node.right, sources, keys
+        )
+    if isinstance(node, ast.UnaryOp):
+        return _contains_field_read(node.operand, sources, keys)
+    if isinstance(node, ast.IfExp):
+        return (
+            _contains_field_read(node.body, sources, keys)
+            or _contains_field_read(node.orelse, sources, keys)
+            or _contains_field_read(node.test, sources, keys)
+        )
+    if isinstance(node, ast.JoinedStr):
+        return any(
+            _contains_field_read(part.value, sources, keys)
+            for part in node.values
+            if isinstance(part, ast.FormattedValue)
+        )
+    return False
+
+
+def _from_existing_call(node: ast.Dict, sources: set[str]) -> bool:
+    """id or function fields are read from another call object.
+
+    A Name used as a value (``{"sql": sql}``, ``"name": name``) is not a
+    field read. Only ``source["id"]`` / ``source.get("name")`` counts.
+    """
+    for value in node.values:
+        if value is None:
+            continue
+        if _contains_field_read(value, sources, CALL_FIELD_KEYS):
+            return True
+        if isinstance(value, ast.Dict) and _from_existing_call(value, sources):
+            return True
+    return False
+
+
+def _assign_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Tuple):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_assign_names(elt))
+        return names
+    return []
+
+
 def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
     tree = ast.parse(source)
     keys: list[str] = []
@@ -90,14 +168,20 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
         def __init__(self) -> None:
             self.qual: list[str] = []
             self.fn_dicts: set[str] = set()
+            self.sources: set[str] = set()
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-            prev = self.fn_dicts
-            self.fn_dicts = set(prev)
+            prev_fn, prev_src = self.fn_dicts, self.sources
+            self.fn_dicts = set(prev_fn)
+            self.sources = set(prev_src)
+            for arg in node.args.args:
+                self.sources.add(arg.arg)
+            for arg in node.args.kwonlyargs:
+                self.sources.add(arg.arg)
             self.qual.append(node.name)
             self.generic_visit(node)
             self.qual.pop()
-            self.fn_dicts = prev
+            self.fn_dicts, self.sources = prev_fn, prev_src
 
         visit_AsyncFunctionDef = visit_FunctionDef
 
@@ -106,18 +190,52 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
             self.generic_visit(node)
             self.qual.pop()
 
+        def _bind_object(self, target: ast.AST, value: ast.AST) -> None:
+            if _contains_field_read(value, self.sources, CALL_OBJECT_KEYS):
+                for name in _assign_names(target):
+                    self.sources.add(name)
+            if _dict_has_arguments(value):
+                for name in _assign_names(target):
+                    self.fn_dicts.add(name)
+
         def visit_Assign(self, node: ast.Assign) -> None:
-            if _dict_has_arguments(node.value):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        self.fn_dicts.add(target.id)
+            for target in node.targets:
+                self._bind_object(target, node.value)
             self.generic_visit(node)
 
         def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-            if node.value is not None and _dict_has_arguments(node.value):
-                if isinstance(node.target, ast.Name):
-                    self.fn_dicts.add(node.target.id)
+            if node.value is not None:
+                self._bind_object(node.target, node.value)
             self.generic_visit(node)
+
+        def visit_For(self, node: ast.For) -> None:
+            prev = self.sources
+            self.sources = set(prev)
+            for name in _assign_names(node.target):
+                self.sources.add(name)
+            self.generic_visit(node)
+            self.sources = prev
+
+        def visit_ListComp(self, node: ast.ListComp) -> None:
+            self._visit_comp(node.elt, node.generators)
+
+        def visit_SetComp(self, node: ast.SetComp) -> None:
+            self._visit_comp(node.elt, node.generators)
+
+        def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+            self._visit_comp(node.elt, node.generators)
+
+        def _visit_comp(self, elt: ast.AST, generators: list[ast.comprehension]) -> None:
+            prev = self.sources
+            self.sources = set(prev)
+            for gen in generators:
+                for name in _assign_names(gen.target):
+                    self.sources.add(name)
+                self.visit(gen.iter)
+                for iff in gen.ifs:
+                    self.visit(iff)
+            self.visit(elt)
+            self.sources = prev
 
         def _nested_function(self, node: ast.Dict) -> bool:
             for key, value in zip(node.keys, node.values, strict=False):
@@ -139,7 +257,7 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
                 return False
             if _has_star(node):
                 return False
-            return True
+            return _from_existing_call(node, self.sources)
 
         def _is_parse_shape(self, node: ast.Dict) -> bool:
             keys_found = _str_keys(node)
@@ -151,7 +269,7 @@ def hits_in_source(source: str, rel: str = "planted.py") -> list[str]:
                 return False
             if _has_star(node):
                 return False
-            return True
+            return _from_existing_call(node, self.sources)
 
         def visit_Dict(self, node: ast.Dict) -> None:
             if self._is_openai_rebuild(node) or self._is_parse_shape(node):
@@ -193,20 +311,23 @@ def check(root: Path = ROOT) -> list[str]:
 def _self_check() -> int:
     bad = '''
 def _assistant_message(calls):
-    return {
-        "id": call["id"],
-        "type": "function",
-        "function": {"name": call["name"], "arguments": "{}"},
-    }
+    for call in calls:
+        return {
+            "id": call["id"],
+            "type": "function",
+            "function": {"name": call["name"], "arguments": "{}"},
+        }
 
 def _tool_calls(reply):
-    found.append(
-        {
-            "id": str(call.get("id") or "call_0"),
-            "name": str(fn.get("name") or ""),
-            "args": args,
-        }
-    )
+    for call in reply.get("tool_calls") or []:
+        fn = call.get("function")
+        found.append(
+            {
+                "id": str(call.get("id") or "call_0"),
+                "name": str(fn.get("name") or ""),
+                "args": args,
+            }
+        )
 
 def _local_fn(call):
     fn = {"name": call["name"], "arguments": "{}"}
@@ -241,6 +362,29 @@ def _schema():
 
 def _space():
     return {"id": "space-finance", "name": "Finance"}
+
+def run_plain(remembered):
+    call = {"id": "picked", "name": "run_sql", "args": {"sql": remembered}}
+    return call
+
+def _tagged_calls(name, args, calls):
+    return {"id": f"call_{len(calls) + 1}", "name": name, "arguments": args}
+
+def _deterministic():
+    return {
+        "id": "call_det_ans",
+        "name": "return_answer",
+        "arguments": {"direct_answer": "none"},
+    }
+
+def _deterministic_turn(prompt):
+    mapping = {}
+    for q_key, sql in mapping.items():
+        return {
+            "id": "call_det_sql",
+            "name": "run_sql",
+            "arguments": {"sql": sql},
+        }
 '''
     bad_hits = hits_in_source(bad)
     if len(bad_hits) < 4:

@@ -1,14 +1,3 @@
 packages/executor/dms_executor/plain_path.py	_assistant_message	{ "id": call["id"], "type": "function", "function": { "name": call["name"], "arguments": json.dumps(call["args"], default=str), }, }
 packages/executor/dms_executor/plain_path.py	_tool_calls	{ "id": str(call.get("id") or f"call_{len(found)}"), "name": str(fn.get("name") or ""), "args": args, }
-packages/executor/dms_executor/plain_path.py	run_plain	{"id": "picked", "name": "run_sql", "args": {"sql": remembered}}
 tools/cli_shim/server.py	_as_asked	{"id": call.get("id"), "name": fn.get("name"), "arguments": args or {}}
-tools/cli_shim/server.py	_tagged_calls	{"id": f"call_{len(calls) + 1}", "name": name, "arguments": args}
-tools/cli_shim/server.py	parse_cli_output	{ "id": "call_1", "type": "function", "function": { "name": tool_name, "arguments": _arguments_string(data), }, }
-tools/cli_shim/server.py	parse_cli_output	{ "id": call_id, "type": "function", "function": {"name": name, "arguments": _arguments_string(args)}, }
-tools/cli_shim/server.py	parse_cli_output	{ "id": str(data.get("id") or "call_1"), "name": data["name"], "arguments": data.get("arguments", data.get("input")), }
-tools/cli_shim/vm_agent_cli.py	_deterministic_compose_from_rows	{ "id": "call_det_ans", "name": "return_answer", "arguments": { "direct_answer": "No matching records were found.", "explanation": "none", "chart_hint": "none", "caveats": "none",
-tools/cli_shim/vm_agent_cli.py	_deterministic_compose_from_rows	{ "id": "call_det_ans", "name": "return_answer", "arguments": { "direct_answer": sentence, "explanation": "none", "chart_hint": "none", "caveats": "none", "figures": figures, }, }
-tools/cli_shim/vm_agent_cli.py	_deterministic_quantities	{ "id": "call_det_qty", "name": "list_quantities", "arguments": {"quantities": nums}, }
-tools/cli_shim/vm_agent_cli.py	_deterministic_turn	{ "id": "call_det_den", "name": "report_access_denied", "arguments": {"source_id": sid}, }
-tools/cli_shim/vm_agent_cli.py	_deterministic_turn	{ "id": "call_det_sql", "name": "run_sql", "arguments": {"sql": f"SELECT COUNT(*) AS row_count FROM {first_tbl}"}, }
-tools/cli_shim/vm_agent_cli.py	_deterministic_turn	{ "id": "call_det_sql", "name": "run_sql", "arguments": {"sql": sql}, }
