@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-27, SQL Server driver in the API image
+**Tip:** API image installs `msodbcsql18` (`ACCEPT_EULA=Y`) + `unixodbc` and `pyodbc` (also a `dms-executor` dep) via Microsoft's config `.deb` (Debian 13 uses the 2025 signing key). Live / guest trial can connect to external SQL Server beside MySQL and PostgreSQL. Live Azure SQL unmeasured. Not PASS.
 **Last updated:** 2026-12-26, unlinked EXISTS join gate (JOIN-HOLE-01 remainder)
 **Tip:** An EXISTS that is not tied to the outer row is refused `unverified_join:uncorrelated_subquery` on every door, including same-table, scalar `SELECT EXISTS`, nested wrappers, wrapped NOT EXISTS, and FROM-less `EXISTS (SELECT 1)`. Correlated EXISTS and a correct join still answer. Live pack unmeasured. Not PASS.
 **Last updated:** 2026-12-18, deck-engine variety gate + in-repo local engine (NL108)

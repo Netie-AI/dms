@@ -51,7 +51,29 @@ RUN set -eu; \
         exit 1; \
     fi
 
+# SQL Server / Azure SQL sources need Microsoft's ODBC Driver 18 on the
+# image. Founder accepted the EULA (ACCEPT_EULA=Y) on 2026-12-27. Without
+# this package every sqlserver connect fails closed with driver_missing even
+# when pyodbc is installed. Use Microsoft's config .deb so Debian 12 (old
+# key) and Debian 13 / python:3.11-slim trixie (microsoft-2025 key) both get
+# the signing key that repo is actually signed with. curl is install-only.
+# Swap: pymssql (no system driver; see packages/executor azure_sql).
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
+    . /etc/os-release; \
+    curl -fsSL -o /tmp/packages-microsoft-prod.deb \
+      "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb"; \
+    apt-get install -y --no-install-recommends /tmp/packages-microsoft-prod.deb; \
+    rm -f /tmp/packages-microsoft-prod.deb; \
+    apt-get update; \
+    ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 unixodbc; \
+    apt-get purge -y --auto-remove curl; \
+    rm -rf /var/lib/apt/lists/*
+
 # opentelemetry-api<1.46: same bound and reason as pyproject.toml (this image never installs the root project).
+# pyodbc: SQL Server / Azure SQL (needs msodbcsql18 above). Same reason as
+# PyMySQL: without it the appliance refuses every sqlserver source.
 RUN set -eu; \
     pip install --no-cache-dir -c /tmp/cortex-contract.pin \
         -e ./packages/core \
@@ -62,7 +84,7 @@ RUN set -eu; \
         -e ./packages/create_docs \
         "fastapi>=0.110" "opentelemetry-api<1.46" "uvicorn[standard]>=0.27" "httpx>=0.27" "pydantic-settings>=2.2" \
         "duckdb>=1.0,<2" "psycopg[binary]>=3.1" "sqlalchemy>=2.0" "alembic>=1.13" "python-multipart>=0.0.9" \
-        "pyarrow>=14" "PyMySQL>=1.1"; \
+        "pyarrow>=14" "PyMySQL>=1.1" "pyodbc>=5.1"; \
     rm -f /tmp/cortex-contract.pin
 
 ENV PYTHONPATH=/app/apps/api:/app/packages/core:/app/packages/cortex_client:/app/packages/executor:/app/packages/ledger:/app/packages/ao_vendor:/app/packages/create_docs

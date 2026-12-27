@@ -22,6 +22,10 @@ dependencies = [
   # Python, no system driver. Here for the same reason as pyarrow: without it
   # the API container refuses every MySQL source. Swap: mysqlclient.
   "PyMySQL>=1.1",
+  # SQL Server / Azure SQL (db_connector, connectors, inplace_query). Needs
+  # Microsoft's msodbcsql18 on the host (ACCEPT_EULA=Y; founder 2026-12-27).
+  # Here so the API image can connect without an optional extra. Swap: pymssql.
+  "pyodbc>=5.1",
   "pytz>=2024.1",
   "PyYAML>=6.0",
   "openpyxl>=3.1",
