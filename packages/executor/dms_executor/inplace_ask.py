@@ -1213,6 +1213,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
                 space_id=state.space_id,
                 session_id=session_id,
                 lead="",
+                beside=beside,
                 chart=chart,
                 trace_assumptions=[
                     f"source:{s['source_id']}:{s['origin_uri']}" for s in res.sources_touched

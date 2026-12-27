@@ -5043,13 +5043,18 @@ def _retry_e4_from_rows(
     space_id: str | None,
     session_id: str | None,
     lead: str,
+    beside: str,
     chart: Any,
     trace_assumptions: list[str],
 ) -> dict[str, Any]:
-    """One recover-from-rows hop when E4 withheld a prose figure. WRONG gates stay."""
+    """One recover-from-rows hop when E4 withheld a prose figure. WRONG gates stay.
+
+    ``lead`` and ``beside`` are what DMS itself says around the text. They stay, unless a
+    notice names a value with a figure in it ("Acme Co 2.50") and is refused for that.
+    """
     from dms_core.ids import mint_id
 
-    from dms_executor.envelope import build_answer_envelope
+    from dms_executor.envelope import build_answer_envelope, say_each_currency, say_one_total
     from dms_executor.plain_figures import recover
 
     notes = " ".join(str(a) for a in (env.get("assumptions") or []))
@@ -5059,25 +5064,30 @@ def _retry_e4_from_rows(
         return env
     if not recover(state):
         return env
-    text = f"{lead}\n{_served_text(state).strip()}".strip()
-    text = personal_output.say_withheld(state, text)
     rows = _served_rows(state)
-    rebuilt = build_answer_envelope(
-        answer_id=mint_id("ans"),
-        text=text,
-        badge=PLAIN_BADGE,
-        abstained=False,
-        sql_used=state.sql,
-        rows=rows,
-        chart=chart,
-        assumptions=trace_assumptions,
-        space_id=space_id,
-        session_id=session_id,
-        question=state.question,
-        ask_mode="live",
-        route="sql",
-        judged=state.judged,
-    )
+    said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
+    said = say_one_total(said, state.question, rows, str(state.sql or ""))
+    for notices in dict.fromkeys((beside, "")):
+        text = f"{lead}\n{said}\n{notices}".strip()
+        text = personal_output.say_withheld(state, text)
+        rebuilt = build_answer_envelope(
+            answer_id=mint_id("ans"),
+            text=text,
+            badge=PLAIN_BADGE,
+            abstained=False,
+            sql_used=state.sql,
+            rows=rows,
+            chart=chart,
+            assumptions=trace_assumptions,
+            space_id=space_id,
+            session_id=session_id,
+            question=state.question,
+            ask_mode="live",
+            route="sql",
+            judged=state.judged,
+        )
+        if not rebuilt["abstained"]:
+            break
     return _stamp(
         _restore(
             rebuilt,
@@ -5504,6 +5514,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 space_id=space_id,
                 session_id=session_id,
                 lead=lead,
+                beside=beside,
                 chart=chart,
                 trace_assumptions=trace_assumptions,
             )
