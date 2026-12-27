@@ -2170,7 +2170,7 @@ def _try_deterministic_compose(state: _Loop) -> bool:
     if not answer_declared.scalar_sentence(state, number):
         # Nothing says in words what this figure is, so the model words it next.
         return False
-    return recover(state)
+    return recover(state, count_only=False)
 
 
 def _compose(state: _Loop, chat: Chat) -> float:
@@ -5095,6 +5095,7 @@ def _retry_e4_from_rows(
     beside: str,
     chart: Any,
     trace_assumptions: list[str],
+    counted: bool = False,
 ) -> dict[str, Any]:
     """One recover-from-rows hop when E4 withheld a prose figure. WRONG gates stay.
 
@@ -5104,7 +5105,7 @@ def _retry_e4_from_rows(
     from dms_core.ids import mint_id
 
     from dms_executor.envelope import build_answer_envelope, say_each_currency, say_one_total
-    from dms_executor.plain_figures import recover
+    from dms_executor.plain_figures import only_the_count, recover
 
     notes = " ".join(str(a) for a in (env.get("assumptions") or []))
     if "prose figure" not in notes:
@@ -5113,6 +5114,8 @@ def _retry_e4_from_rows(
         return env
     if not recover(state):
         return env
+    if counted:
+        only_the_count(state)
     rows = _served_rows(state)
     said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
     said = say_one_total(said, state.question, rows, str(state.sql or ""))
@@ -5137,7 +5140,7 @@ def _retry_e4_from_rows(
         )
         if not rebuilt["abstained"]:
             break
-    return _stamp(
+    served = _stamp(
         _restore(
             rebuilt,
             text=text,
@@ -5146,6 +5149,20 @@ def _retry_e4_from_rows(
             sql_used=state.sql if UNMASK_ALL in state.unmask_columns else None,
         ),
         state,
+    )
+    if counted or served.get("abstained") is not True:
+        return served
+    # DMS's own sentence never takes the rows away: once more, with only how many there are.
+    return _retry_e4_from_rows(
+        state,
+        served,
+        space_id=space_id,
+        session_id=session_id,
+        lead=lead,
+        beside=beside,
+        chart=chart,
+        trace_assumptions=trace_assumptions,
+        counted=True,
     )
 
 
