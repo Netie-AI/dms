@@ -120,7 +120,12 @@ export function installSessionFetch(
       nextInit = { ...init, headers };
     }
     const res = await inner(input, nextInit);
-    if (res.status === 401 && !path.startsWith("/api/v1/auth/login")) {
+    const keep =
+      path.startsWith("/api/v1/auth/login") ||
+      path.startsWith("/api/v1/auth/providers") ||
+      path.startsWith("/api/v1/auth/guest-demo") ||
+      path.startsWith("/api/v1/auth/oidc/");
+    if (res.status === 401 && !keep) {
       if (sent) setSessionToken(null);
       for (const listener of lostListeners) listener();
     }
@@ -156,6 +161,9 @@ export async function readSession(): Promise<SessionState> {
 /** Plain words for a refused sign-in. */
 export function signInMessage(status: number, code: string | null): string {
   if (code === "company_required") return "You belong to more than one company. Type your company code.";
+  if (code === "guest_demo_disabled" || code === "guest_demo_space_unconfigured" || code === "guest_demo_space_missing") {
+    return "The guest demo is not available.";
+  }
   if (status === 401 || code === "auth_required") {
     return "That email and password do not match. Check them and try again.";
   }
@@ -183,6 +191,55 @@ export async function signIn(email: string, password: string, company?: string):
   } catch {
     throw new SignInError(signInMessage(0, null), null);
   }
+  return takeSession(res);
+}
+
+export type AuthProvider = {
+  id: string;
+  label: string;
+  configured: boolean;
+};
+
+export type AuthProviders = {
+  providers: AuthProvider[];
+  guest_demo: { enabled: boolean };
+};
+
+const NO_PROVIDERS: AuthProviders = { providers: [], guest_demo: { enabled: false } };
+
+/** Configured SSO buttons and whether guest demo is on. Missing env names stay off the page. */
+export async function readAuthProviders(): Promise<AuthProviders> {
+  let res: Response;
+  try {
+    res = await fetch("/api/v1/auth/providers");
+  } catch {
+    return NO_PROVIDERS;
+  }
+  if (!res.ok) return NO_PROVIDERS;
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  const raw = Array.isArray(body?.providers) ? body.providers : [];
+  const providers: AuthProvider[] = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as Record<string, unknown>;
+    if (typeof item.id !== "string" || typeof item.label !== "string") continue;
+    if (item.configured !== true) continue;
+    providers.push({ id: item.id, label: item.label, configured: true });
+  }
+  const guest = body?.guest_demo;
+  const enabled =
+    guest !== null &&
+    typeof guest === "object" &&
+    (guest as { enabled?: unknown }).enabled === true;
+  return { providers, guest_demo: { enabled } };
+}
+
+export function oidcStartHref(providerId: string, origin: string): string {
+  const redirect = `${origin}/api/v1/auth/oidc/${encodeURIComponent(providerId)}/callback`;
+  return `/api/v1/auth/oidc/${encodeURIComponent(providerId)}/start?redirect_uri=${encodeURIComponent(redirect)}`;
+}
+
+async function takeSession(res: Response): Promise<SessionUser> {
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
     const detail = body?.detail as { code?: unknown } | undefined;
@@ -190,17 +247,26 @@ export async function signIn(email: string, password: string, company?: string):
     throw new SignInError(signInMessage(res.status, code), code);
   }
   const token = typeof body?.token === "string" ? body.token : "";
-  if (!token) throw new SignInError(signInMessage(res.status, null), null);
-  setSessionToken(token);
+  if (token) setSessionToken(token);
   const who = await readSession();
-  if (who.kind !== "signed-in") throw new SignInError(signInMessage(500, null), null);
+  if (who.kind !== "signed-in") throw new SignInError(signInMessage(res.status, null), null);
   return who.user;
+}
+
+export async function signInGuest(): Promise<SessionUser> {
+  let res: Response;
+  try {
+    res = await fetch("/api/v1/auth/guest-demo", { method: "POST" });
+  } catch {
+    throw new SignInError(signInMessage(0, null), null);
+  }
+  return takeSession(res);
 }
 
 /** End the session here and on the server. The local token goes even if the server call fails. */
 export async function signOut(): Promise<void> {
   try {
-    if (sessionToken()) await fetch("/api/v1/auth/logout", { method: "POST" });
+    await fetch("/api/v1/auth/logout", { method: "POST" });
   } catch {
     // Offline: the token still leaves this browser below.
   } finally {

@@ -7,6 +7,7 @@ import { LeftNav } from "@/components/LeftNav";
 import { SourcePanel } from "@/components/SourcePanel";
 import { TabBar } from "@/components/TabBar";
 import { TopBar } from "@/components/TopBar";
+import { StudioGuideHost } from "@/components/studio/StudioGuideHost";
 import { useNavCollapsed, useSourcePanelOpen } from "@/context/AppContext";
 import { useIsLg } from "@/lib/viewport";
 
@@ -44,6 +45,7 @@ export function AppShell() {
         ) : null}
       </div>
       <TabBar inert={overlay} />
+      <StudioGuideHost />
       <ActivityToast />
       <ReportProblem />
     </div>

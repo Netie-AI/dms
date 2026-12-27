@@ -180,8 +180,9 @@ def current_subject(settings: Settings) -> Any:
     if sso_on():
         principal = current_principal()
         if principal is not None and principal.kind == "user":
+            role = "viewer" if principal.guest_demo else principal.role
             return _subject(
-                principal.user_id, principal.email, principal.role, "user", principal.tenant_id
+                principal.user_id, principal.email, role, "user", principal.tenant_id
             )
     role = (settings.dms_actor_role or "steward").strip().lower()
     return _subject(settings.dms_actor_user_id, "", role, "deployment", tenant)
@@ -505,6 +506,11 @@ def is_manager(settings: Settings) -> bool:
     subject = current_subject(settings)
     tenant = tenant_of(settings)
     if subject.tenant_id != tenant:
+        return False
+    from dms_api.auth_sso import current_principal
+
+    bound = current_principal()
+    if bound is not None and bound.guest_demo:
         return False
     row = get_store().assignment(tenant, subject.user_id)
     if row is not None:

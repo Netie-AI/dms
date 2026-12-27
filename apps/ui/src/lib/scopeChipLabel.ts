@@ -12,3 +12,11 @@ export function scopeChipLabel(
   }
   return `Asking: ${spaceName} · ${sourceCount} source${sourceCount === 1 ? "" : "s"}`;
 }
+
+/** Sources a Space can read. The list holds connected sources; uploaded files count on the Space. */
+export function scopedSources(
+  listed: number | null | undefined,
+  onSpace: number | null | undefined,
+): number | null {
+  return listed == null ? null : Math.max(listed, onSpace ?? 0);
+}
