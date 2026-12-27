@@ -262,6 +262,8 @@ _group(
         "clarify_ambiguous": _TWO_WAYS,
         "vague_question": _TWO_WAYS,
         "two_readings": _TWO_WAYS,
+        # A reading the person pressed was refused when it ran (NO-DEAD-END-01).
+        "pick_refused": f"This choice did not work out, {_NO_FIGURE}",
         "unsure": f"This result was not checked against a second query, {_NO_FIGURE}",
         "measure_tie": f"Two measures fit your question equally well, {_NO_FIGURE}",
         "measure_unranked": f"No single measure stood out for your question, {_NO_FIGURE}",
