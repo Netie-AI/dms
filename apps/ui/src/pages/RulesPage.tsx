@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { useApp } from "@/context/AppContext";
 import {
+  approveWithChoice,
   changeRule,
   listRules,
+  pagesWithoutText,
   reviseRule,
+  ruleConflict,
   STATUS_WORDS,
   uploadRuleDocument,
   type ProposedRule,
+  type Refusal,
+  type RuleConflictDetail,
+  type RuleFile,
 } from "@/lib/companyRules";
+import { ConflictChoice, laterWords, PagesChoice, ReplacesPicker } from "@/pages/RuleChoices";
 
 /**
  * DMS_COMPANY_RULES. A steward uploads the company's Word and PDF files, then
@@ -22,6 +29,10 @@ export function RulesPage() {
   const [notice, setNotice] = useState<string>("");
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [files, setFiles] = useState<RuleFile[]>([]);
+  const [replaces, setReplaces] = useState("");
+  const [conflict, setConflict] = useState<RuleConflictDetail | null>(null);
+  const [pages, setPages] = useState<{ file: File; sentence: string } | null>(null);
 
   const load = useCallback(
     async (offset = 0) => {
@@ -35,6 +46,7 @@ export function RulesPage() {
       }
       setError("");
       setTotal(res.value.total);
+      setFiles(res.value.files ?? []);
       setRules((before) => (offset === 0 ? res.value.rules : [...before, ...res.value.rules]));
     },
     [activeSpaceId],
@@ -53,30 +65,45 @@ export function RulesPage() {
     );
   }
 
-  const upload = async (file: File | undefined) => {
+  const upload = async (file: File | undefined, pagesLeftOut = false) => {
     if (!file) return;
     setBusy(true);
     setNotice("");
     setError("");
-    const res = await uploadRuleDocument(activeSpaceId, file);
+    setPages(null);
+    const res = await uploadRuleDocument(activeSpaceId, file, {
+      replaces: replaces || undefined,
+      pagesLeftOut,
+    });
     setBusy(false);
     if (!res.ok) {
+      if (pagesWithoutText(res)) {
+        setPages({ file, sentence: res.error });
+        return;
+      }
       setError(res.error);
       return;
     }
     setNotice(res.value.message);
+    setReplaces("");
     await load(0);
   };
 
-  const act = async (run: () => Promise<{ ok: true } | { ok: false; error: string }>) => {
+  const act = async (run: () => Promise<{ ok: true } | Refusal>) => {
     setBusy(true);
     setError("");
     const res = await run();
     setBusy(false);
     if (!res.ok) {
+      const asked = ruleConflict(res);
+      if (asked) {
+        setConflict(asked);
+        return;
+      }
       setError(res.error);
       return;
     }
+    setConflict(null);
     await load(0);
   };
 
@@ -90,6 +117,8 @@ export function RulesPage() {
       {role !== "steward" && role !== "admin" ? (
         <p className="mt-3 text-sm">Only a steward can upload or approve rules.</p>
       ) : (
+        <>
+        <ReplacesPicker files={files} value={replaces} disabled={busy} onChange={setReplaces} />
         <label className="mt-4 block text-sm">
           <span className="font-medium">Add a file (PDF or .docx)</span>
           <input
@@ -104,7 +133,26 @@ export function RulesPage() {
             className="mt-1 block w-full text-sm"
           />
         </label>
+        </>
       )}
+      {conflict ? (
+        <ConflictChoice
+          conflict={conflict}
+          busy={busy}
+          onClose={() => setConflict(null)}
+          onChoose={(resolve, starts) =>
+            void act(() => approveWithChoice(conflict.newRule.rule_id, resolve, starts))
+          }
+        />
+      ) : null}
+      {pages ? (
+        <PagesChoice
+          sentence={pages.sentence}
+          busy={busy}
+          onClose={() => setPages(null)}
+          onLeaveOut={() => void upload(pages.file, true)}
+        />
+      ) : null}
       <div aria-live="polite" className="mt-3 text-sm">
         {busy ? <p role="status">Working on it</p> : null}
         {notice ? <p data-testid="rules-notice">{notice}</p> : null}
@@ -178,12 +226,23 @@ export function RuleRow({
         {rule.file}
         {rule.file_version ? ` (version ${rule.file_version})` : ""}, {rule.location}
       </p>
+      {rule.before ? (
+        <p dir="auto" data-testid="rule-before" className="mt-1 text-xs text-[var(--color-ink-muted)]">
+          Before: {rule.before}
+        </p>
+      ) : null}
       <blockquote dir="auto" className="mt-1 text-sm text-[var(--color-ink)]">
         “{rule.quote}”
       </blockquote>
+      {rule.after ? (
+        <p dir="auto" data-testid="rule-after" className="mt-1 text-xs text-[var(--color-ink-muted)]">
+          After: {rule.after}
+        </p>
+      ) : null}
       <p className="mt-1 text-xs" data-testid="rule-status">
         {STATUS_WORDS[rule.status] ?? rule.status}
         {rule.status === "approved" && rule.approved_by ? ` by ${rule.approved_by}` : ""}
+        {laterWords(rule) ? `. ${laterWords(rule)}` : ""}
       </p>
       {canChange ? (
         <div className="mt-2 flex flex-wrap gap-2">

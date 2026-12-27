@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   fetchRuleDocument,
   fileHref,
+  notUsedCitations,
+  notUsedLine,
   ruleCitations,
   ruleLine,
   type RuleCitationItem,
@@ -24,10 +26,11 @@ export function RuleCitation({
   spaceId: string | null | undefined;
 }) {
   const rules = ruleCitations(envelope);
+  const notUsed = notUsedCitations(envelope);
   const note = typeof envelope?.rules_note === "string" ? envelope.rules_note : "";
   const conflict = envelope?.rules_conflict === true;
   const [open, setOpen] = useState<RuleCitationItem | null>(null);
-  if (rules.length === 0 && !note) return null;
+  if (rules.length === 0 && !note && notUsed.length === 0) return null;
   return (
     <div data-testid="rule-citation" className="mt-3 text-xs text-[var(--color-ink)]">
       {conflict ? (
@@ -51,6 +54,12 @@ export function RuleCitation({
             </li>
           ))}
         </ul>
+      ) : null}
+      {notUsed.length > 0 ? (
+        // The answer named these rules; the query that ran did not apply them.
+        <p data-testid="rule-citation-not-used" dir="auto" className="mt-1 text-[var(--color-ink-muted)]">
+          {notUsedLine(notUsed)}
+        </p>
       ) : null}
       {note ? (
         <p data-testid="rule-citation-none" className="text-[var(--color-ink-muted)]">

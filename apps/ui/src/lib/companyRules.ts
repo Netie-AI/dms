@@ -23,6 +23,8 @@ export type RuleFields = {
   rules?: unknown;
   rules_note?: unknown;
   rules_conflict?: unknown;
+  /** Rules the answer said it applied and the executed query did not. */
+  rules_not_used?: unknown;
 };
 
 export type ProposedRule = RuleCitationItem & {
@@ -30,7 +32,15 @@ export type ProposedRule = RuleCitationItem & {
   version: number;
   approved_by?: string;
   current_file?: boolean;
+  /** The passages just before and after, so the steward sees the rule in its place. */
+  before?: string;
+  after?: string;
+  /** A rule that counts from a later day, or stops on a later day. */
+  starts_at?: string;
+  ends_at?: string;
 };
+
+export type RuleFile = { doc_id: string; file: string; version: number };
 
 export type RulePassage = {
   passage: number;
@@ -81,6 +91,25 @@ export function ruleCitations(env: RuleFields | null | undefined): RuleCitationI
   });
 }
 
+/** Rules on the envelope the answer named and the executed query did not apply. */
+export function notUsedCitations(env: RuleFields | null | undefined): RuleCitationItem[] {
+  return ruleCitations({ rules: env?.rules_not_used });
+}
+
+/** "Not used in this answer: “line” (file, place)". */
+export function notUsedLine(rules: Pick<RuleCitationItem, "file" | "location" | "quote">[]): string {
+  const each = rules.map((r) => `“${r.quote}” (${r.location ? `${r.file}, ${r.location}` : r.file})`);
+  return `Not used in this answer: ${each.join("; ")}`;
+}
+
+/** The day part of a stored time, for "from 5 January 2027". */
+export function dayWords(iso: string | undefined): string {
+  if (!iso) return "";
+  const day = new Date(iso);
+  if (Number.isNaN(day.getTime())) return iso.slice(0, 10);
+  return day.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
 /** The words beside the figure: Rule: file, place, “quoted line”. */
 export function ruleLine(rule: Pick<RuleCitationItem, "file" | "location" | "quote">): string {
   const where = rule.location ? `${rule.file}, ${rule.location}` : rule.file;
@@ -114,7 +143,9 @@ export async function refusalSentence(res: Response, fallback: string): Promise<
   return fallback;
 }
 
-type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+/** A refusal keeps its code and fields, so the page can ask the steward to choose. */
+export type Refusal = { ok: false; error: string; status?: number; detail?: Record<string, unknown> };
+type Result<T> = { ok: true; value: T } | Refusal;
 
 async function call<T>(path: string, init: RequestInit | undefined, fallback: string): Promise<Result<T>> {
   let res: Response;
@@ -124,8 +155,44 @@ async function call<T>(path: string, init: RequestInit | undefined, fallback: st
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     return { ok: false, error: OFFLINE };
   }
-  if (!res.ok) return { ok: false, error: await refusalSentence(res, fallback) };
+  if (!res.ok) {
+    const copy = res.clone();
+    let detail: Record<string, unknown> | undefined;
+    try {
+      const body = (await copy.json()) as { detail?: unknown };
+      if (body?.detail && typeof body.detail === "object") detail = body.detail as Record<string, unknown>;
+    } catch {
+      /* not JSON */
+    }
+    return { ok: false, error: await refusalSentence(res, fallback), status: res.status, detail };
+  }
   return { ok: true, value: (await res.json()) as T };
+}
+
+/** The two texts a conflict carries: the rule being approved and the live ones it contradicts. */
+export type RuleConflictDetail = {
+  message: string;
+  newRule: ProposedRule;
+  live: ProposedRule[];
+  canKeepBoth: boolean;
+};
+
+export function ruleConflict(res: Refusal): RuleConflictDetail | null {
+  const d = res.detail;
+  if (!d || d.code !== "rule_conflict" || !d.new || !Array.isArray(d.live)) return null;
+  return {
+    message: res.error,
+    newRule: d.new as ProposedRule,
+    live: d.live as ProposedRule[],
+    canKeepBoth: d.can_keep_both === true,
+  };
+}
+
+/** PDF pages with no text, which the steward must agree to leave out. */
+export function pagesWithoutText(res: Refusal): number[] | null {
+  const d = res.detail;
+  if (!d || d.code !== "document_pages_without_text" || !Array.isArray(d.pages)) return null;
+  return d.pages.filter((p): p is number => typeof p === "number");
 }
 
 const q = (spaceId: string) => `space_id=${encodeURIComponent(spaceId)}`;
@@ -146,7 +213,7 @@ export function listRules(
   spaceId: string,
   offset = 0,
   signal?: AbortSignal,
-): Promise<Result<{ rules: ProposedRule[]; total: number }>> {
+): Promise<Result<{ rules: ProposedRule[]; total: number; files?: RuleFile[] }>> {
   return call(
     `/v1/studio/rules?${q(spaceId)}&offset=${offset}`,
     { signal },
@@ -156,11 +223,25 @@ export function listRules(
 
 export type UploadReceipt = { doc_id: string; filename: string; version: number; message: string };
 
-export function uploadRuleDocument(spaceId: string, file: File): Promise<Result<UploadReceipt>> {
+export type UploadChoice = {
+  /** The earlier file in this Space that this one is a newer version of. */
+  replaces?: string;
+  /** The steward agreed to leave out PDF pages that have no text. */
+  pagesLeftOut?: boolean;
+};
+
+export function uploadRuleDocument(
+  spaceId: string,
+  file: File,
+  choice: UploadChoice = {},
+): Promise<Result<UploadReceipt>> {
   const form = new FormData();
   form.append("file", file, file.name);
+  let extra = "";
+  if (choice.replaces) extra += `&replaces=${encodeURIComponent(choice.replaces)}`;
+  if (choice.pagesLeftOut) extra += "&pages_left_out=true";
   return call(
-    `/v1/studio/rules/documents?${q(spaceId)}`,
+    `/v1/studio/rules/documents?${q(spaceId)}${extra}`,
     { method: "POST", body: form },
     `${file.name} could not be uploaded. Try again.`,
   );
@@ -173,6 +254,23 @@ export function changeRule(
   return call(
     `/v1/studio/rules/${encodeURIComponent(ruleId)}/${action}`,
     { method: "POST" },
+    "The change was refused. Reload and try again.",
+  );
+}
+
+/** Approve after the steward chose which rule counts, and from which day. */
+export function approveWithChoice(
+  ruleId: string,
+  resolve: "use_new" | "keep_old" | "keep_both",
+  starts?: string,
+): Promise<Result<ProposedRule>> {
+  return call(
+    `/v1/studio/rules/${encodeURIComponent(ruleId)}/approve`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolve, starts: starts || null }),
+    },
     "The change was refused. Reload and try again.",
   );
 }
@@ -193,6 +291,6 @@ export const STATUS_WORDS: Record<string, string> = {
   proposed: "Waiting for approval",
   approved: "Approved",
   withdrawn: "Withdrawn",
-  replaced: "Replaced by a newer wording",
+  replaced: "Replaced by another rule",
   retired: "From an older version of the file",
 };
