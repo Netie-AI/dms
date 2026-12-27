@@ -61,16 +61,32 @@ export const OWN_STEPS = [
 
 const same = (a: string, b: string) => a.trim().replace(/\s+/g, " ").toLowerCase() === b.trim().replace(/\s+/g, " ").toLowerCase();
 
+/** Reason codes DMS itself writes for a refusal for rights. Another question does not help. */
+const RIGHTS = /permission|ungranted|not_granted|access|grant/i;
+
+function refusedForRights(envelope: AnswerEnvelope): boolean {
+  const codes = [envelope.abstain_reason ?? "", ...(envelope.assumptions ?? [])].map(String);
+  return Boolean(envelope.access_needed) || codes.some((code) => RIGHTS.test(code.split(":")[0]));
+}
+
+/** A pick whose statement was refused: DMS says so and shows the other choices again. */
+export function pickFailed(envelope: AnswerEnvelope): boolean {
+  return (envelope.assumptions ?? []).some((code) => String(code) === "pick_refused");
+}
+
 /**
  * NO-DEAD-END-01: up to three questions this Space can answer, under a refusal that has no card of its
- * own. Never the question just refused, and nothing where the refusal names its own next step.
+ * own. Never a question already refused in this chat, nothing under a refusal for rights, and nothing
+ * where the refusal names its own next step.
  */
-export function askInstead(envelope: AnswerEnvelope, refused: string, offered: Starter[]): string[] {
+export function askInstead(envelope: AnswerEnvelope, refused: string | string[], offered: Starter[]): string[] {
   // A choice card or an access card is drawn by the answer itself (the caller checks those two).
   if (envelope.reconfirm || envelope.suggestions?.length) return [];
+  if (refusedForRights(envelope)) return [];
   const text = envelope.text ?? "";
   if (OWN_STEPS.some((step) => text.includes(step))) return [];
-  return [...new Set(offered.map((s) => s.question))].filter((q) => !same(q, refused)).slice(0, 3);
+  const before = Array.isArray(refused) ? refused : [refused];
+  return [...new Set(offered.map((s) => s.question))].filter((q) => !before.some((r) => same(q, r))).slice(0, 3);
 }
 
 const TIME = /^(\d{4}([-/.]\d{1,2}){0,2}|\d{4}[- ]?Q[1-4]|Q[1-4]([- ]?\d{4})?|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*([- ]?\d{2,4})?)$/i;

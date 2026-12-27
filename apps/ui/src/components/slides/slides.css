@@ -97,6 +97,9 @@ div.shot--wait { display: grid; align-content: center; gap: 4%; padding: 0 12%; 
   .deck__body { padding: 14px 14px 10px; } .stage { max-width: none; min-width: 0; } .deck__foot { padding: 10px 14px 12px; }
   .deck__foot .steps__row, .steps .steps__row, .looks { flex-wrap: nowrap; margin: 0 -14px; padding: 2px 14px; overflow-x: auto; scrollbar-width: none; } .deck__foot .step, .steps .step, .look { flex: none; }
   .steps .step--ask { max-width: 78vw; } .looks { margin-top: 10px; }
+  /* NO-DEAD-END-01: the questions under a refusal stand one below the other, nothing cut off. */
+  .steps--stack .steps__row { flex-direction: column; align-items: stretch; flex-wrap: nowrap; margin: 0; padding: 0; overflow: visible; }
+  .steps--stack .step, .steps--stack .step--ask { flex: none; max-width: 100%; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
 }
 @keyframes sheet-up { from { opacity: 0; transform: translateY(60px); } }
 @media (prefers-reduced-motion: reduce) {

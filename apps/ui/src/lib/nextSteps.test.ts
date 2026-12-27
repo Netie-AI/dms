@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MapTable } from "./contextLens";
-import { askInstead, crewLink, followUps, OWN_STEPS, starters } from "./nextSteps";
+import { askInstead, crewLink, followUps, OWN_STEPS, pickFailed, starters } from "./nextSteps";
 import type { AnswerEnvelope } from "./types";
 
 const table = (label: string, columns: string[], rows = 10): MapTable => ({
@@ -59,6 +59,22 @@ describe("NO-DEAD-END-01: what follows a refusal", () => {
   it("offers nothing without tables", () => expect(askInstead(refusal(), "x", [])).toEqual([]));
   it("keeps a refusal with its own next step alone", () => {
     for (const step of OWN_STEPS) expect(askInstead(refusal({ text: `No figure. ${step}` }), "x", offered)).toEqual([]);
+  });
+  it("offers nothing under a refusal for rights, Access denied included", () => {
+    const denied = refusal({ text: "Access denied: you may not query this source.", abstain_reason: "source_permission_denied" });
+    expect(askInstead(denied, "x", offered)).toEqual([]);
+    expect(askInstead(refusal({ assumptions: ["ungranted"] } as Partial<AnswerEnvelope>), "x", offered)).toEqual([]);
+  });
+  it("never offers a question this chat already had refused", () => {
+    const before = ["What is in machines, and what stands out?", "what is in LOTS, and what stands out?"];
+    expect(askInstead(refusal(), before, offered)).toEqual([
+      "What is in shifts, and what stands out?",
+      "What is in orders, and what stands out?",
+    ]);
+  });
+  it("knows a pick that did not work out", () => {
+    expect(pickFailed(refusal({ assumptions: ["two_readings", "pick_refused"] } as Partial<AnswerEnvelope>))).toBe(true);
+    expect(pickFailed(refusal({ assumptions: ["two_readings"] } as Partial<AnswerEnvelope>))).toBe(false);
   });
   it("adds nothing beside a confirm card or offered chips", () => {
     expect(askInstead(refusal({ reconfirm: { suggested_question: "Sales by month" } } as Partial<AnswerEnvelope>), "x", offered)).toEqual([]);

@@ -479,6 +479,127 @@ test.describe("NO-DEAD-END-01 Part C", () => {
   }
 });
 
+// NO-DEAD-END-01 repair: invented choices, as the plain path writes them.
+const LIMIT_LINE = "The AI chose this limit: 5%. Your data sets none.";
+const ASKS = envelope({
+  answer_id: "ans_asks",
+  text: "Too much by which measure?",
+  abstain_reason: "two_readings",
+  assumptions: ["two_readings"],
+  clarify: {
+    clarify_id: "c_scrap",
+    question: "Too much by which measure?",
+    readings: [
+      { reading_id: "r1", label: "Any scrap at all on PRS-03" },
+      { reading_id: "r2", label: "More than 5% of the pieces scrapped", uses: LIMIT_LINE },
+    ],
+  },
+});
+const PICK_FAILED = envelope({
+  answer_id: "ans_pick_failed",
+  text: "This choice did not work out: More than 5% of the pieces scrapped.",
+  abstain_reason: "two_readings",
+  assumptions: ["two_readings", "pick_refused"],
+  clarify: {
+    clarify_id: "c_again",
+    question: "This choice did not work out: More than 5% of the pieces scrapped.",
+    readings: [{ reading_id: "r1", label: "Any scrap at all on PRS-03" }],
+  },
+});
+
+test.describe("NO-DEAD-END-01 repair: the card and the line", () => {
+  test.describe.configure({ timeout: 60_000 });
+  for (const width of [390, 1440]) {
+    test(`a card that asks reads 'Which do you mean?' and names the chosen limit at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await install(page, [() => ASKS]);
+      await page.goto("/");
+      await page.getByPlaceholder(/Ask about your data/i).fill("Is the press line scrapping too much?");
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      const card = page.getByTestId("clarify-card");
+      await expect(card).toBeVisible();
+      await expect(card.getByRole("heading", { name: "Which do you mean?" })).toBeVisible();
+      await expect(page.getByText("one question first").first()).toBeVisible();
+      await expect(page.getByText("no answer — on purpose")).toHaveCount(0);
+      await expect(page.getByTestId("clarify-uses-r2")).toHaveText(LIMIT_LINE);
+      await expect(page.getByTestId("clarify-uses-r1")).toHaveCount(0);
+      await expect(page.getByText("Pick a table in Library")).toHaveCount(0);
+      await expect(page.getByText("Ask about this table")).toHaveCount(0);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("no line of questions under Access denied", async ({ page }) => {
+    await install(page, [
+      () =>
+        envelope({
+          text: "Access denied: you do not have permission to query the press source.",
+          abstain_reason: "source_permission_denied",
+          assumptions: ["source_permission_denied:src_press"],
+        }),
+    ]);
+    await nextAfterRefusal(page, true);
+    await page.goto("/");
+    await page.getByPlaceholder(/Ask about your data/i).fill("Scrap by shift");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByText("Access denied", { exact: false }).first()).toBeVisible();
+    await expect(page.getByTestId("ask-instead")).toHaveCount(0);
+  });
+
+  test("a question already refused in this chat is never offered", async ({ page }) => {
+    await install(page, [() => REFUSED]);
+    await nextAfterRefusal(page, true);
+    await askRefused(page, "What is in machines, and what stands out?");
+    await page.getByPlaceholder(/Ask about your data/i).fill(ASK_LOTS);
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    const line = page.getByTestId("ask-instead");
+    await expect(line.getByRole("button")).toHaveText([
+      "What is in shifts, and what stands out?",
+      "What is in orders, and what stands out?",
+    ]);
+  });
+
+  test("a pick that did not work out says so, shows the other choice and a line", async ({ page }) => {
+    const seen = await install(page, [() => ASKS, () => PICK_FAILED]);
+    await nextAfterRefusal(page, true);
+    await page.goto("/");
+    await page.getByPlaceholder(/Ask about your data/i).fill("Is the press line scrapping too much?");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await page.getByRole("button", { name: /More than 5% of the pieces/ }).click();
+    await expect(page.getByText("This choice did not work out", { exact: false }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Any scrap at all on PRS-03" })).toBeVisible();
+    await expect(page.getByTestId("ask-instead")).toBeVisible();
+    expect(seen[1]).toMatchObject({ _route: "pick", reading_id: "r2" });
+  });
+
+  test("at 390 px every question stands one below the other, nothing cut off", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await install(page, [() => REFUSED]);
+    await nextAfterRefusal(page, true);
+    await askRefused(page, "Scrap by shift");
+    const offered = page.getByTestId("ask-instead").getByRole("button");
+    await expect(offered).toHaveCount(3);
+    const boxes = [];
+    for (const button of await offered.all()) {
+      const box = await button.boundingBox();
+      expect(box).not.toBeNull();
+      boxes.push(box!);
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+      // The whole question is drawn: its text is not clipped inside the button.
+      const clipped = await button.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(clipped).toBe(false);
+    }
+    for (let i = 1; i < boxes.length; i += 1) {
+      expect(boxes[i].y).toBeGreaterThanOrEqual(boxes[i - 1].y + boxes[i - 1].height - 1);
+      expect(Math.abs(boxes[i].x - boxes[0].x)).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
 test.describe("R1-UI-CLARIFY-01 phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

@@ -8,10 +8,10 @@ import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import {
   isAbstain,
-  namedAbstainReason,
   readAccess,
   readClarify,
   serverSpaceIds,
+  shownAbstainReason,
   switchableSpaces,
 } from "@/components/studio/abstainReason";
 import { CreateDocsPanel, seedFromEnvelope, type CreateDocsSeed } from "@/components/studio/CreateDocsPanel";
@@ -41,7 +41,7 @@ import {
   rowsToCsv,
   xlsxDownloadName,
 } from "@/lib/rowsToCsv";
-import { plainReceiptWhy, plainShownReason, visibleReason } from "@/lib/reasonCopy";
+import { plainReceiptWhy, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
 import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
@@ -223,10 +223,13 @@ export function AnswerMessage({
   envelope,
   question,
   seeds,
+  onFollow,
 }: {
   envelope: AnswerEnvelope;
   question?: string;
   seeds?: CreateDocsSeed[];
+  /** NO-DEAD-END-01: the answer a pick on this card came back with. */
+  onFollow?: (next: AnswerEnvelope) => void;
 }) {
   const {
     selectValue,
@@ -413,7 +416,7 @@ export function AnswerMessage({
   const access = readAccess(envelope);
   // One sentence is shown once: the clarify card's question, else the answer text, else the note.
   const asked = clarify?.question.trim();
-  const note = plainShownReason(namedAbstainReason(envelope));
+  const note = shownAbstainReason(envelope);
   const noteRepeats = note === asked || note === prose.trim();
 
   async function pickReading(reading: ClarifyReading) {
@@ -429,6 +432,7 @@ export function AnswerMessage({
         }),
       );
       setFollow(next);
+      onFollow?.(next);
     } catch {
       setCardError("The reading did not run.");
     } finally {
@@ -460,7 +464,7 @@ export function AnswerMessage({
   }
 
   if (follow) {
-    return <AnswerMessage envelope={follow} question={question} seeds={seeds} />;
+    return <AnswerMessage envelope={follow} question={question} seeds={seeds} onFollow={onFollow} />;
   }
 
   if (envelope.sell_profile === true) {
@@ -501,7 +505,7 @@ export function AnswerMessage({
       title="What does this badge mean?"
       className="inline-flex cursor-pointer items-center"
     >
-      <Badge kind={envelope.badge} />
+      <Badge kind={envelope.badge} asks={Boolean(clarify)} />
     </button>
     {envelope.confidence?.label ? (
       <ConfidenceBadge
@@ -891,7 +895,9 @@ export function AnswerMessage({
             );
           })}
         </ul>
-        <p className="mt-2 flex flex-wrap gap-3 text-sm">
+        {/* NO-DEAD-END-01: the "table" links only where the answer names a table it meant. */}
+        {(productMode !== "cream" || (envelope.grounded_tables?.length ?? 0) > 0) && (
+        <p className="mt-2 flex flex-wrap gap-3 text-sm" data-testid="abstain-table-links">
           <Link
             to={ceoSafeHref(productMode, "/ontology")}
             className="tap-pad text-[var(--color-accent)] hover:underline"
@@ -905,6 +911,7 @@ export function AnswerMessage({
             {productMode === "cream" ? "Ask about this table" : "Attach the missing source"}
           </Link>
         </p>
+        )}
       </div>
     )}
     </>

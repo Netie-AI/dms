@@ -7,6 +7,7 @@
  * the question sentence.
  */
 
+import { choiceNote, plainShownReason } from "@/lib/reasonCopy";
 import type {
   AccessCandidate,
   AccessNeeded,
@@ -234,4 +235,10 @@ export function namedAbstainReason(env: AbstainFields): string {
     .trim()
     .split("\n")[0];
   return first ? first.slice(0, 160) : "no_reason_given";
+}
+
+/** NO-DEAD-END-01: the plain reason shown for an abstain; with one choice left on its card,
+ * "until you choose" speaks of that one choice. */
+export function shownAbstainReason(env: AbstainFields): string {
+  return choiceNote(plainShownReason(namedAbstainReason(env)), readClarify(env)?.readings.length ?? 0);
 }

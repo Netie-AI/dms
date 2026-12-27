@@ -96,7 +96,7 @@ export const REASON_COPY: Record<string, string> = {
   no_path: "No join connects that question to the data, so no figure was given.",
   no_plan: "No plan was produced for that question, so no figure was given.",
   no_space: "No Space was selected, so no figure was given.",
-  no_sql: "No query was produced for that question, so no figure was given.",
+  no_sql: "I found no safe way to work this out, so no figure was given.",
   not_in_data: "The data does not contain what the question asks for, so no figure was given.",
   not_in_ontology:
     "That item is not in the approved model for this Space, so no figure was given until you confirm it.",
@@ -279,6 +279,13 @@ export function visibleReason(text: string | undefined, code: string | undefined
   const prose = (text ?? "").trim();
   if (prose && !isBareCode(prose)) return replaceBadgeTokens(prose);
   return plainShownReason(prose || (code ?? ""));
+}
+
+/** NO-DEAD-END-01: with one choice left, "until you choose" speaks of that one choice. */
+export const ONE_CHOICE_NOTE = "No figure was given until you choose the reading below.";
+
+export function choiceNote(note: string, choices: number): string {
+  return choices === 1 && /until you choose\.$/.test(note) ? ONE_CHOICE_NOTE : note;
 }
 
 export function badgeSentence(kind: string): string {

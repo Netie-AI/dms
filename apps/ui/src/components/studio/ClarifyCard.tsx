@@ -58,7 +58,7 @@ export function ClarifyCard({
         id={titleId}
         className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]"
       >
-        Clarify
+        Which do you mean?
       </h2>
       <p id={questionId} data-testid="clarify-question" className="mt-2 break-words text-sm text-[var(--color-ink)]">
         {block.question}

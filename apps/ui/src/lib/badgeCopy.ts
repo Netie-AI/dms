@@ -23,6 +23,10 @@ export const BADGE_COPY: Record<BadgeKind, { label: string; tone: BadgeTone }> =
   ABSTAIN: { label: "no answer — on purpose", tone: "mute" },
 };
 
+/** NO-DEAD-END-01: the chip on a card that asks the person to choose. No figure yet, and
+ * "no answer" is not true of a question back. */
+export const ASKS_LABEL = "one question first";
+
 /** True when this badge asserts the number beside it can be relied on. */
 export function isConfident(kind: BadgeKind): boolean {
   return BADGE_COPY[kind].tone === "ok";

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { isAbstain, namedAbstainReason, type AbstainFields } from "@/components/studio/abstainReason";
-import { isBareCode, plainShownReason, recordedModel } from "@/lib/reasonCopy";
+import { isAbstain, namedAbstainReason, shownAbstainReason, type AbstainFields } from "@/components/studio/abstainReason";
+import { isBareCode, recordedModel } from "@/lib/reasonCopy";
 
 export type StampEnvelope = AbstainFields & {
   served_model?: unknown;
@@ -38,7 +38,7 @@ export function AbstainNote({ envelope }: { envelope: StampEnvelope }) {
       className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5"
     >
       <p data-testid="abstain-label" className="text-sm text-[var(--color-ink)]">
-        {plainShownReason(namedAbstainReason(envelope))}
+        {shownAbstainReason(envelope)}
       </p>
     </div>
   );

@@ -1,8 +1,10 @@
 import type { BadgeKind, ConfidenceLabel } from "@/lib/types";
-import { BADGE_COPY, type BadgeTone } from "@/lib/badgeCopy";
+import { ASKS_LABEL, BADGE_COPY, type BadgeTone } from "@/lib/badgeCopy";
 
-export function Badge({ kind }: { kind: BadgeKind }) {
-  const { label, tone } = BADGE_COPY[kind];
+/** ``asks``: the answer is a card that asks the person to choose (NO-DEAD-END-01). */
+export function Badge({ kind, asks = false }: { kind: BadgeKind; asks?: boolean }) {
+  const { label: plain, tone } = BADGE_COPY[kind];
+  const label = asks && kind === "ABSTAIN" ? ASKS_LABEL : plain;
   const color =
     tone === "ok"
       ? "text-[var(--color-badge-ok)] bg-[var(--color-accent-soft)]"
