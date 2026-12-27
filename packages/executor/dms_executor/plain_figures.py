@@ -1621,8 +1621,8 @@ def narrative_from_rows(
 
     - 1x1 numeric cell: the figure, named by its own column.
     - 1xN row: states every labelled value from that row.
-    - 2 rows or more: the count and the first row; past 5 rows also full-result
-      totals/ranges from ``build_summary_stats``. The table shows the rows.
+    - 2 rows or more: the count and the first row; past 5 rows also the
+      ranges from ``build_summary_stats``, never a total. The table shows the rows.
     Never returns ``_TABLE_SENTENCE`` while rows exist.
     """
     if not rows:
@@ -1688,13 +1688,8 @@ def narrative_from_rows(
     stats = build_summary_stats(rows)
     num_cols = stats.get("numeric_columns")
     if isinstance(num_cols, Mapping):
-        sums = [
-            f"{_label(col)} {info['sum']}"
-            for col, info in num_cols.items()
-            if isinstance(info, Mapping) and "sum" in info
-        ]
-        if sums:
-            return f"{text} Across all of them, totals are {', '.join(sums[:3])}."
+        # Never a total here: no query worked it out, and a price, a month-end stock or a
+        # figure that repeats beside several rows must not be added up.
         ranges = [
             f"{_label(col)} from {info['min']} to {info['max']}"
             for col, info in num_cols.items()
