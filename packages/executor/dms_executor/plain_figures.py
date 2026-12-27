@@ -31,6 +31,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
@@ -1697,8 +1698,27 @@ def numbers_backed(
     return bad is None
 
 
-def recover(state: Any) -> bool:
+def only_the_count(state: Any) -> None:
+    """Leave the rows and one line that holds no figure of theirs."""
+    _own_line(state, _counted(state.rows))
+
+
+def _own_line(state: Any, text: str) -> None:
+    state.answer_src = text
+    state.answer = text
+    for src, shown, _tag in _FIELDS:
+        if src == "answer_src":
+            continue
+        setattr(state, src, "")
+        setattr(state, shown, "")
+    state.failed = ""
+
+
+def recover(state: Any, *, count_only: bool = True) -> bool:
     """Replace the model text with a deterministic row-backed sentence for any shape.
+
+    DMS's own sentence never takes the rows away: when the check refuses it, the text says how
+    many rows there are. Without ``count_only`` the caller has another way to word the answer.
 
     When the figure check could not run, the served text opens with the
     ``figure_check_unavailable`` sentence, so the degradation shows (#996).
@@ -1726,27 +1746,73 @@ def recover(state: Any) -> bool:
         or not numbers_backed(text, rows, question=asked, masked_rows=cover, **shape)
     ):
         text = _declared_sentence(state, rows, cover) or narrative_from_rows(rows, cover)
-    if (
-        not text
-        or "DMSMASK_" in text
-        or PLACEHOLDER.search(text)
-        or not numbers_backed(text, rows, question=asked, masked_rows=cover, **shape)
-    ):
+    if not text or "DMSMASK_" in text or PLACEHOLDER.search(text):
         return False
-    state.answer_src = text
-    state.answer = text
-    for src, shown, _tag in _FIELDS:
-        if src == "answer_src":
-            continue
-        setattr(state, src, "")
-        setattr(state, shown, "")
-    state.failed = ""
-    _polish(state, rows, asked, masked_rows=cover)
+    # The dates as this sentence writes them are cells too. The model's own words had their
+    # check above, without them.
+    cells = [*cover, *_with_dates(cover)]
+    if not numbers_backed(text, rows, question=asked, masked_rows=cells, **shape):
+        if not count_only:
+            return False
+        text = _counted(rows)
+    _own_line(state, text)
+    _polish(state, rows, asked, masked_rows=cells)
     if unchecked:
         lead = f"{refusal_text(CHECK_UNAVAILABLE)} Straight from the query instead:"
         state.answer_src = f"{lead} {state.answer_src}".strip()
         state.answer = f"{lead} {state.answer}".strip()
     return True
+
+
+def _counted(rows: Sequence[Mapping[str, Any]]) -> str:
+    """The line with no figure of the result in it."""
+    if len(rows) == 1:
+        return "I found 1 result; the table shows it."
+    return f"I found {len(rows)} results; the table lists all of them."
+
+
+#: A date as SQLite and a connected database hand it over.
+_ISO_DAY = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]00:00(?::00(?:\.0+)?)?)?")
+
+
+def _midnight(value: Any) -> date | None:
+    """The day of a DATE, or of a TIMESTAMP that holds no time of day."""
+    if isinstance(value, str) and _ISO_DAY.fullmatch(value):
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    if isinstance(value, datetime):
+        return value.date() if value.time() == time() else None
+    return value if isinstance(value, date) else None
+
+
+def _with_dates(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The rows with each date written as DMS writes dates elsewhere.
+
+    ``1 May 2026``. A column of several first days, not only of quarters, holds months:
+    ``May 2026``.
+    """
+    from dms_executor.period_end import _spoken
+
+    held: dict[str, list[date]] = {}
+    for row in rows:
+        for key, value in row.items():
+            if day := _midnight(value):
+                held.setdefault(key, []).append(day)
+    months = {
+        key for key, days in held.items()
+        if all(d.day == 1 for d in days) and any(d.month % 3 != 1 for d in days)
+        and len(set(days)) > 1
+    }
+
+    def written(key: str, value: Any) -> Any:
+        day = _midnight(value)
+        if day is None:
+            return value
+        return f"{day:%B %Y}" if key in months else _spoken(day)
+
+    return [{key: written(key, value) for key, value in row.items()} for row in rows]
 
 
 def _fmt_cell(raw_val: Any, shown_val: Any) -> str:
@@ -1807,7 +1873,8 @@ def narrative_from_rows(
     """
     if not rows:
         return ""
-    cover_rows = masked if masked is not None and len(masked) == len(rows) else rows
+    cover_rows = _with_dates(masked if masked is not None and len(masked) == len(rows) else rows)
+    rows = _with_dates(rows)
     cols: list[str] = []
     seen_cols: set[str] = set()
     for row in rows:
@@ -1860,7 +1927,7 @@ def narrative_from_rows(
         [_label(c) for c in cols],
         max_cols=4,
     )
-    text = f"I found {len(rows)} results; the table lists all of them."
+    text = _counted(rows)
     if first:
         text += f" The first is {first}."
     if len(rows) <= 5:
