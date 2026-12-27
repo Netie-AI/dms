@@ -417,6 +417,7 @@ def run_plain(
             if not chosen:
                 # The model has not seen what the remembered statement was refused for.
                 state.unread = state.unread_told = None
+                state.none_told = False
             cost = _tool_loop(state, caller)
         if state.rows:
             can_skip = (

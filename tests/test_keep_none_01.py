@@ -303,15 +303,24 @@ def test_the_prompt_asks_for_the_key_and_not_the_star() -> None:
 
 @pytest.mark.parametrize(
     ("counted", "rows"),
-    [("*", None), ("o.supplier", [("Aldi", 1), ("Boron", 0), ("Eon", 2)])],
-    ids=["star", "key"],
+    [
+        (", COUNT(*) AS n {} GROUP BY s.label ORDER BY 1", None),
+        (
+            ", COUNT(o.supplier) AS n {} GROUP BY s.label ORDER BY 1",
+            [("Aldi", 1), ("Boron", 0), ("Eon", 2)],
+        ),
+        ("{} GROUP BY s.label ORDER BY COUNT(*) DESC LIMIT 1", [("Eon",)]),
+        ("{} GROUP BY s.label HAVING COUNT(*) > 1", [("Eon",)]),
+        (", COUNT(*) AS n {} WHERE s.closed_on IS NULL GROUP BY s.label", None),
+    ],
+    ids=["star", "key", "most_orders", "more_than_one", "still_active"],
 )
 def test_a_connected_database_is_checked_where_it_is(
     rig: Any,  # noqa: F811
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     counted: str,
-    rows: list[tuple[str, int]] | None,
+    rows: list[tuple[Any, ...]] | None,
 ) -> None:
     from dms_executor.inplace_ask import run_inplace_ask
     from fixtures.trading_company import build_trading_company_space
@@ -322,12 +331,14 @@ def test_a_connected_database_is_checked_where_it_is(
     root.mkdir()
     monkeypatch.setenv("DMS_SQLITE_SOURCE_ROOT", str(root))
     con = sqlite3.connect(root / "buy.sqlite")
-    con.execute("create table suppliers (supplier text primary key, label text)")
+    con.execute("create table suppliers (supplier text primary key, label text, closed_on text)")
     con.execute(
         "create table orders (order_no text primary key, "
         "supplier text references suppliers(supplier))"
     )
-    con.execute("insert into suppliers values ('S1','Aldi'), ('S2','Boron'), ('S5','Eon')")
+    con.execute(
+        "insert into suppliers(supplier, label) values ('S1','Aldi'), ('S2','Boron'), ('S5','Eon')"
+    )
     con.execute("insert into orders values ('O1','S1'), ('O5','S5'), ('O6','S5')")
     con.commit()
     con.close()
@@ -346,8 +357,10 @@ def test_a_connected_database_is_checked_where_it_is(
     assert reg.status_code == 201, reg.text
     model = _Writer()
     model.plan = [
-        f"SELECT s.label AS name, COUNT({counted}) AS n FROM buy_db.suppliers s "
-        "LEFT JOIN buy_db.orders o ON o.supplier = s.supplier GROUP BY s.label ORDER BY 1"
+        "SELECT s.label AS name"
+        + counted.format(
+            " FROM buy_db.suppliers s LEFT JOIN buy_db.orders o ON o.supplier = s.supplier"
+        )
     ]
     env = run_inplace_ask(
         "orders for each supplier",
@@ -364,8 +377,13 @@ def test_a_connected_database_is_checked_where_it_is(
         assert "Boron" not in env["text"]
         return
     assert env["abstained"] is False, env["text"]
-    assert [(r["name"], r["n"]) for r in env["rows"]] == rows
-    assert env["text"].startswith("It is 1."), env["text"]  # the first row, in words
+    assert [tuple(r.values()) for r in env["rows"]] == rows
+    if len(rows) == 1:
+        # The scripted model's own words. The name is in the row beside them.
+        assert env["text"].startswith("These are the ones."), env["text"]
+        assert "Boron" not in env["text"], env["text"]
+    else:
+        assert env["text"].startswith("It is 1."), env["text"]  # the first row, in words
 
 
 @pytest.mark.xfail(strict=True, reason="KEEP-NONE-01 known gap: one row for each key is a lookup")

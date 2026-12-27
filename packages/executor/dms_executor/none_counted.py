@@ -4,9 +4,13 @@
 it should, and ``COUNT(*)`` then says that it has one. ``COUNT`` of the other table's key
 says 0. Found in the statement, then asked of the data, so these stay as they are:
 
-- the other table is only looked up (one row for each key): the rows counted are the left ones;
+- the other table is only looked up (one row for each key, all columns of ON together): the
+  rows counted are the left ones;
 - every record has a match, or a filter on the other table drops those without one;
-- ``WHERE other.key IS NULL``: the records without a match are what is counted.
+- ``WHERE other.key IS NULL``: the records without a match are what is counted;
+- counting the key gives the same rows: "the supplier with the most orders", "more than one".
+
+When ON holds more than plain equalities and conditions on the other table, nothing is said.
 """
 
 from __future__ import annotations
@@ -42,12 +46,14 @@ def hint(sql: str, dialect: str, run: Run) -> str:
                 continue
             for joined, outer in _joined(select, root):
                 for other, key, own in _may_be_missing(joined):
-                    if _wrong(root, joined, outer, other, key, own, dialect, run):
-                        return _words(other, key, own)
+                    if _wrong(root, joined, outer, other, key, own, dialect, run) and not _same(
+                        root, select, joined, key, dialect, run
+                    ):
+                        alone = own if _alone(root, joined, own, dialect, run) else None
+                        return _words(other, key, alone)
     except Exception as exc:  # noqa: BLE001 - the other checks still stand
-        late = isinstance(exc, TimeoutError) or "timeout" in str(exc)
         log.warning(
-            "%s error=%s", "none_counted_timeout" if late else "none_counted_unchecked",
+            "%s error=%s", "none_counted_timeout" if _late(exc) else "none_counted_unchecked",
             type(exc).__name__,
         )
     return ""
@@ -173,11 +179,16 @@ def _wrong(
     dialect: str,
     run: Run,
 ) -> bool:
-    for select in (joined, outer):
-        where = select.args.get("where") if select is not None else None
-        for test in where.find_all(exp.Is) if where is not None else []:
-            if isinstance(test.expression, exp.Null) and not isinstance(test.parent, exp.Not):
-                return False
+    held = _on_of(joined, other, key)
+    if held is None:
+        return False
+    keys, only = held
+
+    def found(probe: exp.Select) -> bool:
+        return _found(probe, root, joined, dialect, run)
+
+    if _missing_wanted(joined, outer, other, key, keys, found):
+        return False
     rows = joined.copy()
     for part in ("group", "having", "order", "limit", "offset", "distinct", "qualify", "with"):
         rows.set(part, None)
@@ -201,16 +212,10 @@ def _wrong(
         name = source.alias_or_name if source is not None else "q"
         none = exp.select("1").from_(exp.alias_(rows.subquery(), name, table=True))
         none = none.where(after.this.copy()).where(f"{_KEY} IS NULL").limit(1)
-    several = (
-        exp.select("1").from_(other.copy()).where(exp.Not(this=exp.Is(
-            this=key.copy(), expression=exp.Null()
-        ))).group_by(key.copy()).having("COUNT(*) > 1").limit(1)
-    )
-
-    def found(probe: exp.Select) -> bool:
-        _with_steps(probe, root, joined)
-        return bool(run(probe.sql(dialect=dialect or SERVING_DIALECT)))
-
+    several = exp.select("1").from_(other.copy())
+    for test in (exp.Not(this=exp.Is(this=key.copy(), expression=exp.Null())), *only):
+        several = several.where(test.copy())
+    several = several.group_by(*[k.copy() for k in keys]).having("COUNT(*) > 1").limit(1)
     try:
         missing = found(none)
     except Exception:  # noqa: BLE001 - the same question, grouped
@@ -228,3 +233,207 @@ def _with_steps(probe: exp.Select, root: exp.Expression, joined: exp.Select) -> 
         steps = steps[: next(at for at, step in enumerate(steps) if step is around)]
     for step in steps:
         probe.with_(step.alias_or_name, as_=step.this.copy(), copy=False)
+
+
+def _found(
+    probe: exp.Select, root: exp.Expression, joined: exp.Select, dialect: str, run: Run
+) -> bool:
+    _with_steps(probe, root, joined)
+    return bool(run(probe.sql(dialect=dialect or SERVING_DIALECT)))
+
+
+def _late(exc: Exception) -> bool:
+    return isinstance(exc, TimeoutError) or "timeout" in str(exc)
+
+
+def _on_of(
+    joined: exp.Select, other: exp.Expression, key: exp.Column
+) -> tuple[list[exp.Expression], list[exp.Expression]] | None:
+    """What of ``other`` must be single for it to be a look-up, and ON's conditions on it alone.
+
+    ``p.sku = o.sku AND p.lang = 'en'`` is a look-up when (sku, lang) is unique in ``p``. None
+    when ON holds something else, such as a range between both tables: that cannot be told.
+    """
+    head, joins = _relations(joined)
+    alias = other.alias_or_name.casefold()
+    join = next(
+        (j for j in joins if j.this is other)
+        if other is not head
+        else (j for j in joins if str(j.args.get("side") or "").upper() in ("RIGHT", "FULL")),
+        None,
+    )
+    if join is None:
+        return None
+    on = join.args.get("on")
+    if on is None:
+        return [exp.column(n.name, table=key.table) for n in join.args.get("using") or []], []
+    keys: list[exp.Expression] = [key]
+    only: list[exp.Expression] = []
+
+    def tables(part: exp.Expression) -> set[str]:
+        return {c.table.casefold() for c in part.find_all(exp.Column)}
+
+    for part in on.flatten() if isinstance(on, exp.And) else [on]:
+        part = part.unnest()
+        sides = tables(part)
+        if alias not in sides and "" not in sides:
+            continue
+        equal = isinstance(part, exp.EQ)
+        if sides <= {alias, ""}:
+            # Of this table alone. A fixed value picks one of several rows for each key.
+            columns = list(part.find_all(exp.Column))
+            (keys if equal and len(columns) == 1 else only).append(
+                columns[0] if equal and len(columns) == 1 else part
+            )
+            continue
+        inside = [side for side in (part.this, part.expression) if tables(side) == {alias}]
+        if not equal or len(inside) != 1 or alias in tables(
+            part.expression if inside[0] is part.this else part.this
+        ):
+            return None
+        if inside[0].sql() != key.sql():
+            keys.append(inside[0])
+    return keys, only
+
+
+def _missing_wanted(
+    joined: exp.Select,
+    outer: exp.Select | None,
+    other: exp.Expression,
+    key: exp.Column,
+    keys: Sequence[exp.Expression],
+    found: Callable[[exp.Select], bool],
+) -> bool:
+    """A filter ``IS NULL`` on ``other`` that only a record without a match can pass.
+
+    On the join key, or on a column that is always filled there. "Not cancelled"
+    (``cancelled_on IS NULL``) and a filter on the record's own table are plain filters.
+    """
+    alias = other.alias_or_name.casefold()
+    given = {e.alias_or_name.casefold(): e.unalias() for e in joined.expressions}
+    for select in (joined, outer):
+        where = select.args.get("where") if select is not None else None
+        if where is None:
+            continue
+        for test in where.walk(prune=lambda n: isinstance(n, exp.Query)):
+            if not isinstance(test, exp.Is) or not isinstance(test.expression, exp.Null):
+                continue
+            above = test.parent
+            while isinstance(above, exp.Paren):
+                above = above.parent
+            column = test.this
+            if select is outer and isinstance(column, exp.Column):
+                column = given.get(column.name.casefold())
+                if column is None:
+                    return True  # a column of a star: not known whose it is
+            if isinstance(above, exp.Not) or not isinstance(column, exp.Column):
+                continue
+            if column.table.casefold() not in (alias, ""):
+                continue
+            if any(column.name.casefold() == k.name.casefold() for k in (key, *keys)):
+                return True
+            empty = exp.select("1").from_(other.copy()).where(
+                exp.Is(this=column.copy(), expression=exp.Null())
+            )
+            try:
+                if not found(empty.limit(1)):
+                    return True
+            except Exception as exc:  # noqa: BLE001 - not a column of this table
+                if _late(exc) or column.table:
+                    raise
+    return False
+
+
+def _same(
+    root: exp.Expression,
+    select: exp.Select,
+    joined: exp.Select,
+    key: exp.Column,
+    dialect: str,
+    run: Run,
+) -> bool:
+    """Counting the key gives the same rows, so nothing wrong is shown.
+
+    If that cannot be asked, no: a record without a match is known to be counted by then,
+    and the advice, to count the key, is right for these questions too.
+    """
+    counted: exp.Expression = key
+    if select is not joined:
+        # The step hands the key on under a name of its own.
+        names = [e.alias_or_name for e in joined.expressions if e.unalias() == key]
+        if not names:
+            return False
+        counted = exp.column(names[0])
+    marked = [
+        (node, node.this)
+        for node in _own(select)
+        if isinstance(node, exp.Count)
+        and isinstance(node.this, (exp.Star, exp.Literal))
+        and not isinstance(node.parent, exp.Filter)
+    ]
+    shown = {id(e.unalias()) for e in select.expressions}
+    if (
+        select is root
+        and not any(select.args.get(k) for k in ("having", "limit", "qualify", "distinct"))
+        and any(id(node) in shown for node, _was in marked)
+    ):
+        return False  # every count is shown as it is, that of the record without a match too
+
+    def same() -> bool:
+        before = root.sql(dialect=dialect or SERVING_DIALECT)
+        for node, _was in marked:
+            node.set("this", counted.copy())
+        after = root.sql(dialect=dialect or SERVING_DIALECT)
+        for node, was in marked:
+            node.set("this", was)
+        return sorted(map(repr, run(before))) == sorted(map(repr, run(after)))
+
+    try:
+        if same():
+            return True
+        order = select.args.get("order")
+        if order is None or select.args.get("limit") is None:
+            return False
+        # Several may share the last place, and each run then picks another one of them.
+        # Settle that by name, from both ends: the same rows twice, so only the pick differed.
+        by = [e.unalias() for e in select.expressions if not e.find(exp.AggFunc)]
+        given = list(order.expressions)
+        try:
+            for down in (False, True):
+                ends = [exp.Ordered(this=e.copy(), desc=down) for e in by]
+                order.set("expressions", [*given, *ends])
+                if not by or not same():
+                    return False
+        finally:
+            order.set("expressions", given)
+        return True
+    except Exception as exc:  # noqa: BLE001 - see above
+        log.info("none_counted_not_compared error=%s", type(exc).__name__)
+        return False
+
+
+def _alone(
+    root: exp.Expression,
+    joined: exp.Select,
+    own: exp.Column | None,
+    dialect: str,
+    run: Run,
+) -> bool:
+    """``own`` names one record of its table, so COUNT(DISTINCT own) counts the records."""
+    head, joins = _relations(joined)
+    table = next(
+        (
+            r
+            for r in (head, *[j.this for j in joins])
+            if own is not None and r is not None
+            and r.alias_or_name.casefold() == own.table.casefold()
+        ),
+        None,
+    )
+    if own is None or table is None:
+        return False
+    twice = exp.select("1").from_(table.copy()).group_by(own.copy()).having("COUNT(*) > 1")
+    try:
+        return not _found(twice.limit(1), root, joined, dialect, run)
+    except Exception:  # noqa: BLE001 - then the advice leaves it out
+        return False
