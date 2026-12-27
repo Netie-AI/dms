@@ -1,0 +1,36 @@
+name: pattern-advice
+
+# Says when a pull request adds more of a bad code pattern than it takes away: an error that nobody hears about, or
+# a new giant function. It marks the lines and always passes, so it holds nobody up.
+# The script lives in Netie-AI/Netie, pinned to a commit. It needs only Python and git, and runs no file of the
+# pull request.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pattern-advice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pattern-advice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2 # the merge commit and what it merges into
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Netie-AI/Netie
+          ref: e43f4a02ce4a2f60febbb84d796977ec9168ec4a
+          path: _gate
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Did a bad pattern grow?
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 -I _gate/scripts/pattern_gate.py --advise --skip packages/cortex_client/cortex_client/generated packages apps
