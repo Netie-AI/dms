@@ -308,6 +308,10 @@ def _candidates(texts: list[str], extractor: Extractor | None) -> tuple[list[_Ca
     )
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def _checked_quote(texts: list[str], passage: Any, quote: Any) -> _Candidate | None:
     """A quote that is word for word in its passage. Anything else is dropped."""
     if isinstance(passage, bool) or not isinstance(passage, int):
@@ -420,7 +424,8 @@ def propose_from_document(
                 old = str(current[0])
                 con.execute(f"UPDATE {_DOCS} SET replaced_by = ? WHERE doc_id = ?", [doc_id, old])
                 live = con.execute(
-                    f"SELECT count(*) FROM {_RULES} WHERE doc_id = ? AND ended_at IS NULL",
+                    f"SELECT count(*) FROM {_RULES} "
+                    "WHERE doc_id = ? AND ended_at IS NULL AND status = 'approved'",
                     [old],
                 ).fetchone()
                 retired = int(live[0]) if live else 0
@@ -458,13 +463,16 @@ def propose_from_document(
             raise
         finally:
             con.close()
-    message = f"{name} version {version}: {len(picked)} proposed rules wait for a steward."
+    waits = "waits" if len(picked) == 1 else "wait"
+    message = (
+        f"{name} version {version}: {_count(len(picked), 'proposed rule')} {waits} for a steward."
+    )
     if mode == "every_passage":
         message += " Every passage is listed, because no model picked the rule lines."
     if retired:
         message += (
-            f" {retired} rules from version {version - 1} are no longer used;"
-            " approve the rules from this version."
+            f" {_count(retired, 'approved rule')} from version {version - 1} "
+            f"{'is' if retired == 1 else 'are'} no longer used; approve the rules from this version."
         )
     return {
         "doc_id": doc_id,
