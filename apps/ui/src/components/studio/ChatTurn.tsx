@@ -289,6 +289,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
   return (
     <section
       data-testid="studio-chat-turn"
+      data-tour="ask"
       className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
     >
       <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
