@@ -162,10 +162,13 @@ jobs:
   # duration (scripts/ci_pytest_balance.py, scripts/ci_test_durations.json)
   # across four shards, about 13 min of pytest each on that run. The cap is not
   # raised: it is about 2x the new slowest shard.
+  # CI-SHARD-FIVE-01: by 2026-12-25 the four shards took up to 23 min of pytest
+  # on a normal runner, and a runner 40 percent slower hit the cap at 96-98% with
+  # no failed test (PR #1111, main dbfcf1c7). Hence five shards, same cap.
   # One pytest process per runner, as before: the shards share no filesystem,
   # so the shared default DuckDB file is not shared between them.
   pytest:
-    name: pytest (shard ${{ matrix.shard }} of 4)
+    name: pytest (shard ${{ matrix.shard }} of 5)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [protected-paths, contract-pin]
@@ -173,7 +176,7 @@ jobs:
       # A red shard must not hide another shard's failures.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     env:
       PYTHONUTF8: "1"
     steps:
@@ -212,7 +215,7 @@ jobs:
           pip install -e ".[dev]"
           pip install fastapi uvicorn httpx pydantic-settings cryptography
 
-      - name: Invariant + unit tests (shard ${{ matrix.shard }} of 4)
+      - name: Invariant + unit tests (shard ${{ matrix.shard }} of 5)
         shell: bash
         env:
           # Control-plane suite hard-fails without Postgres (R-0002). This job has
@@ -230,8 +233,8 @@ jobs:
           # NL61-ASKBACK-CHOICES: tests/test_askback_choices_01.py runs here. No skip.
           # DEF-VALIDATE-01: tests/test_def_validate_01.py runs here. No skip.
           # HARNESS-SEC-01: tests/test_harness_sec_01.py runs here. No skip.
-          bash scripts/ci_pytest_shard.sh files ${{ matrix.shard }} 4 > "$RUNNER_TEMP/shard_files.txt"
-          echo "shard ${{ matrix.shard }} of 4: $(wc -l < "$RUNNER_TEMP/shard_files.txt") test files"
+          bash scripts/ci_pytest_shard.sh files ${{ matrix.shard }} 5 > "$RUNNER_TEMP/shard_files.txt"
+          echo "shard ${{ matrix.shard }} of 5: $(wc -l < "$RUNNER_TEMP/shard_files.txt") test files"
           xargs -a "$RUNNER_TEMP/shard_files.txt" python -m pytest -q --tb=short
 
       - name: Style layout renders
@@ -962,7 +965,7 @@ jobs:
         run: |
           set -euo pipefail
           export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
-          bash scripts/ci_pytest_shard.sh verify 4
+          bash scripts/ci_pytest_shard.sh verify 5
 
       - name: grade52 metric self-test (stack-free, not a score)
         run: python scripts/verify/grade52.py --self-test
