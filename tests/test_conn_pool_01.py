@@ -11,6 +11,7 @@ import math
 import socket
 import threading
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -701,6 +702,56 @@ def test_serving_lease_cap_abstains(
         _stop(server, thread, exe)
 
 
+_PULSE_PATIENCE_S = 20.0
+
+
+class _Pulse:
+    """Asks for a page that is not there, ten times a second beside a load test.
+
+    The event loop answers that at once and touches nothing else. When it does
+    not, the whole process stood still, and that time is not the code's. On
+    27 Dec 2026 shard 3 was red here in six runs, on main too: five lost one
+    deadline probe of twenty (8.45s to 9.14s, the other nineteen 7.13s to
+    7.18s), one had two ingest cycles over 2s. Nothing said whether the code was
+    late or the machine.
+
+    What is taken off is said in a warning, also when the test passes. Hardly
+    any processor time in it means that the runner stood still. As much as the
+    wait means that something here held every thread.
+    """
+
+    def __init__(self, port: int) -> None:
+        self._url = f"http://127.0.0.1:{port}/pulse"
+        self._seen: list[tuple[float, float, float]] = []
+        self._over = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="pulse", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        with httpx.Client(timeout=_PULSE_PATIENCE_S) as client:
+            last, used = time.monotonic(), time.process_time()
+            while not self._over.wait(0.1):
+                client.get(self._url)
+                now, cpu = time.monotonic(), time.process_time()
+                self._seen.append((last, now, cpu - used))
+                last, used = now, cpu
+
+    def still(self, start: float, end: float) -> float:
+        """The longest that nothing moved between these two moments."""
+        beats = [b - a - 0.1 for a, b, _ in self._seen if a < end and b > start]
+        return max(beats, default=0.0)
+
+    def stop(self) -> None:
+        self._over.set()
+        self._thread.join(_PULSE_PATIENCE_S)
+        for start, end, cpu in self._seen:
+            if end - start > 1.1:
+                warnings.warn(
+                    f"nothing moved for {end - start - 0.1:.2f}s ({cpu:.2f}s of processor time)",
+                    stacklevel=2,
+                )
+
+
 def test_writer_prefers_over_continuous_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -718,7 +769,8 @@ def test_writer_prefers_over_continuous_asks(
     one ingest's own write). At most one cycle may stall, none may outlast
     the ask deadline, and the median cycle stays short, so a slow or hung
     write path still fails. The report splits each cycle into lock wait,
-    parent open, insert, and close, so a stall names its phase.
+    parent open, insert, and close, so a stall names its phase. A cycle in
+    which the whole process stood still (``_Pulse``) is not one of those.
     """
     lake = tmp_path / "starve.duckdb"
     _lake(lake)
@@ -736,6 +788,7 @@ def test_writer_prefers_over_continuous_asks(
     lock_waits: list[float] = []
     # Per cycle: lock wait, parent open, insert, close.
     phases: list[tuple[float, float, float, float]] = []
+    began: list[float] = []
     lock = threading.Lock()
     real_acquire_write = _RWLock.acquire_write
 
@@ -786,6 +839,7 @@ def test_writer_prefers_over_continuous_asks(
                 t3 = time.monotonic()
                 wait = lock_waits[-1]
                 ingest_times.append(t3 - t0)
+                began.append(t0)
                 phases.append((wait, t1 - t0 - wait, t2 - t1, t3 - t2))
                 n += 1
                 if n == 1:
@@ -799,6 +853,7 @@ def test_writer_prefers_over_continuous_asks(
         for slot in range(askers_n)
     ]
     ingest = threading.Thread(target=_ingest, name="continuous-ingest")
+    pulse = _Pulse(port)
     for worker in askers:
         worker.start()
     ingest.start()
@@ -809,6 +864,7 @@ def test_writer_prefers_over_continuous_asks(
     finally:
         askers_done.set()
         ingest.join(DEFAULT_INGEST_WAIT_S + 5.0)
+        pulse.stop()
         _stop(server, thread, exe)
     assert acquired, "ingest did not acquire while asks were running"
     assert not ingest.is_alive()
@@ -823,6 +879,12 @@ def test_writer_prefers_over_continuous_asks(
     wait_max = max(lock_waits) if lock_waits else -1.0
     cycle_p50 = _percentile(ingest_times, 0.50)
     stalled = [t for t in ingest_times if t > DEFAULT_SERVING_LEASE_WAIT_S]
+    # A cycle in which nothing in this process moved says nothing about the write path.
+    ours = [
+        t
+        for t, t0 in zip(ingest_times, began, strict=True)
+        if t - pulse.still(t0, t0 + t) > DEFAULT_SERVING_LEASE_WAIT_S
+    ]
     cap_room = askers_n * sum(math.ceil(t / DEFAULT_SERVING_LEASE_WAIT_S) for t in stalled)
     worst = (
         phases[max(range(len(ingest_times)), key=ingest_times.__getitem__)]
@@ -837,6 +899,7 @@ def test_writer_prefers_over_continuous_asks(
         f"lease_cap_abstains={ncap} ingest_max={ingest_max:.3f} "
         f"ingest_n={len(ingest_times)} asks={len(statuses)} "
         f"cycle_p50={cycle_p50:.3f} stalled={[round(t, 3) for t in stalled]} "
+        f"ours={[round(t, 3) for t in ours]} "
         "worst_cycle(wait/open/insert/close)="
         f"{'/'.join(f'{t:.3f}' for t in worst)} "
         "phase_max(wait/open/insert/close)="
@@ -852,7 +915,7 @@ def test_writer_prefers_over_continuous_asks(
     assert wait_max <= DEFAULT_INGEST_WAIT_S, report
     # A slow write path stalls most cycles. A runner stall hits one.
     assert cycle_p50 <= 0.5, report
-    assert len(stalled) <= 1, report
+    assert len(ours) <= 1, report
     # A hang still fails: no cycle may outlast the ask deadline.
     assert ingest_max < INSIGHTS_ASK_TIMEOUT_SECONDS, report
     assert ncap <= cap_room, report
@@ -1635,42 +1698,6 @@ _PROBE_N = 20
 _PROBE_MARK = "deadline-probe"
 #: How long a probe waits, so that a late answer is told from a lost one.
 _PROBE_PATIENCE_S = 20.0
-
-
-class _Pulse:
-    """Asks for a page that is not there, ten times a second beside the probes.
-
-    The event loop answers that at once and touches nothing else. When it does
-    not, the whole process stood still: a slow runner, or a collection of
-    garbage. On 27 Dec 2026 two CI runs lost one probe of twenty each (8.98s and
-    9.07s, the other nineteen 7.14s to 7.17s), and nothing said whether the
-    deadline was late or the machine.
-    """
-
-    def __init__(self, port: int) -> None:
-        self._url = f"http://127.0.0.1:{port}/pulse"
-        self._seen: list[tuple[float, float]] = []
-        self._over = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="pulse", daemon=True)
-        self._thread.start()
-
-    def _run(self) -> None:
-        with httpx.Client(timeout=_PROBE_PATIENCE_S) as client:
-            last = time.monotonic()
-            while not self._over.wait(0.1):
-                client.get(self._url)
-                now = time.monotonic()
-                self._seen.append((last, now))
-                last = now
-
-    def still(self, start: float, end: float) -> float:
-        """The longest that nothing moved between these two moments."""
-        beats = [b - a - 0.1 for a, b in self._seen if a < end and b > start]
-        return max(beats, default=0.0)
-
-    def stop(self) -> None:
-        self._over.set()
-        self._thread.join(_PROBE_PATIENCE_S)
 
 
 def test_deadline_probes_under_load_are_named_by_seven_five(
