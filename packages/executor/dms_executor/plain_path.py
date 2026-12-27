@@ -59,6 +59,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -1341,6 +1343,8 @@ class _Loop:
         #: the reading a person picked, and why a question ended without an answer
         self.picked = ""
         self.reading_sql_told = False
+        #: told once that fewer than two readings were left to offer
+        self.readings_told = False
         self.last_gate = ""
         self.model_error = ""
         # What the model declared about its result (answer_declared).
@@ -1497,6 +1501,24 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
                 True,
                 False,
             )
+        several = asked["why"] == "several_readings"
+        if (
+            several
+            and len(asked["readings"]) < 2
+            and not state.readings_told
+            and state.tool_turns < MAX_TOOL_TURNS
+        ):
+            # One button is not a choice: the model hears once which reading fell away.
+            state.readings_told = state.repeat_ok = True
+            body = {
+                "error": "readings_fell_away",
+                "readings": asked["dropped"],
+                "next": "Offer two or more readings, each with its statement. A reading may "
+                "name a number only when the question or its own statement holds it. Call "
+                "ask_person again, or run_sql when only one reading is honest.",
+            }
+            state.last_gate = "readings_fell_away"
+            return json.dumps(body), True, False
         refused = _check_readings(state, asked)
         if refused and not state.reading_sql_told and state.tool_turns < MAX_TOOL_TURNS:
             state.reading_sql_told = state.repeat_ok = True
@@ -1540,29 +1562,158 @@ def _figures_said(text: str) -> set[str]:
     return {f.lower() for f in _FIGURE_WORDS.findall(text)}
 
 
+#: A number as written, with a percent sign after it when there is one.
+_AMOUNT = re.compile(r"(\d+(?:[.,]\d+)*)(\s*%)?")
+
+
+def _amount(digits: str) -> Decimal:
+    return Decimal(digits.replace(",", ""))
+
+
+@dataclass
+class _Holds:
+    """What a reading's statement holds: the figures in its text values, the
+    values of the numbers in it and in its text values, and the numbers it
+    compares with, as written."""
+
+    text_figures: set[str] = field(default_factory=set)
+    text_values: set[Decimal] = field(default_factory=set)
+    numbers: set[Decimal] = field(default_factory=set)
+    compared: list[tuple[str, Decimal]] = field(default_factory=list)
+
+    def add(self, other: _Holds) -> None:
+        self.text_figures |= other.text_figures
+        self.text_values |= other.text_values
+        self.numbers |= other.numbers
+
+
+def _statement_holds(state: _Loop, sql: str) -> _Holds:
+    """Read the literals of a reading's statement. A statement that does not parse holds none."""
+    from sqlglot import exp, parse_one
+
+    holds = _Holds()
+    if not sql:
+        return holds
+    try:
+        mapped = getattr(state, "mapped", None) or {}
+        tree = parse_one(sql, read=str(mapped.get("dialect") or "") or None)
+    except Exception:  # noqa: BLE001 - an unreadable statement allows no number
+        return holds
+    for literal in tree.find_all(exp.Literal):
+        said = str(literal.this)
+        if literal.is_string:
+            holds.text_figures |= _figures_said(said)
+            holds.text_values |= {_amount(m.group(1)) for m in _AMOUNT.finditer(said)}
+        else:
+            try:
+                holds.numbers.add(Decimal(said))
+            except ArithmeticError:
+                continue
+    compares = (exp.GT, exp.GTE, exp.LT, exp.LTE, exp.EQ, exp.NEQ)
+    for node in tree.find_all(*compares, exp.Between):
+        sides = (
+            [node.args.get("low"), node.args.get("high")]
+            if isinstance(node, exp.Between)
+            else [node.this, node.expression]
+        )
+        for side in sides:
+            sign = ""
+            if isinstance(side, exp.Neg):
+                sign, side = "-", side.this
+            if isinstance(side, exp.Literal) and not side.is_string:
+                try:
+                    holds.compared.append((sign + str(side.this), Decimal(sign + str(side.this))))
+                except ArithmeticError:
+                    continue
+    return holds
+
+
+def _held(text: str, given: set[str], holds: _Holds) -> bool:
+    """Every figure in ``text`` is in the question or in the statement (as a number or in a
+    text value). A percent may stand in the statement as a share: 5% as 0.05."""
+    rest = text
+    for m in reversed(list(_AMOUNT.finditer(text))):
+        value = _amount(m.group(1))
+        known = holds.numbers | holds.text_values
+        if value in known or (m.group(2) and value / 100 in holds.numbers):
+            rest = f"{rest[: m.start()]} {rest[m.end() :]}"
+    return _figures_said(rest) <= given | holds.text_figures
+
+
+def _suggested(text: str, question: str, holds: _Holds) -> str:
+    """The numbers the statement compares with that neither the question nor a text value
+    of the statement holds: the model chose them, the data did not."""
+    asked = {_amount(m.group(1)) for m in _AMOUNT.finditer(question)}
+    asked |= {_amount(m.group(1)) / 100 for m in _AMOUNT.finditer(question) if m.group(2)}
+    said: list[str] = []
+    for written, value in holds.compared:
+        if value in asked or value in holds.text_values:
+            continue
+        shown = next(
+            (
+                m.group(1)
+                for m in _AMOUNT.finditer(text)
+                if _amount(m.group(1)) == value
+                or (m.group(2) and _amount(m.group(1)) / 100 == value)
+            ),
+            written,
+        )
+        if shown not in said:
+            said.append(shown)
+    if not said:
+        return ""
+    if len(said) == 1:
+        return f"{said[0]} is a suggestion, not a limit from your data."
+    return f"{', '.join(said[:-1])} and {said[-1]} are suggestions, not limits from your data."
+
+
 def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
-    """The model's question back. No query ran, so it may state no figure (E9)."""
+    """The model's question back. No query ran, so it may state no figure (E9).
+
+    A reading may name a number its own statement holds, and the limit it would use: a
+    compared number no text value holds is marked as the model's suggestion.
+    """
     why = "not_in_data" if str(args.get("why")) == "not_in_data" else "several_readings"
     given = _figures_said(state.question)
 
-    def clean(text: Any) -> str:
-        said = " ".join(str(text or "").split())[:300]
-        return said if _figures_said(said) <= given else ""
+    def said(text: Any) -> str:
+        return " ".join(str(text or "").split())[:300]
+
+    def clean(text: Any, holds: _Holds | None = None) -> str:
+        line = said(text)
+        return line if _held(line, given, holds or _Holds()) else ""
 
     readings = args.get("readings")
-    shown: list[str] = []
-    statements: list[str] = []
+    kept: list[tuple[str, str, _Holds]] = []
+    dropped: list[dict[str, str]] = []
     for item in readings if isinstance(readings, list) else []:
         given_as = item if isinstance(item, Mapping) else {"text": item}
-        text = clean(given_as.get("text"))
-        if text:
-            shown.append(text)
-            statements.append(str(given_as.get("sql") or "").strip())
+        text = said(given_as.get("text"))
+        sql = str(given_as.get("sql") or "").strip()
+        holds = _statement_holds(state, sql)
+        if not text:
+            continue
+        if _held(text, given, holds):
+            kept.append((text, sql, holds))
+        else:
+            dropped.append(
+                {
+                    "reading": text,
+                    "error": "it states a number that neither the question nor its own "
+                    "statement holds; no query has run, so it may state no result",
+                }
+            )
+    kept = kept[:3]
+    shown_holds = _Holds()
+    for _text, _sql, holds in kept:
+        shown_holds.add(holds)
     return {
         "why": why,
-        "message": clean(args.get("message")) or _UNSTATED[why],
-        "readings": shown[:3],
-        "statements": statements[:3],
+        "message": clean(args.get("message"), shown_holds) or _UNSTATED[why],
+        "readings": [text for text, _sql, _holds in kept],
+        "statements": [sql for _text, sql, _holds in kept],
+        "uses": [_suggested(text, state.question, holds) for text, _sql, holds in kept],
+        "dropped": dropped,
         "closest": clean(args.get("closest_question")) if why == "not_in_data" else "",
     }
 
@@ -5223,6 +5374,8 @@ def _asked_envelope(
     closest = str(asked.get("closest") or "")
     several = asked["why"] == "several_readings"
     reason = "two_readings" if several else "plain_not_in_data"
+    # One button is not a choice: the person reads the message and writes back.
+    card = several and len(asked.get("readings") or []) >= 2
     env = build_abstain(
         reason=reason,
         question=state.question,
@@ -5236,11 +5389,12 @@ def _asked_envelope(
         space_id=space_id,
         session_id=session_id,
         ask_mode="live",
-        route="needs_clarification" if several else "abstain",
+        route="needs_clarification" if card else "abstain",
     )
-    if several:
-        texts = asked["readings"] or [asked["message"]]
+    if card:
+        texts = asked["readings"]
         statements = asked.get("statements") or [""] * len(texts)
+        uses = asked.get("uses") or [""] * len(texts)
         from dms_executor.clarify import save_question_readings
         from dms_executor.envelope import attach_clarify_block
 
@@ -5256,8 +5410,10 @@ def _asked_envelope(
                 # reading and runs this statement first.
                 "plain": True,
                 "sql": sql,
+                # The limit the choice would use, when the model chose it.
+                "uses": said,
             }
-            for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
+            for n, (text, sql, said) in enumerate(zip(texts, statements, uses, strict=True), 1)
         ]
         attach_clarify_block(
             env, question=state.question, readings=readings, clarify_id=clarify_id
