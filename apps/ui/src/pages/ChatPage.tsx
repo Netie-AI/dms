@@ -9,6 +9,7 @@ import { NextSteps } from "@/components/slides/NextSteps";
 import { SlidesStudio, type SlideSeed } from "@/components/slides/SlidesStudio";
 import { isAbstain } from "@/components/studio/abstainReason";
 import { ResultView } from "@/components/studio/ResultView";
+import { AskWaiting, AskWaitingRecap } from "@/components/studio/AskWaiting";
 import { ScopeChip } from "@/components/ScopeChip";
 import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { SourcesOpenButton } from "@/components/SourcePanel";
@@ -44,6 +45,7 @@ export function ChatPage() {
     askError,
     asking,
     askStages,
+    askStreamId,
     cancelAsk,
     clearThread,
     activeSpace,
@@ -73,6 +75,7 @@ export function ChatPage() {
   const [studio, setStudio] = useState<{ seeds: SlideSeed[]; business: boolean } | null>(null);
   const [starts, setStarts] = useState<Starter[]>([]);
   const slidesOn = useFeature("slides");
+  const waitView = useFeature("wait_view");
   const mapOn = useFeature("context_lens");
   const businessOn = useFeature("business_view");
   const spaceId = activeSpace?.id ?? null;
@@ -346,6 +349,7 @@ export function ChatPage() {
                     question={askedBefore(messages, index)}
                     seeds={seedsFromMessages(messages)}
                   />
+                  {waitView ? <AskWaitingRecap answerId={m.id} /> : null}
                 </div>
               ),
             )}
@@ -354,7 +358,9 @@ export function ChatPage() {
                 {askError}
               </p>
             )}
-            {asking || askStages.length > 0 ? (
+            {waitView ? (
+              <AskWaiting asking={asking} askId={askStreamId} onStop={cancelAsk} answerId={messages.at(-1)?.role === "assistant" ? messages.at(-1)!.id : null} />
+            ) : asking || askStages.length > 0 ? (
               <ResultView
                 envelope={null}
                 stages={askStages}

@@ -18,7 +18,7 @@ import {
   type SpacesListBody,
 } from "@/lib/api";
 import { applyFetchedSpaces, insertCreatedSpace } from "@/lib/spaceList";
-import { publishFeatures } from "@/lib/features";
+import { publishFeatures, useFeature } from "@/lib/features";
 import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages";
 import { sourcesForPanel } from "@/lib/sourcePanel";
 import { FIXTURE_SPACES, starterQuestions } from "@/lib/fixtures";
@@ -86,6 +86,8 @@ type AppState = {
   askError: string | null;
   asking: boolean;
   askStages: AskStageEvent[];
+  /** FILM-20: the id of the ask in flight, for the waiting view's own stream. */
+  askStreamId: string | null;
   cancelAsk: () => void;
   askQueueDepth: number;
   composerPaused: boolean;
@@ -163,7 +165,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [groundedLabels, setGroundedLabels] = useState<string[]>([]);
   const [asking, setAsking] = useState(false);
   const [askStreamId, setAskStreamId] = useState<string | null>(null);
-  const askStages = useAskStages(asking ? askStreamId : null);
+  // FILM-20: with the waiting view on, it holds the one stream (with reconnect) instead.
+  const waitView = useFeature("wait_view");
+  const askStages = useAskStages(asking && !waitView ? askStreamId : null);
   const askAbort = useRef<AbortController | null>(null);
   const [askQueueDepth, setAskQueueDepth] = useState(0);
   const [composerPaused, setComposerPaused] = useState(false);
@@ -542,6 +546,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     askError,
     asking,
     askStages,
+    askStreamId,
     cancelAsk,
     askQueueDepth,
     composerPaused,
