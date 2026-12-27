@@ -258,27 +258,54 @@ def take_plain(
 _PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
 #: The card this reading came from named the cells its figure leaves out (dms#947).
 _LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
+#: DMS_COMPANY_RULES: the company rule the picked reading names. Empty otherwise.
+_PICKED_RULE: ContextVar[str] = ContextVar("plain_picked_rule", default="")
 
 
 @contextmanager
-def picked_reading(reading: str, sql: str, leaves_out: bool = False) -> Iterator[None]:
+def picked_reading(
+    reading: str, sql: str, leaves_out: bool = False, rule_id: str = ""
+) -> Iterator[None]:
     """Ask the question again as the picked reading, running its statement first.
 
     The question keeps its own words, so no check reads the reading's text as a
     new question. The statement goes through every run_sql check like any other.
     ``leaves_out``: the person was told which cells it leaves out and chose that.
+    ``rule_id`` (DMS_COMPANY_RULES): the company rule this reading names.
     """
     token = _PICKED.set((reading, sql))
     told = _LEAVES_OUT.set(leaves_out)
+    rule = _PICKED_RULE.set(rule_id)
     try:
         yield
     finally:
+        _PICKED_RULE.reset(rule)
         _LEAVES_OUT.reset(told)
         _PICKED.reset(token)
 
 
 def picked() -> tuple[str, str] | None:
     return _PICKED.get()
+
+
+def picked_rule() -> str:
+    """DMS_COMPANY_RULES: the id of the company rule the person picked, or empty."""
+    return _PICKED_RULE.get()
+
+
+def picked_block(content: str, rules: company_rules.AskRules | None) -> str:
+    """``content`` with the reading the person picked. A picked rule goes by its id."""
+    chosen = _PICKED.get()
+    if not chosen:
+        return content
+    said = company_rules.picked_text(rules, _PICKED_RULE.get())
+    if said is None:
+        said = _xml(chosen[0])
+    return (
+        f"{content}\n<picked_reading>\n{said}\n</picked_reading>\n"
+        "The person was asked which reading they meant and picked this one. "
+        "Answer that reading and do not ask which reading again."
+    )
 
 
 def run_plain(
@@ -370,12 +397,7 @@ def run_plain(
         return _finish(env, started=started, cost=0.0)
     content = company_rules.with_block(content, rules)
     chosen = _PICKED.get()
-    if chosen:
-        content = (
-            f"{content}\n<picked_reading>\n{_xml(chosen[0])}\n</picked_reading>\n"
-            "The person was asked which reading they meant and picked this one. "
-            "Answer that reading and do not ask which reading again."
-        )
+    content = picked_block(content, rules)
     messages: list[dict[str, Any]] = [
         _system_message(prefix),
         {"role": "user", "content": content},
@@ -441,6 +463,8 @@ def run_plain(
                 if not can_skip:
                     cost += _compose(state, caller)
                 checked["ok"] = not state.failed
+            # A claimed rule the SQL does not apply: the figure is said plainly instead.
+            company_rules.plain_when_claimed(state)
         elif state.ungranted:
             state.ask_back = True
         elif not state.about:
@@ -5321,6 +5345,9 @@ def _asked_envelope(
             }
             for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
         ]
+        # DMS_COMPANY_RULES: a rule reading names its rule, so a pick sends the id, not words.
+        for reading, rule_id in zip(readings, asked.get("rule_ids") or [], strict=False):
+            reading["rule_id"] = rule_id
         attach_clarify_block(
             env, question=state.question, readings=readings, clarify_id=clarify_id
         )

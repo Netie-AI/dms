@@ -47,7 +47,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
 from pathlib import Path
 from typing import Any
@@ -118,6 +118,11 @@ NO_RULES_IN_FILE = (
     "We found no rules in {name}. Nothing was saved. If it does hold rules, "
     "upload the file that states them."
 )
+TOO_LONG_IN_FILE = (
+    "{passages} in {name} {are} longer than {most} characters, and a rule is offered "
+    "whole, so nothing was offered and nothing was saved. Break the long text into "
+    "shorter paragraphs or numbered items, and upload the file again."
+)
 CONFLICT = (
     "An approved rule on the same subject says something different. "
     "Choose which one counts, and from when."
@@ -172,21 +177,32 @@ class RuleDocPagesWithoutText(RuleDocError):
 class RuleConflict(ValueError):
     """Approving would leave two live rules on one subject that say different things."""
 
-    def __init__(self, new: dict[str, Any], live: list[dict[str, Any]], keep_both: bool) -> None:
+    def __init__(
+        self,
+        new: dict[str, Any],
+        live: list[dict[str, Any]],
+        keep_both: bool,
+        compared: Sequence[str] = (),
+    ) -> None:
         super().__init__("rule_conflict")
         self.code = "rule_conflict"
         self.sentence = CONFLICT
         self.new = new
         self.live = live
         self.keep_both = keep_both
+        self.compared = sorted({*compared, *(str(r["rule_id"]) for r in live)})
 
     def detail(self) -> dict[str, Any]:
+        """Both texts. The choice sends back ``shown`` (the ids in ``live``) and
+        ``compared`` (every approved rule this rule was compared with)."""
         return {
             "code": self.code,
             "message": self.sentence,
             "new": self.new,
             "live": self.live,
             "can_keep_both": self.keep_both,
+            "shown": [str(r["rule_id"]) for r in self.live],
+            "compared": self.compared,
         }
 
 
@@ -312,6 +328,8 @@ def _ensure(con: Any) -> None:
         con.execute(f"ALTER TABLE {_PASSAGES} ADD COLUMN IF NOT EXISTS para INTEGER")
         con.execute(f"ALTER TABLE {_DOCS} ADD COLUMN IF NOT EXISTS blank_pages VARCHAR")
         con.execute(f"ALTER TABLE {_RULES} ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ")
+        # TRUE while a file is being saved in steps; NULL once it is ready.
+        con.execute(f"ALTER TABLE {_DOCS} ADD COLUMN IF NOT EXISTS saving BOOLEAN")
 
 
 def _migrate(path: Path) -> None:
@@ -324,18 +342,46 @@ def _migrate(path: Path) -> None:
             con.close()
 
 
+def _has_rules_table(con: Any) -> bool:
+    schema, _, name = _RULES.partition(".")
+    row = con.execute(
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
+        [schema, name],
+    ).fetchone()
+    return bool(row and int(row[0]))
+
+
+def _serving(path: Path) -> Any:
+    """A read cursor. A busy store (a save holds it) is waited for and tried again."""
+    for attempt in range(_BUSY_TRIES):
+        try:
+            return _connect(path, write=False)
+        except Exception as exc:  # noqa: BLE001 - only a busy store is tried again
+            if not _busy(exc) or attempt == _BUSY_TRIES - 1:
+                raise
+        time.sleep(_BUSY_WAIT_S * (2**attempt))
+    raise RuntimeError("unreachable")
+
+
 def _read(path: Path, run: Callable[[Any], Any], *, missing: Any) -> Any:
-    """One read. No store or no table yet is ``missing``; an older store is migrated once."""
+    """One read. No store, or no rules table yet, is ``missing``.
+
+    Only the rules table itself missing means there are no rules. A rules table
+    whose files or passages table is gone cannot be read: that raises. An older
+    store is migrated once.
+    """
     if not path.is_file():
         return missing
     for attempt in (1, 2):
-        con = _connect(path, write=False)
+        con = _serving(path)
         try:
             return run(con)
         except Exception as exc:  # noqa: BLE001 - sorted by kind below
             kind = type(exc).__name__
             if kind == "CatalogException":
-                return missing
+                if not _has_rules_table(con):
+                    return missing
+                raise
             if kind != "BinderException" or attempt == 2:
                 raise
         finally:
@@ -366,10 +412,20 @@ def _flat(text: str) -> str:
     return " ".join((text or "").split())
 
 
+#: A token in rule text. The table masker's tokens are ``DMSMASK_<kind>_NN``; a rule's
+#: are ``DMSMASK_rule_<kind>_NN``. No table token is equal to one, or a part of one, so
+#: the table masker never turns a rule's token into a customer's value. A rule token
+#: is never turned back: an answer that repeats one fails the mask check and is
+#: served from the rows.
+_RULE_TOKEN = "DMSMASK_rule_"
+
+
 def masked(text: str) -> str:
     """Personal data masked as the customer envelope masks it, before a model reads it.
 
-    The same masker as ``ask_audit``. It fails closed: a masker error sends nothing.
+    The same masker as ``ask_audit``; account and order numbers stay as that masker
+    leaves them. It fails closed: a masker error sends nothing. Every mask token in
+    the text, also one the file itself spelled out, becomes a rule token.
     """
     if not text:
         return text
@@ -379,7 +435,7 @@ def masked(text: str) -> str:
         out, _count_masked = mask_pii_counted(text)
     except Exception:  # noqa: BLE001 - fail closed
         return ""
-    return out
+    return out.replace("DMSMASK_", _RULE_TOKEN).replace(_RULE_TOKEN + "rule_", _RULE_TOKEN)
 
 
 def _place(page: Any, section: Any, kind: Any, tbl: Any, row: Any, para: Any = None) -> str:
@@ -553,14 +609,40 @@ def _candidates(
 
 
 def _insert(con: Any, into: str, rows: list[list[Any]]) -> None:
-    """Many rows, a few hundred per statement. No rows: no statement."""
+    """Many rows in one statement with one parameter: the rows as JSON. No rows: none.
+
+    One bound value per cell took seconds for 2,000 passages and held the store that
+    long; one JSON text is read inside the database in a fraction of that.
+    """
     if not rows:
         return
-    width = len(rows[0])
-    for start in range(0, len(rows), _INSERT_ROWS):
-        chunk = rows[start : start + _INSERT_ROWS]
-        marks = ", ".join("(" + ", ".join("?" * width) + ")" for _ in chunk)
-        con.execute(f"INSERT INTO {into} VALUES {marks}", [value for row in chunk for value in row])
+    table, _, rest = into.partition("(")
+    names = [name.strip() for name in rest.rstrip(") ").split(",")]
+    schema, _, bare = table.strip().partition(".")
+    kinds = dict(
+        con.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = ? AND table_name = ?",
+            [schema, bare],
+        ).fetchall()
+    )
+    shape = json.dumps([{name: "VARCHAR" for name in names}])
+    picked = ", ".join(f"CAST({name} AS {kinds[name]})" for name in names)
+    body = json.dumps(
+        [
+            {
+                name: (value.isoformat() if isinstance(value, datetime) else value)
+                for name, value in zip(names, row, strict=True)
+            }
+            for row in rows
+        ],
+        ensure_ascii=False,
+    )
+    con.execute(
+        f"INSERT INTO {table.strip()} ({', '.join(names)}) SELECT {picked} FROM "
+        f"(SELECT unnest(from_json(?, '{shape}'), recursive := true))",
+        [body],
+    )
 
 
 def _count(n: int, noun: str) -> str:
@@ -618,19 +700,17 @@ def propose_from_document(
     digest = hashlib.sha256(data).hexdigest()
     kind = name.rsplit(".", 1)[-1].lower()
     db = _db(path)
-    with _LOCK:
-        con = _connect(db, write=True)
-        try:
-            _ensure(con)
-            current = _previous(con, sid, name, replaces)
-            same = con.execute(
-                f"SELECT doc_id, filename, version FROM {_DOCS} "
-                "WHERE space_id = ? AND sha256 = ? AND replaced_by IS NULL "
-                "ORDER BY uploaded_at LIMIT 1",
-                [sid, digest],
-            ).fetchone()
-        finally:
-            con.close()
+
+    def look(con: Any) -> Any:
+        _previous(con, sid, name, replaces)  # an unknown ``replaces`` stops here
+        return con.execute(
+            f"SELECT doc_id, filename, version FROM {_DOCS} "
+            "WHERE space_id = ? AND sha256 = ? AND replaced_by IS NULL AND saving IS NOT TRUE "
+            "ORDER BY uploaded_at LIMIT 1",
+            [sid, digest],
+        ).fetchone()
+
+    same = _write(db, look)
     if same is not None:
         # The same bytes, under this name or another: known by content.
         said = (
@@ -669,101 +749,188 @@ def propose_from_document(
             "retired": 0,
             "unchanged": True,
             "no_rules": True,
-            "message": NO_RULES_IN_FILE.format(name=name),
+            "too_long": too_long,
+            "message": (
+                TOO_LONG_IN_FILE.format(
+                    name=name,
+                    passages=_count(too_long, "passage"),
+                    are="is" if too_long == 1 else "are",
+                    most=f"{QUOTE_MAX:,}",
+                )
+                if too_long
+                else NO_RULES_IN_FILE.format(name=name)
+            ),
         }
     doc_id = f"rd_{uuid.uuid4().hex[:16]}"
     stamp = _now()
     who = (actor or "").strip() or None
     retired = 0
-    with _LOCK:
-        con = _connect(db, write=True)
+    # Saved in short steps, each its own write: the file (not yet ready), then its
+    # passages a few hundred at a time, then one short step that makes it ready with
+    # its rules. Readers get the store between steps and never see a half-saved file.
+    blank = json.dumps(list(doc.blank_pages)) if doc.blank_pages else None
+
+    def start(con: Any) -> None:
+        # A save that died part way left a file that never became ready.
+        stale = con.execute(
+            f"SELECT doc_id FROM {_DOCS} WHERE saving AND uploaded_at < ?",
+            [stamp - timedelta(seconds=4 * READ_SECONDS)],
+        ).fetchall()
+        for (old_id,) in stale:
+            _drop_doc(con, str(old_id))
+        con.execute(
+            f"""
+            INSERT INTO {_DOCS} (doc_id, space_id, filename, version, kind, sha256,
+              size_bytes, pages, content, uploaded_at, actor, replaced_by, blank_pages, saving)
+            VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, NULL, ?, TRUE)
+            """,
+            [doc_id, sid, name, kind, digest, len(data), pages, data, stamp, who, blank],
+        )
+
+    rows = [
+        [doc_id, index, p.page, p.section or None, p.kind, p.table, p.row, p.text, p.number]
+        for index, p in enumerate(passages)
+    ]
+    _write(db, start)
+    try:
+        for at in range(0, len(rows), _INSERT_ROWS):
+
+            def put(con: Any, chunk: list[list[Any]] = rows[at : at + _INSERT_ROWS]) -> None:
+                _insert(
+                    con,
+                    f"{_PASSAGES} (doc_id, idx, page, section, kind, tbl, tbl_row, text, para)",
+                    chunk,
+                )
+
+            _write(db, put)
+        version, retired = _write(
+            db, lambda con: _finish_save(con, sid, name, replaces, doc_id, stamp, who, picked)
+        )
+    except BaseException:
         try:
-            _ensure(con)
-            con.execute("BEGIN TRANSACTION")
-            current = _previous(con, sid, name, replaces)
-            version = 1 if current is None else int(current[1]) + 1
+            _write(db, lambda con: _drop_doc(con, doc_id))
+        except Exception:  # noqa: BLE001 - the stale sweep removes it later
+            logger.warning("company_rules_unsaved_file_left")
+        raise
+    return _receipt(name, doc_id, version, pages, passages, picked, mode, retired, too_long, doc)
+
+
+def _drop_doc(con: Any, doc_id: str) -> None:
+    con.execute(f"DELETE FROM {_RULES} WHERE doc_id = ?", [doc_id])
+    con.execute(f"DELETE FROM {_PASSAGES} WHERE doc_id = ?", [doc_id])
+    con.execute(f"DELETE FROM {_DOCS} WHERE doc_id = ?", [doc_id])
+
+
+#: A busy store is tried this many times, waiting longer each time, before it refuses.
+_BUSY_TRIES = 4
+_BUSY_WAIT_S = 0.25
+
+
+def _busy(exc: BaseException) -> bool:
+    from dms_executor.lake_registry import (
+        IngestWaitTimeout,
+        ServingLeaseCap,
+        ServingLeaseQueueFull,
+    )
+
+    return isinstance(exc, (IngestWaitTimeout, ServingLeaseCap, ServingLeaseQueueFull))
+
+
+def _write(db: Path, step: Callable[[Any], Any]) -> Any:
+    """One short write. A busy store is waited for and tried again before it refuses."""
+    for attempt in range(_BUSY_TRIES):
+        with _LOCK:
+            try:
+                con = _connect(db, write=True)
+            except Exception as exc:  # noqa: BLE001 - only a busy store is tried again
+                if not _busy(exc) or attempt == _BUSY_TRIES - 1:
+                    raise
+                con = None
+            if con is not None:
+                try:
+                    _ensure(con)
+                    return step(con)
+                finally:
+                    con.close()
+        time.sleep(_BUSY_WAIT_S * (2**attempt))
+    raise RuntimeError("unreachable")
+
+
+def _finish_save(
+    con: Any,
+    sid: str,
+    name: str,
+    replaces: str | None,
+    doc_id: str,
+    stamp: datetime,
+    who: str | None,
+    picked: list[_Candidate],
+) -> tuple[int, int]:
+    """The last step: the file becomes ready, replaces its earlier version, gets its rules."""
+    retired = 0
+    con.execute("BEGIN TRANSACTION")
+    try:
+        current = _previous(con, sid, name, replaces)
+        version = 1 if current is None else int(current[1]) + 1
+        con.execute(
+            f"UPDATE {_DOCS} SET version = ?, saving = NULL WHERE doc_id = ?", [version, doc_id]
+        )
+        if current is not None:
+            old = str(current[0])
+            con.execute(f"UPDATE {_DOCS} SET replaced_by = ? WHERE doc_id = ?", [doc_id, old])
+            live = con.execute(
+                f"SELECT count(*) FROM {_RULES} WHERE doc_id = ? AND status = 'approved' "
+                "AND (ended_at IS NULL OR ended_at > ?)",
+                [old, stamp],
+            ).fetchone()
+            retired = int(live[0]) if live else 0
             con.execute(
                 f"""
-                INSERT INTO {_DOCS} (doc_id, space_id, filename, version, kind, sha256,
-                  size_bytes, pages, content, uploaded_at, actor, replaced_by, blank_pages)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+                UPDATE {_RULES}
+                SET ended_at = ?, ended_by = ?, ended_why = ?, status = 'retired'
+                WHERE doc_id = ? AND (ended_at IS NULL OR ended_at > ?)
                 """,
+                [stamp, who, f"newer_version:{version}", old, stamp],
+            )
+        _insert(
+            con,
+            f"{_RULES} (rule_id, space_id, doc_id, passage_idx, quote, status, version, "
+            "supersedes, created_at, actor)",
+            [
                 [
-                    doc_id,
+                    f"cr_{uuid.uuid4().hex[:16]}",
                     sid,
-                    name,
-                    version,
-                    kind,
-                    digest,
-                    len(data),
-                    pages,
-                    data,
+                    doc_id,
+                    item.passage,
+                    item.quote,
+                    "proposed",
+                    1,
+                    None,
                     stamp,
                     who,
-                    json.dumps(list(doc.blank_pages)) if doc.blank_pages else None,
-                ],
-            )
-            _insert(
-                con,
-                f"{_PASSAGES} (doc_id, idx, page, section, kind, tbl, tbl_row, text, para)",
-                [
-                    [
-                        doc_id,
-                        index,
-                        p.page,
-                        p.section or None,
-                        p.kind,
-                        p.table,
-                        p.row,
-                        p.text,
-                        p.number,
-                    ]
-                    for index, p in enumerate(passages)
-                ],
-            )
-            if current is not None:
-                old = str(current[0])
-                con.execute(f"UPDATE {_DOCS} SET replaced_by = ? WHERE doc_id = ?", [doc_id, old])
-                live = con.execute(
-                    f"SELECT count(*) FROM {_RULES} WHERE doc_id = ? AND status = 'approved' "
-                    "AND (ended_at IS NULL OR ended_at > ?)",
-                    [old, stamp],
-                ).fetchone()
-                retired = int(live[0]) if live else 0
-                con.execute(
-                    f"""
-                    UPDATE {_RULES}
-                    SET ended_at = ?, ended_by = ?, ended_why = ?, status = 'retired'
-                    WHERE doc_id = ? AND (ended_at IS NULL OR ended_at > ?)
-                    """,
-                    [stamp, who, f"newer_version:{version}", old, stamp],
-                )
-            _insert(
-                con,
-                f"{_RULES} (rule_id, space_id, doc_id, passage_idx, quote, status, version, "
-                "supersedes, created_at, actor)",
-                [
-                    [
-                        f"cr_{uuid.uuid4().hex[:16]}",
-                        sid,
-                        doc_id,
-                        item.passage,
-                        item.quote,
-                        "proposed",
-                        1,
-                        None,
-                        stamp,
-                        who,
-                    ]
-                    for item in picked
-                ],
-            )
-            con.execute("COMMIT")
-        except Exception:
-            con.execute("ROLLBACK")
-            raise
-        finally:
-            con.close()
+                ]
+                for item in picked
+            ],
+        )
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    return version, retired
+
+
+def _receipt(
+    name: str,
+    doc_id: str,
+    version: int,
+    pages: int | None,
+    passages: Sequence[Any],
+    picked: list[_Candidate],
+    mode: str,
+    retired: int,
+    too_long: int,
+    doc: Any,
+) -> dict[str, Any]:
     waits = "waits" if len(picked) == 1 else "wait"
     message = (
         f"{name} version {version}: {_count(len(picked), 'proposed rule')} {waits} for a steward."
@@ -803,7 +970,7 @@ def _previous(con: Any, sid: str, name: str, replaces: str | None) -> Any:
     if replaces:
         row = con.execute(
             f"SELECT doc_id, version FROM {_DOCS} "
-            "WHERE doc_id = ? AND space_id = ? AND replaced_by IS NULL",
+            "WHERE doc_id = ? AND space_id = ? AND replaced_by IS NULL AND saving IS NOT TRUE",
             [replaces, sid],
         ).fetchone()
         if row is None:
@@ -813,6 +980,7 @@ def _previous(con: Any, sid: str, name: str, replaces: str | None) -> Any:
         f"""
         SELECT doc_id, version FROM {_DOCS}
         WHERE space_id = ? AND lower(filename) = lower(?) AND replaced_by IS NULL
+          AND saving IS NOT TRUE
         """,
         [sid, name],
     ).fetchone()
@@ -859,8 +1027,9 @@ def _public(row: Sequence[Any]) -> dict[str, Any]:
         "approved_at": _stamp(row[10]),
         "approved_by": row[11] or "",
         "ended_at": _stamp(row[12]) if ended is not None and ended <= now else "",
-        "ends_at": _stamp(row[12]) if ended is not None and ended > now else "",
-        "starts_at": _stamp(row[23]) if starts is not None and starts > now else "",
+        # A later day is written in the company's time zone: its date is the chosen day.
+        "ends_at": _stamp(ended.astimezone(company_zone())) if ended and ended > now else "",
+        "starts_at": _stamp(starts.astimezone(company_zone())) if starts and starts > now else "",
         "ended_why": row[13] or "",
         "file": row[14],
         "file_version": int(row[15]),
@@ -905,11 +1074,26 @@ def list_rules(
         ).fetchall()
         files = con.execute(
             f"SELECT doc_id, filename, version FROM {_DOCS} "
-            "WHERE space_id = ? AND replaced_by IS NULL ORDER BY filename",
+            "WHERE space_id = ? AND replaced_by IS NULL AND saving IS NOT TRUE ORDER BY filename",
             [sid],
         ).fetchall()
+        shown = [_public(row) for row in raw]
+        if any(r["status"] == "proposed" for r in shown) and _default_checker() is None:
+            # No model compares a new rule with the approved ones: said before approval.
+            live = [
+                _public(row)
+                for row in con.execute(
+                    _RULE_SELECT + " WHERE r.space_id = ? AND r.status = 'approved'"
+                    " AND (r.ended_at IS NULL OR r.ended_at > ?) AND d.replaced_by IS NULL",
+                    [sid, now],
+                ).fetchall()
+            ]
+            for rule in shown:
+                others = [r for r in live if r["rule_id"] != rule["rule_id"]]
+                if rule["status"] == "proposed" and _compared(rule, others):
+                    rule["not_compared"] = NOT_COMPARED
         return {
-            "rules": [_public(row) for row in raw],
+            "rules": shown,
             "total": int(total[0]) if total else 0,
             "files": [{"doc_id": f[0], "file": f[1], "version": int(f[2])} for f in files],
         }
@@ -937,18 +1121,14 @@ def _change(
     nid = (rule_id or "").strip()
     if not nid:
         raise ValueError("rule_id_required")
-    db = _db(path)
-    with _LOCK:
-        con = _connect(db, write=True)
-        try:
-            _ensure(con)
-            row = _one(con, nid)
-            if row is None:
-                raise ValueError("rule_not_found")
-            apply(con, row)
-            out = _one(con, nid)
-        finally:
-            con.close()
+    def step(con: Any) -> dict[str, Any] | None:
+        row = _one(con, nid)
+        if row is None:
+            raise ValueError("rule_not_found")
+        apply(con, row)
+        return _one(con, nid)
+
+    out = _write(_db(path), step)
     if out is None:
         raise ValueError("rule_not_found")
     return out
@@ -971,11 +1151,13 @@ def _conflicts(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Live rules that ``row`` would contradict, and whether the steward may keep both.
 
-    Another approved wording of the same rule always conflicts. Other rules are
-    asked of the model, masked. No model configured: only the structure decides.
+    Another approved wording from the same passage always asks; the steward may
+    keep both when the two say different things (a refund rule and a credit rule
+    in one paragraph). Other rules are asked of the model, masked. No model
+    configured: only the structure decides.
     """
     sibling = [r for r in live if row["supersedes"] and r["supersedes"] == row["supersedes"]]
-    others = [r for r in live if r not in sibling and r["rule_id"] != row["supersedes"]]
+    others = _compared(row, live)
     flagged: list[dict[str, Any]] = []
     if others and checker is not None:
         named = {f"A{n}": r for n, r in enumerate(others, 1)}
@@ -990,13 +1172,58 @@ def _conflicts(
         if ids is None:
             raise RuleCheckDown()
         flagged = [named[str(i)] for i in ids if str(i) in named]
-    return sibling + flagged, not sibling
+    return sibling + flagged, True
+
+
+def _compared(row: dict[str, Any], live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The live rules only a model can compare with ``row``: not its own wordings."""
+    return [
+        r
+        for r in live
+        if r["rule_id"] != row["supersedes"]
+        and not (row["supersedes"] and r["supersedes"] == row["supersedes"])
+    ]
+
+
+#: Said before approval when no model is set up and other rules are approved.
+NOT_COMPARED = (
+    "This rule was not compared with the other approved rules, because no model is set "
+    "up to compare them. Check that it does not say something different from one of them."
+)
+RULES_CHANGED = "The approved rules changed while you were choosing. Look at them again and choose."
+
+
+class RulesChanged(ValueError):
+    """Another change to the approved rules landed between the choice and the save."""
+
+    def __init__(self) -> None:
+        super().__init__("rules_changed")
+        self.code = "rules_changed"
+        self.sentence = RULES_CHANGED
+
+
+def company_zone() -> Any:
+    """The company's time zone: the deployment's ``TZ`` (an IANA name), else UTC.
+
+    ``TZ`` is the operating system's own setting; no DMS key is added. A name the
+    zone database does not know is UTC, as an unset one is.
+    """
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    name = os.environ.get("TZ", "").strip().lstrip(":")
+    if not name:
+        return UTC
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return UTC
 
 
 def _midnight(day: date | None) -> datetime | None:
+    """The start of ``day`` in the company's time zone, as an instant."""
     if day is None:
         return None
-    return datetime.combine(day, day_time(0, 0), tzinfo=UTC)
+    return datetime.combine(day, day_time(0, 0), tzinfo=company_zone()).astimezone(UTC)
 
 
 def approve_rule(
@@ -1007,14 +1234,22 @@ def approve_rule(
     resolve: str | None = None,
     starts: date | None = None,
     checker: Checker | None | bool = True,
+    shown: Sequence[str] | None = None,
+    compared: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Approve one proposed rule. The rule it revises stops being used.
 
     When an approved rule on the same subject says something else, nothing is
     changed and ``RuleConflict`` carries both texts. Then ``resolve`` says
-    which counts: ``use_new`` (from ``starts``, today when not given; the
-    others stop then), ``keep_old`` (the new rule is not approved), or
-    ``keep_both`` (only when the model, not the file history, saw a conflict).
+    which counts: ``use_new`` (from ``starts``, the company's today when not
+    given; the others stop then), ``keep_old`` (the new rule is not approved),
+    or ``keep_both``. ``shown`` is the ids of the approved rules the steward was
+    shown with that choice: the choice acts on exactly those. A live rule that
+    was not shown is checked again; when the approved rules changed in between,
+    the steward is asked again (``RuleConflict``) instead.
+
+    No model configured and other approved rules live: the result carries
+    ``note`` (``NOT_COMPARED``), as the list shows it before approval.
     """
     _require_on()
     who = (actor or "").strip()
@@ -1026,66 +1261,137 @@ def approve_rule(
     nid = (rule_id or "").strip()
     if not nid:
         raise ValueError("rule_id_required")
+    use = _default_checker() if checker is True else (checker or None)
+    begins = _midnight(starts)
+    picked = None if shown is None else [str(i).strip() for i in shown if str(i).strip()]
+    known = [str(i).strip() for i in compared or [] if str(i).strip()]
 
     def look(con: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         found = _one(con, nid)
         return found, ([] if found is None else _live_others(con, found))
 
-    row, live = _read(db, look, missing=(None, []))
-    if row is None:
-        raise ValueError("rule_not_found")
-    conflicts: list[dict[str, Any]] = []
-    keep_both = True
-    if row["status"] == "proposed" and not row["ended_at"] and resolve != "keep_old":
-        # Asked before the store is locked: a model call never holds the write lock.
-        conflicts, keep_both = _conflicts(
-            row, live, _default_checker() if checker is True else (checker or None)
-        )
+    for _attempt in range(_APPROVE_TRIES):
+        row, live = _read(db, look, missing=(None, []))
+        if row is None:
+            raise ValueError("rule_not_found")
+        ending = _choice(row, live, use, resolve, picked, known)
+        seen = sorted(r["rule_id"] for r in live)
+        note = NOT_COMPARED if use is None and _compared(row, live) else ""
+
+        def apply(
+            con: Any,
+            current: dict[str, Any],
+            seen: list[str] = seen,
+            ending: list[dict[str, Any]] = ending,
+        ) -> None:
+            if current["status"] == "approved" and not current["ended_at"]:
+                return
+            if current["ended_at"] or current["status"] != "proposed":
+                raise ValueError("rule_not_proposed")
+            if not current["current_file"]:
+                raise ValueError("rule_from_older_file")
+            if sorted(r["rule_id"] for r in _live_others(con, current)) != seen:
+                # Another steward changed the approved rules since they were read.
+                raise RulesChanged()
+            _save_choice(con, current, who, resolve, begins, ending)
+
+        try:
+            out = _change(nid, path, apply)
+        except RulesChanged:
+            continue
+        if note and out["status"] == "approved":
+            out["note"] = note
+        return out
+    raise RulesChanged()
+
+
+#: An approval reads the rules again this many times when another change lands between.
+_APPROVE_TRIES = 3
+
+
+def _choice(
+    row: dict[str, Any],
+    live: list[dict[str, Any]],
+    checker: Checker | None,
+    resolve: str | None,
+    shown: list[str] | None,
+    compared: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The approved rules this approval ends (``use_new``). Raises to ask the steward.
+
+    With ``shown``, the choice is about exactly those rules. A live rule the new
+    one was not ``compared`` with (approved since, or every rule not shown when
+    ``compared`` is not given) is compared now; a conflict there asks again.
+    """
+    if row["status"] != "proposed" or row["ended_at"] or resolve == "keep_old":
+        return []
+    everyone = [str(r["rule_id"]) for r in live]
+    # Asked before the store is locked: a model call never holds the write lock.
+    if shown is None or resolve is None:
+        conflicts, keep_both = _conflicts(row, live, checker)
         if conflicts and resolve is None:
-            raise RuleConflict(row, conflicts, keep_both)
-        if resolve == "keep_both" and not keep_both:
-            raise ValueError("rule_conflict_same_rule")
-    begins = _midnight(starts)
+            raise RuleConflict(row, conflicts, keep_both, everyone)
+    else:
+        by_id = {r["rule_id"]: r for r in live}
+        if any(i not in by_id for i in shown):
+            # A rule the steward chose about is no longer live: they choose again.
+            again, keep = _conflicts(row, live, checker)
+            if again:
+                raise RuleConflict(row, again, keep, everyone)
+            return []
+        chosen = [by_id[i] for i in shown]
+        known = set(shown) | set(compared or [])
+        extra, _keep = _conflicts(row, [r for r in live if r["rule_id"] not in known], checker)
+        if extra:
+            raise RuleConflict(row, chosen + extra, True, everyone)
+        conflicts, keep_both = chosen, True
+    if resolve == "keep_both" and not keep_both:
+        raise ValueError("rule_conflict_same_rule")
+    return conflicts if resolve == "use_new" else []
 
-    def apply(con: Any, current: dict[str, Any]) -> None:
-        if current["status"] == "approved" and not current["ended_at"]:
-            return
-        if current["ended_at"] or current["status"] != "proposed":
-            raise ValueError("rule_not_proposed")
-        if not current["current_file"]:
-            raise ValueError("rule_from_older_file")
-        stamp = _now()
-        if resolve == "keep_old":
-            con.execute(
-                f"UPDATE {_RULES} SET ended_at = ?, ended_by = ?, ended_why = 'kept_earlier_rule',"
-                " status = 'withdrawn' WHERE rule_id = ?",
-                [stamp, who, current["rule_id"]],
-            )
-            return
-        start = begins if begins is not None and begins > stamp else None
+
+def _save_choice(
+    con: Any,
+    current: dict[str, Any],
+    who: str,
+    resolve: str | None,
+    begins: datetime | None,
+    ending_rules: list[dict[str, Any]],
+) -> None:
+    stamp = _now()
+    nid = current["rule_id"]
+    if resolve == "keep_old":
         con.execute(
-            f"UPDATE {_RULES} SET status = 'approved', approved_at = ?, approved_by = ?,"
-            " starts_at = ? WHERE rule_id = ?",
-            [stamp, who, start, current["rule_id"]],
+            f"UPDATE {_RULES} SET ended_at = ?, ended_by = ?, ended_why = 'kept_earlier_rule',"
+            " status = 'withdrawn' WHERE rule_id = ?",
+            [stamp, who, nid],
         )
-        ending = [current["supersedes"]] if current["supersedes"] else []
-        if resolve == "use_new":
-            ending += [r["rule_id"] for r in conflicts]
-        for old in ending:
-            con.execute(
-                f"""
-                UPDATE {_RULES} SET ended_at = ?, ended_by = ?, ended_why = ?,
-                  status = CASE WHEN ? THEN status ELSE 'replaced' END
-                WHERE rule_id = ? AND (ended_at IS NULL OR ended_at > ?)
-                """,
-                [start or stamp, who, f"replaced_by:{nid}", start is not None, old, stamp],
-            )
-
-    return _change(nid, path, apply)
+        return
+    start = begins if begins is not None and begins > stamp else None
+    con.execute(
+        f"UPDATE {_RULES} SET status = 'approved', approved_at = ?, approved_by = ?,"
+        " starts_at = ? WHERE rule_id = ?",
+        [stamp, who, start, nid],
+    )
+    ending = [current["supersedes"]] if current["supersedes"] else []
+    ending += [r["rule_id"] for r in ending_rules if r["rule_id"] not in ending]
+    for old in ending:
+        con.execute(
+            f"""
+            UPDATE {_RULES} SET ended_at = ?, ended_by = ?, ended_why = ?,
+              status = CASE WHEN ? THEN status ELSE 'replaced' END
+            WHERE rule_id = ? AND (ended_at IS NULL OR ended_at > ?)
+            """,
+            [start or stamp, who, f"replaced_by:{nid}", start is not None, old, stamp],
+        )
 
 
 def withdraw_rule(*, rule_id: str, actor: str, path: Path | None = None) -> dict[str, Any]:
-    """Stop using one rule. It stays in the history."""
+    """Stop using one rule. It stays in the history.
+
+    A rule that has not started yet gives the rules it was to replace their place
+    back: they were still live, and stay live.
+    """
     _require_on()
     who = (actor or "").strip()
     if not who:
@@ -1094,14 +1400,24 @@ def withdraw_rule(*, rule_id: str, actor: str, path: Path | None = None) -> dict
     def apply(con: Any, row: dict[str, Any]) -> None:
         if row["ended_at"]:
             raise ValueError("rule_already_ended")
+        stamp = _now()
         con.execute(
             f"""
             UPDATE {_RULES} SET ended_at = ?, ended_by = ?, ended_why = 'withdrawn',
               status = 'withdrawn'
             WHERE rule_id = ?
             """,
-            [_now(), who, row["rule_id"]],
+            [stamp, who, row["rule_id"]],
         )
+        if row["status"] == "approved" and row["starts_at"]:
+            # Not started: the rules it would have ended at its start stay live.
+            con.execute(
+                f"""
+                UPDATE {_RULES} SET ended_at = NULL, ended_by = NULL, ended_why = NULL
+                WHERE ended_why = ? AND ended_at > ? AND status = 'approved'
+                """,
+                [f"replaced_by:{row['rule_id']}", stamp],
+            )
 
     return _change(rule_id, path, apply)
 
@@ -1179,7 +1495,7 @@ def document_passages(*, doc_id: str, space_id: str, path: Path | None = None) -
     def run(con: Any) -> tuple[Any, Any]:
         doc = con.execute(
             f"SELECT filename, version, kind, pages, replaced_by, blank_pages FROM {_DOCS} "
-            "WHERE doc_id = ? AND space_id = ?",
+            "WHERE doc_id = ? AND space_id = ? AND saving IS NOT TRUE",
             [doc_id, _space(space_id)],
         ).fetchone()
         if doc is None:
@@ -1223,7 +1539,8 @@ def document_file(
 
     def run(con: Any) -> Any:
         return con.execute(
-            f"SELECT filename, kind, content FROM {_DOCS} WHERE doc_id = ? AND space_id = ?",
+            f"SELECT filename, kind, content FROM {_DOCS} "
+            "WHERE doc_id = ? AND space_id = ? AND saving IS NOT TRUE",
             [doc_id, _space(space_id)],
         ).fetchone()
 
@@ -1299,13 +1616,20 @@ def begin(
     if rules:
         from dms_executor.skills_quarantine import filter_retrieved_rows
 
-        kept_ids = {
-            str(row.get("rule_id"))
-            for row in filter_retrieved_rows(
-                [{"rule_id": r["rule_id"], "body": r["quote"]} for r in rules]
-            )
-        }
-        rules = [r for r in rules if r["rule_id"] in kept_ids]
+        try:
+            kept_ids = {
+                str(row.get("rule_id"))
+                for row in filter_retrieved_rows(
+                    [{"rule_id": r["rule_id"], "body": r["quote"]} for r in rules]
+                )
+            }
+        except Exception:  # noqa: BLE001 - a filter that fails holds every rule back
+            kept_ids = set()
+        if any(r["rule_id"] not in kept_ids for r in rules):
+            # An approved rule held back (or a hold-back setting that cannot be read)
+            # would answer as if the rule did not exist. No figure instead.
+            logger.warning("company_rules_held_back: %d", available - len(kept_ids))
+            return AskRules(unreadable=True, available=available)
     if len(rules) > SEND_MAX:
         from dms_executor.verified_queries import rank_texts
 
@@ -1371,9 +1695,11 @@ def _attr(text: str) -> str:
 
 
 def _rule_tag(short: str, rule: Mapping[str, Any]) -> str:
+    # The file name and its place (a section heading) are masked as the rule is.
     return (
-        f'<rule id="{short}" file="{_attr(str(rule["file"]))}" '
-        f'place="{_attr(str(rule["location"]))}">{_xml(masked(str(rule["quote"])))}</rule>'
+        f'<rule id="{short}" file="{_attr(masked(str(rule["file"])))}" '
+        f'place="{_attr(masked(str(rule["location"])))}">'
+        f"{_xml(masked(str(rule['quote'])))}</rule>"
     )
 
 
@@ -1570,15 +1896,77 @@ def _applied_calls(reply: Any) -> list[Mapping[str, Any]] | None:
     return None
 
 
+#: A leading clause word the check may copy with its condition.
+_CLAUSE = re.compile(r"^\s*(?:where|and|or|on|having|when)\s+", re.IGNORECASE)
+
+
 def _part_in_sql(part: Any, sql: str) -> bool:
-    """A part of the executed SQL that does something: in it, and not the whole of it."""
+    """A filter, a join condition or a CASE of the executed SQL, copied from it.
+
+    The part must be in the SQL that ran, word for word (case and spacing aside), and
+    must be, as SQL, one of: a condition in a WHERE, HAVING, JOIN ... ON or
+    aggregate FILTER, or a CASE expression. A plain sum, a column, or the whole
+    statement applies no rule. The check saw the SQL escaped (``&lt;``); that is
+    read back first. SQL that cannot be read applies no rule.
+    """
+    import html
+
     if not isinstance(part, str):
         return False
-    piece, whole = _sql_key(part), _sql_key(sql)
+    text = html.unescape(part).strip().rstrip(";")
+    piece, whole = _sql_key(text), _sql_key(sql)
     if len(piece) < 3 or piece not in whole or len(piece) > 0.8 * len(whole):
         return False
-    # A part that applies a rule compares, filters, or computes; a bare name does not.
-    return bool(re.search(r"[=<>(']|\b(not|in|like|between|is|case|distinct)\b", piece))
+    shape = _sql_shape(_CLAUSE.sub("", text))
+    return bool(shape) and shape in _rule_shapes(sql)
+
+
+def _rule_shapes(sql: str) -> set[str]:
+    """Every filter, join condition, and CASE of ``sql``, each as ``_sql_key`` of its SQL."""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one(sql)
+    except Exception:  # noqa: BLE001 - unreadable SQL applies no rule
+        return set()
+    shapes: set[str] = set()
+
+    def keep(node: Any) -> None:
+        # The condition, and each of its AND / OR parts, as a reader would copy one.
+        stack = [node]
+        while stack:
+            item = stack.pop()
+            shapes.add(_sql_key(item.sql()))
+            if isinstance(item, exp.Paren):
+                stack.append(item.this)
+                continue
+            if isinstance(item, exp.Connector):
+                stack.extend([item.left, item.right])
+
+    for clause in tree.find_all(exp.Where, exp.Having):
+        keep(clause.this)
+    for join in tree.find_all(exp.Join):
+        on = join.args.get("on")
+        if on is not None:
+            keep(on)
+    for agg in tree.find_all(exp.Filter):
+        where = agg.expression
+        if isinstance(where, exp.Where):
+            keep(where.this)
+    for case in tree.find_all(exp.Case):
+        shapes.add(_sql_key(case.sql()))
+    return shapes
+
+
+def _sql_shape(part: str) -> str:
+    """``part`` written as sqlglot writes it, so it compares with ``_rule_shapes``."""
+    import sqlglot
+
+    try:
+        return _sql_key(sqlglot.parse_one(part).sql())
+    except Exception:  # noqa: BLE001 - unreadable SQL applies no rule
+        return ""
 
 
 def check_sql(
@@ -1646,6 +2034,50 @@ def tell_answer(rules: AskRules | None, messages: list[dict[str, Any]]) -> None:
     messages.append({"role": "user", "content": f"<rules_check>\n{said}\n</rules_check>"})
 
 
+#: The answer fields that carry the model's words, and the source each is unmasked from.
+_WORDS = (
+    ("answer_src", "answer"),
+    ("explanation_src", "explanation"),
+    ("chart_src", "chart_hint"),
+    ("caveats_src", "caveats"),
+)
+
+
+def plain_when_claimed(state: Any) -> bool:
+    """The answer says it applied a rule the executed SQL was checked not to apply.
+
+    Its words are not served: the figure is said plainly from the rows
+    (``Sales: 250.``), with no claim about any rule. True when the words were
+    replaced. Nothing changes while no rule was sent or nothing was claimed.
+    """
+    rules = getattr(state, "rules", None)
+    rows = getattr(state, "rows", None) or []
+    if rules is None or not rules.sent or not rows or rules.check_failed:
+        return False
+    if not [key for key in rules.used if key not in rules.applied]:
+        return False
+    from dms_executor.plain_figures import narrative_from_rows
+    from dms_executor.plain_path import UNMASK_ALL
+
+    masked_rows = getattr(state, "rows_masked", None)
+    allowed = getattr(state, "unmask_columns", None)
+    cover = rows if allowed is None or UNMASK_ALL in allowed else (masked_rows or rows)
+    text = narrative_from_rows(rows, cover)
+    if not text or "DMSMASK_" in text:
+        return False
+    for src, shown in _WORDS:
+        if hasattr(state, src):
+            setattr(state, src, "")
+        if hasattr(state, shown):
+            setattr(state, shown, "")
+    state.answer_src = state.answer = text
+    if hasattr(state, "sentence"):
+        state.sentence = ""
+    if hasattr(state, "kept_answer"):
+        state.kept_answer = text
+    return True
+
+
 def check_and_tell(
     rules: AskRules | None,
     sql: str | None,
@@ -1683,8 +2115,27 @@ def on_disagree(rules: AskRules | None, args: Mapping[str, Any]) -> dict[str, An
             f"Use “{_short(rule['quote'])}” ({rule['file']}, {rule['location']})" for rule in named
         ],
         "statements": [""] * len(named),
+        # Server side only: a pick sends the rule's id to the model, never its words.
+        "rule_ids": [str(rule["rule_id"]) for rule in named],
         "closest": "",
     }
+
+
+def picked_text(rules: AskRules | None, rule_id: str) -> str | None:
+    """What the model is told the person picked: a rule's short id. None: not a rule pick.
+
+    The rule's words are in ``<company_rules>``, masked; the reading the person saw
+    quotes them unmasked, so it never goes to the model.
+    """
+    if rules is None or not rule_id:
+        return None
+    for short, rule in rules.sent.items():
+        if str(rule.get("rule_id")) == rule_id:
+            return f"Apply company rule {short}."
+    return (
+        "The company rule the person picked is no longer approved. Do not apply a "
+        "company rule, and do not say that the answer follows one."
+    )
 
 
 def _short(text: str, width: int = 160) -> str:

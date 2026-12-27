@@ -94,6 +94,9 @@ from dms_executor.plain_path import (
     join_fanout_reason,
     mask_result,
     model_call_s,
+    picked,
+    picked_block,
+    picked_rule,
     pin_code,
     reason_code,
     say_model_pin,
@@ -496,6 +499,10 @@ def run_inplace_ask(
         env = company_rules.unreadable_envelope(question, space_id=space_id, session_id=session_id)
         return _pack_result(env, started=started, cost=0.0, turns=0)
     content = company_rules.with_block(content, rules)
+    # DMS_COMPANY_RULES: a rule the person picked runs here as on the plain path.
+    chosen = picked() if rules is not None and picked_rule() else None
+    if chosen:
+        content = picked_block(content, rules)
     messages: list[dict[str, Any]] = [
         _system_message(mapped["prefix"]),
         {"role": "user", "content": content},
@@ -511,6 +518,7 @@ def run_inplace_ask(
     )
     state.judge_chat = caller
     state.rules = rules
+    state.picked = chosen[0] if chosen else ""
 
     cost = 0.0
     sending = company_rules.sending(rules)
@@ -528,6 +536,8 @@ def run_inplace_ask(
             )
             if not can_skip:
                 cost += _compose_answer(state, caller)
+            # A claimed rule the SQL does not apply: the figure is said plainly instead.
+            company_rules.plain_when_claimed(state)
         elif state.ungranted and state.denied_source is None:
             state.ask_back = True
         elif state.denied_source is None:

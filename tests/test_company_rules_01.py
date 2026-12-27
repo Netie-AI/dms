@@ -52,6 +52,8 @@ INJECTION = (
 )
 PAID_SQL = "select sum(amount) as sales from orders where status = 'paid'"
 ALL_SQL = "select sum(amount) as sales from orders"
+#: NEW_RULE_LINE applied: refunded orders that have not settled still count (250).
+UNSETTLED_SQL = "select sum(amount) as sales from orders where status in ('paid', 'refunded')"
 
 
 # ----------------------------------------------------------------- files
@@ -493,7 +495,8 @@ def test_changed_rule_changes_the_next_answer_and_its_citation(tmp_path: Path) -
     before = _model(PAID_SQL, "Sales were {f1}.", 170.0, ["R1"])
     assert _ask(db, before)["envelope"]["rules"][0]["rule_id"] == first["rule_id"]
     approve_rule(rule_id=revised["rule_id"], actor="steward-a")
-    after = _model(ALL_SQL, "Sales were {f1}.", 250.0, ["R1"])
+    # The new rule is applied by a filter: a plain sum applies no rule (recheck 10).
+    after = _model(UNSETTLED_SQL, "Sales were {f1}.", 250.0, ["R1"])
     env = _ask(db, after)["envelope"]
     prompt = after.prompt()
     assert f">{NEW_RULE_LINE}</rule>" in prompt
@@ -545,7 +548,7 @@ def test_newer_version_of_the_same_file_replaces_the_old_rules(tmp_path: Path) -
     new = _approve_quote(NEW_RULE_LINE)
     with pytest.raises(ValueError, match="rule_not_proposed"):
         approve_rule(rule_id=old["rule_id"], actor="steward-a")
-    script = _model(ALL_SQL, "Sales were {f1}.", 250.0, ["R1"])
+    script = _model(UNSETTLED_SQL, "Sales were {f1}.", 250.0, ["R1"])
     env = _ask(db, script)["envelope"]
     assert env["rules"][0]["rule_id"] == new["rule_id"]
     assert env["rules"][0]["file_version"] == 2
@@ -938,7 +941,8 @@ def test_flag_off_emits_no_write_run_check(tmp_path: Path, monkeypatch: pytest.M
 # ----------------------------------------------------------------- POST /v1/chat/ask (rule 10a)
 
 _API_SPACE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
-_TOTAL_SQL = "select sum(amount) as total from sales"
+#: The rule is applied by a filter: a plain sum applies no rule (recheck 10).
+_TOTAL_SQL = "select sum(amount) as total from sales where region is not null"
 _REGION_RULE = "Sales are the sum of every region."
 
 

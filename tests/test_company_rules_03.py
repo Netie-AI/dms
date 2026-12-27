@@ -150,7 +150,10 @@ def test_a_rule_is_cited_only_with_a_part_that_is_in_the_executed_sql(tmp_path: 
             "envelope"
         ]
         assert env["rules"] == [], applied
-        assert env["text"].startswith("Sales were 250")
+        # The answer listed R1 and the SQL does not apply it: its words are not
+        # served, the figure is said plainly (recheck 11).
+        assert env["text"] == "Sales: 250."
+        assert [row["sales"] for row in env["rows"]] == [250.0]
     # The same rule, with a filter that is in the SQL that ran, is cited.
     script = _model(
         PAID_SQL,
@@ -334,9 +337,12 @@ def test_two_new_wordings_of_one_rule_cannot_both_be_live() -> None:
     )
     assert detail["new"]["quote"] == "Refunds count as sales."
     assert [r["quote"] for r in detail["live"]] == ["Refunds do not count as sales."]
-    assert detail["can_keep_both"] is False
-    with pytest.raises(ValueError, match="rule_conflict_same_rule"):
-        approve_rule(rule_id=two["rule_id"], actor="s", resolve="keep_both")
+    # Recheck 3: only the steward can say two wordings are two different things;
+    # without that choice they are never both live.
+    assert detail["can_keep_both"] is True
+    assert [r["quote"] for r in company_rules.approved_rules(SPACE)] == [
+        "Refunds do not count as sales."
+    ]
     approve_rule(rule_id=two["rule_id"], actor="s", resolve="use_new")
     assert [r["quote"] for r in company_rules.approved_rules(SPACE)] == ["Refunds count as sales."]
 

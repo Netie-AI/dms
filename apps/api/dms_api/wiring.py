@@ -370,10 +370,21 @@ def list_company_rules(
 
 
 def approve_company_rule(
-    *, rule_id: str, actor: str, resolve: str | None = None, starts: Any = None
+    *,
+    rule_id: str,
+    actor: str,
+    resolve: str | None = None,
+    starts: Any = None,
+    shown: list[str] | None = None,
+    compared: list[str] | None = None,
 ) -> dict[str, Any]:
     return dms_executor.company_rules.approve_rule(
-        rule_id=rule_id, actor=actor, resolve=resolve, starts=starts
+        rule_id=rule_id,
+        actor=actor,
+        resolve=resolve,
+        starts=starts,
+        shown=shown,
+        compared=compared,
     )
 
 
@@ -387,6 +398,10 @@ def revise_company_rule(
     return dms_executor.company_rules.revise_rule(
         rule_id=rule_id, quote=quote, passage=passage, actor=actor
     )
+
+
+def company_rules_enabled() -> bool:
+    return bool(dms_executor.company_rules.enabled())
 
 
 def company_rule_space(rule_id: str) -> str | None:

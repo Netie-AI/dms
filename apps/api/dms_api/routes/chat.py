@@ -753,12 +753,27 @@ def _answer_ask(
                 end(watch[0])
 
 
+def _rules_pick_caller(request: Request, settings: Settings, space_id: str | None) -> Any:
+    """DMS_COMPANY_RULES: a picked rule may run on a connected database, so the pick
+    names the person as the ask does (``resolve_space_caller``). Off: nothing is bound."""
+    from dms_api.wiring import company_rules_enabled
+
+    if not company_rules_enabled():
+        return None
+    from dms_core.people_map import bind_caller
+
+    from dms_api.persona_actor import resolve_space_caller
+
+    return bind_caller(resolve_space_caller(request, settings, space_id=space_id))
+
+
 @router.post("/clarify/pick")
 def chat_clarify_pick(
     body: ClarifyPickBody,
     cortex: CortexDep,
     ask: AskServiceDep,
     request: Request,
+    settings: SettingsDep,
 ) -> dict[str, Any]:
     """Run the chosen reading. The preview SQL is not the answer."""
     # Free text is a new question: the gate sees the text that will run.
@@ -790,6 +805,7 @@ def chat_clarify_pick(
         fallback = choice_owner(body.space_id, body.session_id)
         if fallback is not None:
             owned = bind_owner(fallback)
+    caller = _rules_pick_caller(request, settings, body.space_id)
     try:
         try:
             env = pick(body.clarify_id, reading_id=body.reading_id, text=body.text)
@@ -804,6 +820,10 @@ def chat_clarify_pick(
                 detail={"code": "clarify_pick", "message": str(exc)},
             ) from exc
     finally:
+        if caller is not None:
+            from dms_core.people_map import reset_caller
+
+            reset_caller(caller)
         if owned is not None:
             reset_owner(owned)
     if not isinstance(env, dict):

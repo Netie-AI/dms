@@ -81,8 +81,12 @@ class ApproveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     resolve: Literal["use_new", "keep_old", "keep_both"] | None = None
-    #: The day the new rule counts from. None: today.
+    #: The day the new rule counts from, in the company's time zone. None: today.
     starts: date | None = None
+    #: The ids of the approved rules the steward was shown with this choice.
+    shown: list[str] | None = Field(default=None, max_length=50)
+    #: The ids of every approved rule the new one was compared with at that time.
+    compared: list[str] | None = Field(default=None, max_length=1000)
 
 
 STEWARD_ONLY = {
@@ -117,6 +121,9 @@ def _http(exc: BaseException) -> HTTPException:
     if kind == "RuleConflict":
         # Both texts, so the steward sees what each says before choosing.
         return HTTPException(status_code=409, detail=exc.detail())  # type: ignore[attr-defined]
+    if kind == "RulesChanged":
+        detail = {"code": exc.code, "message": exc.sentence}  # type: ignore[attr-defined]
+        return HTTPException(status_code=409, detail=detail)
     if kind == "RuleCheckDown":
         detail = {"code": exc.code, "message": exc.sentence}  # type: ignore[attr-defined]
         return HTTPException(status_code=503, detail=detail)
@@ -232,7 +239,12 @@ def approve_rule(
     enforce(decision, mutation=True)
     try:
         return approve_company_rule(
-            rule_id=rule_id, actor=actor, resolve=chosen.resolve, starts=chosen.starts
+            rule_id=rule_id,
+            actor=actor,
+            resolve=chosen.resolve,
+            starts=chosen.starts,
+            shown=chosen.shown,
+            compared=chosen.compared,
         )
     except (ValueError, RuntimeError) as exc:
         raise _http(exc) from None

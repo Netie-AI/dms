@@ -434,6 +434,8 @@ _group(
             "I could not check the figures in that answer, so I did not give it."
         ),
         "ask_failed": f"The answer service did not return a result, {_NO_FIGURE}",
+        # DMS_COMPANY_RULES: the approved rules could not be read, or one was held back.
+        "company_rules_unreadable": f"The company rules cannot be read right now, {_NO_FIGURE}",
         "model_unreachable": f"I could not reach the AI service just now, {_NO_FIGURE}",
         "insights_ai_error": f"The analysis service returned an error, {_NO_FIGURE}",
         "insights_refused": f"The analysis service turned this request down, {_NO_FIGURE}",
