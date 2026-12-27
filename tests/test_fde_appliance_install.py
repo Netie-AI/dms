@@ -36,6 +36,11 @@ def test_image_has_the_driver_for_the_sqlserver_kind() -> None:
     assert "msodbcsql18" in DOCKERFILE
     assert "ACCEPT_EULA=Y" in DOCKERFILE
     assert "unixodbc" in DOCKERFILE
+    # Debian 13 (python:3.11-slim) signs the Microsoft repo with the 2025
+    # key; microsoft.asc is the pre-May-2025 key and apt then refuses the
+    # repo. Microsoft's config .deb installs the matching key for the OS.
+    assert "packages-microsoft-prod.deb" in DOCKERFILE
+    assert "microsoft.asc" not in DOCKERFILE
     executor = (ROOT / "packages" / "executor" / "pyproject.toml").read_text(encoding="utf-8")
     assert re.search(r'"pyodbc[><=]', executor)
 

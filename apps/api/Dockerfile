@@ -54,19 +54,21 @@ RUN set -eu; \
 # SQL Server / Azure SQL sources need Microsoft's ODBC Driver 18 on the
 # image. Founder accepted the EULA (ACCEPT_EULA=Y) on 2026-12-27. Without
 # this package every sqlserver connect fails closed with driver_missing even
-# when pyodbc is installed. curl/gnupg are install-only and purged after.
+# when pyodbc is installed. Use Microsoft's config .deb so Debian 12 (old
+# key) and Debian 13 / python:3.11-slim trixie (microsoft-2025 key) both get
+# the signing key that repo is actually signed with. curl is install-only.
 # Swap: pymssql (no system driver; see packages/executor azure_sql).
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
-    curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
-      | gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
     . /etc/os-release; \
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/debian/${VERSION_ID}/prod ${VERSION_CODENAME} main" \
-      > /etc/apt/sources.list.d/mssql-release.list; \
+    curl -fsSL -o /tmp/packages-microsoft-prod.deb \
+      "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb"; \
+    apt-get install -y --no-install-recommends /tmp/packages-microsoft-prod.deb; \
+    rm -f /tmp/packages-microsoft-prod.deb; \
     apt-get update; \
     ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 unixodbc; \
-    apt-get purge -y --auto-remove curl gnupg; \
+    apt-get purge -y --auto-remove curl; \
     rm -rf /var/lib/apt/lists/*
 
 # opentelemetry-api<1.46: same bound and reason as pyproject.toml (this image never installs the root project).
