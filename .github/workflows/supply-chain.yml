@@ -1,0 +1,156 @@
+name: supply-chain
+
+# Separate from ci.yml. Non-root API image, OSV on lock files (high/critical),
+# and a current-tree gitleaks scan with a narrow allowlist. The range scan in
+# gitleaks.yml is unchanged and still has no allowlist.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api-image-non-root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Final USER is not root
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def instructions(text: str) -> list[tuple[str, str]]:
+              out: list[tuple[str, str]] = []
+              buf = ""
+              for raw in text.splitlines():
+                  line = raw.rstrip()
+                  if line.lstrip().startswith("#") or (not buf and not line.strip()):
+                      continue
+                  if line.endswith("\\"):
+                      buf += line[:-1] + " "
+                      continue
+                  buf += line
+                  instruction, _, rest = buf.strip().partition(" ")
+                  out.append((instruction.upper(), rest))
+                  buf = ""
+              return out
+
+          path = Path("apps/api/Dockerfile")
+          users = [arg.strip() for ins, arg in instructions(path.read_text()) if ins == "USER"]
+          if not users:
+              raise SystemExit("apps/api/Dockerfile has no USER")
+          last = users[-1].split(":")[0]
+          if last in {"root", "0"}:
+              raise SystemExit(f"final USER is {users[-1]}")
+          print(f"final USER {users[-1]}")
+          PY
+
+  osv-lockfiles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install osv-scanner
+        run: |
+          set -euo pipefail
+          version=2.8.1
+          curl -sSfL "https://github.com/google/osv-scanner/releases/download/v${version}/osv-scanner_linux_amd64" \
+            -o /usr/local/bin/osv-scanner
+          chmod +x /usr/local/bin/osv-scanner
+          osv-scanner --version
+
+      - name: Scan lock files
+        run: |
+          set -euo pipefail
+          set +e
+          osv-scanner scan source -L apps/ui/package-lock.json --format json --output-file /tmp/osv.json
+          rc=$?
+          set -e
+          if [ "$rc" -ge 2 ]; then
+            echo "osv-scanner failed with exit ${rc}" >&2
+            exit "$rc"
+          fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          HIGH = {"HIGH", "CRITICAL"}
+
+          def high_score(raw: object) -> bool:
+              if raw is None:
+                  return False
+              text = str(raw).strip().upper()
+              if text in HIGH:
+                  return True
+              try:
+                  return float(text) >= 7.0
+              except ValueError:
+                  return False
+
+          def high_vuln(vuln: dict) -> bool:
+              if str(vuln.get("database_specific", {}).get("severity", "")).upper() in HIGH:
+                  return True
+              if high_score(vuln.get("severity")):
+                  return True
+              for row in vuln.get("severity") or []:
+                  if isinstance(row, dict) and high_score(row.get("score")):
+                      return True
+                  if str(row).upper() in HIGH:
+                      return True
+              return False
+
+          data = json.loads(Path("/tmp/osv.json").read_text(encoding="utf-8") or "{}")
+          hits = []
+          for result in data.get("results") or []:
+              for pkg in result.get("packages") or []:
+                  name = (pkg.get("package") or {}).get("name", "?")
+                  version = (pkg.get("package") or {}).get("version", "?")
+                  for group in pkg.get("groups") or []:
+                      if high_score(group.get("max_severity")):
+                          hits.append(f"{name}@{version} {(group.get('ids') or ['?'])[0]}")
+                  for vuln in pkg.get("vulnerabilities") or []:
+                      if high_vuln(vuln):
+                          hits.append(f"{name}@{version} {vuln.get('id', '?')}")
+          uniq = sorted(set(hits))
+          if uniq:
+              print("high/critical advisories:")
+              print("\n".join(uniq))
+              raise SystemExit(1)
+          print("no high/critical advisories on lock files")
+          PY
+
+  gitleaks-tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          version=8.30.1
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz" \
+            | tar -xz -C /usr/local/bin gitleaks
+          gitleaks version
+
+      - name: Scan the current tree
+        run: |
+          set -euo pipefail
+          gitleaks detect --source . --no-git --redact --exit-code 1 \
+            --config .github/gitleaks.toml

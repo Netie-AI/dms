@@ -83,6 +83,10 @@ def lint(text: str) -> tuple[list[str], list[str]]:
             "DMS_CONNECT_AUTH: neither it nor DMS_HARNESS_SEC is exactly 1, so an "
             "anonymous caller can make the server connect to any host"
         )
+    if values.get("DMS_SSO") != "1":
+        refusals.append("DMS_SSO: must be exactly 1 (the host launcher refuses to start open)")
+    if not values.get("DMS_SSO_BOOTSTRAP_FILE"):
+        refusals.append("DMS_SSO_BOOTSTRAP_FILE: a sign-in users file is required")
     if "DATABASE_URL" in values:
         refusals.append("DATABASE_URL: the launcher builds it from db.env; remove it here")
     for key in sorted(values):

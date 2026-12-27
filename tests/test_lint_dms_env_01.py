@@ -64,6 +64,8 @@ def test_the_deploy_md_block_is_what_the_launcher_needs() -> None:
     assert bad == []
     assert values["DMS_DEMO_FALLBACK"] == "0"
     assert values["DMS_CONNECT_AUTH"] == "1"  # the inline comment is not part of it
+    assert values["DMS_SSO"] == "1"
+    assert values["DMS_SSO_BOOTSTRAP_FILE"]
 
 
 @pytest.mark.parametrize(
@@ -113,9 +115,24 @@ def test_the_harness_flag_alone_satisfies_the_connect_rule(tmp_path: Path) -> No
 
 @pytest.mark.parametrize("value", ["true", "yes", "on", "True", '" 1"'])
 def test_a_word_or_a_padded_one_warns(tmp_path: Path, value: str) -> None:
-    got = _run(tmp_path, _deploy_block() + f"DMS_SSO={value}\n")
+    got = _run(tmp_path, _deploy_block() + f"DMS_PLAIN_PATH={value}\n")
     assert got.returncode == 0, got.stdout
-    assert "WARN DMS_SSO" in got.stdout
+    assert "WARN DMS_PLAIN_PATH" in got.stdout
+
+
+def test_sign_in_off_or_missing_users_file_is_refused(tmp_path: Path) -> None:
+    text = "\n".join(
+        line
+        for line in _deploy_block().splitlines()
+        if not line.startswith(("DMS_SSO=", "DMS_SSO_BOOTSTRAP_FILE="))
+    )
+    got = _run(tmp_path, text + "\n")
+    assert got.returncode == 1, got.stdout
+    assert "REFUSE DMS_SSO" in got.stdout
+    assert "REFUSE DMS_SSO_BOOTSTRAP_FILE" in got.stdout
+    later = _run(tmp_path, _deploy_block() + "DMS_SSO=0\n")
+    assert later.returncode == 1, later.stdout
+    assert "REFUSE DMS_SSO" in later.stdout
 
 
 def test_a_later_line_wins_as_in_bash(tmp_path: Path) -> None:
