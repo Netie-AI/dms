@@ -261,10 +261,8 @@ export function AnswerMessage({
   const [biFocus, setBiFocus] = useState<BiTarget | null>(null);
   const [biNote, setBiNote] = useState<string | null>(null);
   const [checkNote, setCheckNote] = useState<string | null>(null);
-  const [confirmLeft, setConfirmLeft] = useState<number | null>(null);
   const [cardBusy, setCardBusy] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
-  const confirmFired = useRef(false);
   useEffect(() => {
     setFollow(null);
     setConfirmError(null);
@@ -293,30 +291,6 @@ export function AnswerMessage({
   const yesChip = chipSuggestions.find((q) => EXCLUSION_YES_RE.test(q));
   const noChip = chipSuggestions.find((q) => EXCLUSION_NO_RE.test(q));
   const isExclusionConfirm = Boolean(yesChip && noChip && envelope.badge === "ABSTAIN");
-
-  useEffect(() => {
-    confirmFired.current = false;
-    if (!isExclusionConfirm || !noChip) {
-      setConfirmLeft(null);
-      return;
-    }
-    setConfirmLeft(5);
-    const tick = window.setInterval(() => {
-      setConfirmLeft((n) => {
-        if (n == null) return n;
-        if (n <= 1) {
-          window.clearInterval(tick);
-          if (!confirmFired.current) {
-            confirmFired.current = true;
-            void ask(resolveExclusionNoChip(noChip));
-          }
-          return 0;
-        }
-        return n - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(tick);
-  }, [ask, envelope.answer_id, isExclusionConfirm, noChip]);
 
   async function rowsForExport(): Promise<Record<string, unknown>[]> {
     let exportRows = drillRows ?? rows;
@@ -901,38 +875,22 @@ export function AnswerMessage({
         )}
         <ul className="mt-2 flex flex-wrap gap-1.5">
           {chipSuggestions.slice(0, 4).map((q) => {
-            const isYes = EXCLUSION_YES_RE.test(q);
             const isNo = EXCLUSION_NO_RE.test(q);
+            // NO-DEAD-END-01: the card waits. Nothing runs without a press, and Yes and No
+            // carry the same weight.
             return (
               <li key={q}>
                 <button
                   type="button"
-                  onClick={() => {
-                    confirmFired.current = true;
-                    setConfirmLeft(null);
-                    void ask(isNo ? resolveExclusionNoChip(q) : q);
-                  }}
-                  className={
-                    isYes
-                      ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2.5 py-1.5 text-sm font-semibold text-[var(--color-accent)]"
-                      : "border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-left text-sm hover:border-[var(--color-accent)]"
-                  }
+                  onClick={() => void ask(isNo ? resolveExclusionNoChip(q) : q)}
+                  className="border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-left text-sm hover:border-[var(--color-accent)]"
                 >
-                  {isYes && confirmLeft != null && confirmLeft > 0
-                    ? `${q} (${confirmLeft}s)`
-                    : isNo && confirmLeft === 0
-                      ? `${q} (auto)`
-                      : q}
+                  {q}
                 </button>
               </li>
             );
           })}
         </ul>
-        {isExclusionConfirm && confirmLeft != null && confirmLeft > 0 && (
-          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
-            Yes cancels automatically in {confirmLeft}s — then the unfiltered top ranking runs.
-          </p>
-        )}
         <p className="mt-2 flex flex-wrap gap-3 text-sm">
           <Link
             to={ceoSafeHref(productMode, "/ontology")}
