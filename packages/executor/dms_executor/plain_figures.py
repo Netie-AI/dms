@@ -754,6 +754,9 @@ class _DatePart:
     partial: bool
     #: For a partial period: the rows whose cells fall inside it.
     inside: frozenset[int] = frozenset()
+    #: For a partial period: what one row of it is, "day" or "month" (the months of
+    #: a quarter), or "" when the rows are neither (clock times) (DATE-WRITINGS-03).
+    grain: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -833,6 +836,16 @@ def _is_whole_stamp(stamp: Any) -> bool:
     return bool(date.day == 1 and clock == dt.time())
 
 
+def _grain(stamps: set[Any]) -> str:
+    """What one row of a period is: "month" when every moment is a whole month, "day"
+    when every moment is a day at midnight, else "" (clock times)."""
+    if all(_is_whole_stamp(s) for s in stamps):
+        return "month"
+    if all(s[0] != "month" and s[1] == dt.time() for s in stamps):
+        return "day"
+    return ""
+
+
 def _comma_year_then_word(text: str, kind: str, match: re.Match[str]) -> bool:
     """ "July, 2026 units" and "July. 2026 orders": the 2026 counts the word after it."""
     group = _YEAR_GROUP.get(kind)
@@ -905,11 +918,15 @@ def date_mentions(
                 inside = frozenset(period_rows.get(key, ()))
                 if key[0] in ("m", "q", "n") and len(stamps) > 1:
                     # Several days of the period are rows: the first day is one of them.
-                    parts.append(_DatePart(frozenset(), partial=True, inside=inside))
+                    parts.append(
+                        _DatePart(frozenset(), partial=True, inside=inside, grain=_grain(stamps))
+                    )
                     continue
                 if key[0] in ("m", "q", "n") and stamps and not _is_whole_stamp(next(iter(stamps))):
                     # One mid-month day or clock time does not vouch for its month.
-                    parts.append(_DatePart(frozenset(), partial=True, inside=inside))
+                    parts.append(
+                        _DatePart(frozenset(), partial=True, inside=inside, grain=_grain(stamps))
+                    )
                     backed = False
                     continue
                 hold = held.get(key)
@@ -994,6 +1011,21 @@ _CURRENCY_MARK = re.compile(
     r"(?i)(?<![^\W\d_])(?:RM|MYR|SGD|USD|US\$|S\$|IDR|Rp)(?![^\W\d_])|[$€£¥]"
 )
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+# DATE-WRITINGS-03, the recheck of #1141. A Chinese full stop, semicolon, "!" or
+# "?" ends a sentence for the pairing; no blank follows it, so ``_SENTENCE_BREAK``
+# does not see it.
+_ZH_STOP = re.compile(r"[。；！？]")
+#: A date named as a cut-off ("as of December 2026"): what follows is a reading at
+#: that point, not that date's own row. "since" is not one: "has not ordered since
+#: 14 September 2026" names the row's own date.
+_CUT_OFF_LEAD = re.compile(
+    r"(?i)(?<![^\W\d_])(?:as\s+of|as\s+at|until|sehingga|setakat)\s*$|(?:截至|截止)\s*$"
+)
+#: Words that name one row of a partial period, by what a row is.
+_ONE_ROW_WORD = {
+    "day": re.compile(r"(?i)(?<![^\W\d_])(?:day|hari)(?![^\W\d_])|一天|单日|哪天"),
+    "month": re.compile(r"(?i)(?<![^\W\d_])(?:month|bulan)(?![^\W\d_])|一个月|单月|月份"),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -1002,6 +1034,30 @@ class _Amount:
     end: int
     raw: str
     value: Decimal
+
+
+def _pair_bounds(
+    text: str, start: int, end: int, mentions: Sequence[_DateMention]
+) -> tuple[int, int]:
+    """The sentence of ``text[start:end]`` for the pairing.
+
+    ``text`` has its dates blanked, so a date that opens a sentence starts with a
+    blank the sentence break takes: the sentence then starts one past the date
+    and the date was lost. The bound is put back at the date's start. A Chinese
+    stop ends the sentence too.
+    """
+    left, right = _sentence_bounds(text, start, end)
+    for mention in mentions:
+        if mention.start < left < mention.end:
+            left = mention.start
+            break
+    for stop in _ZH_STOP.finditer(text, left, right):
+        if stop.end() <= start:
+            left = stop.end()
+        elif stop.start() >= end:
+            right = stop.start()
+            break
+    return left, right
 
 
 def _gap_words(gap: str) -> int:
@@ -1094,12 +1150,15 @@ def _misjudged(
     loose: Sequence[Decimal],
     named: Callable[[], set[int]] = set,
     identified: Callable[[], set[int]] = set,
+    one_row: bool = False,
 ) -> bool:
     """True when the amount is some row's figure but not one of this date's rows.
 
     A period the rows hold several days of: when its rows are days (no row in it
     has a cell of its own, such as an order code), one row's figure is a day's
-    and never the period's. When its rows are things (orders, customers), the
+    and never the period's, unless the sentence names one row of it (``one_row``:
+    "the best day in December", "the best month of Q4"); then the figure must be
+    one of the period's rows. When its rows are things (orders, customers), the
     amount must be one of the period's rows, or of the row the sentence names
     ("In December 2026, SO-1057 was 12 days late").
     """
@@ -1112,7 +1171,7 @@ def _misjudged(
         return not holders & part.rows
     own = identified()
     if not own:
-        return True
+        return not (one_row and holders & part.inside)
     allowed = (named() & part.inside) or part.inside
     return not holders & allowed
 
@@ -1243,7 +1302,7 @@ def _row_paired_miss(
         dates = [p for m in members for p in m.parts] if kind == "list" else []
         if len(dates) < 2:
             continue
-        left, right = _sentence_bounds(text, members[0].start, members[-1].end)
+        left, right = _pair_bounds(text, members[0].start, members[-1].end, judged)
         for c_kind, run in chains:
             if c_kind == "list" and len(run) == len(dates) and left <= run[0].start < right:
                 pairs += list(zip(run, dates))
@@ -1252,7 +1311,7 @@ def _row_paired_miss(
     for amount in amounts:
         if id(amount) in in_chain:
             continue
-        left, right = _sentence_bounds(text, amount.start, amount.end)
+        left, right = _pair_bounds(text, amount.start, amount.end, judged)
         before = [m for m in judged if left <= m.start and m.end <= amount.start]
         after = [m for m in judged if amount.end <= m.start < right]
         sides: list[tuple[tuple[int, int], _DateMention]] = []
@@ -1262,7 +1321,10 @@ def _row_paired_miss(
                 sides.append((score, before[-1]))
         if after:
             score = _side(text, amount.end, after[0].start, amounts, mentions)
-            if score is not None:
+            # A date after the amount, across a comma or a joining word, opens the
+            # next clause when a date stands before the amount: "In October 2026,
+            # sales reached A, while November 2026 fell to B" (DATE-WRITINGS-03).
+            if score is not None and not (before and score[0]):
                 sides.append((score, after[0]))
         if not sides:
             continue
@@ -1272,7 +1334,20 @@ def _row_paired_miss(
         mention = sides[0][1]
         if id(mention) not in alone or len(mention.parts) != 1:
             continue  # a date named with others is not judged one by one
-        pairs.append((amount, mention.parts[0]))
+        if _CUT_OFF_LEAD.search(text, left, mention.start):
+            continue  # "As of December 2026, the best month is A": not December's row
+        part = mention.parts[0]
+        earlier = [m for m in judged if left <= m.start and m.end <= mention.start]
+        if earlier and not any(earlier[-1].end <= a.start < mention.start for a in amounts):
+            # Two dates and then the amount ("October 2026 overtook July 2026 with
+            # A"): the amount is one of the two dates' rows, not plainly the second's.
+            first = earlier[-1]
+            if id(first) not in alone or len(first.parts) != 1:
+                continue
+            if first.parts[0].partial or part.partial:
+                continue
+            part = _DatePart(first.parts[0].rows | part.rows, partial=False)
+        pairs.append((amount, part))
     if not pairs:
         return None
     per_row = [
@@ -1284,6 +1359,12 @@ def _row_paired_miss(
     for amount, part in pairs:
         left, right = _sentence_bounds(plain, amount.start, amount.end)
         sentence = plain[left:right]
+        word = _ONE_ROW_WORD.get(part.grain)
+        one_row = (
+            word is not None
+            and word.search(plain, *_pair_bounds(plain, amount.start, amount.end, judged))
+            is not None
+        )
         if _misjudged(
             amount,
             part,
@@ -1291,6 +1372,7 @@ def _row_paired_miss(
             free,
             named=partial(_rows_named, sentence, rows, part.inside),
             identified=partial(_identified_rows, rows, part.inside),
+            one_row=one_row,
         ):
             misses.append(amount)
     return min(misses, key=lambda a: a.start).raw if misses else None
