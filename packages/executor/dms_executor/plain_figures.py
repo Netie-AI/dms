@@ -2240,9 +2240,29 @@ _FIGURE_SCALE = {
 }
 
 
+def _ends_with_number_or_amount(text: str) -> bool:
+    """True when ``text`` ends with a plain number or a k/m/b amount (``100``, ``100k``)."""
+    last = None
+    for match in _FIGURE_TOKEN.finditer(text or ""):
+        last = match
+    if last is None or last.end() != len(text):
+        return False
+    suffix = last.group(2) or ""
+    return not suffix or (len(suffix) == 1 and suffix.casefold() in _FIGURE_SCALE)
+
+
 def _ident_glue(text: str, start: int) -> bool:
-    """True when a suffixed token is glued to a preceding word by ``-`` or ``/``."""
-    return start > 0 and text[start - 1] in "-/"
+    """True when a suffixed token is glued to a preceding identifier word.
+
+    ``SKU-250k`` is an identifier. ``100k-200k``, ``100k/200k``, ``RM-250k``,
+    and a leading ``-250k`` are amounts.
+    """
+    if start == 0 or text[start - 1] not in "-/":
+        return False
+    left = text[: start - 1]
+    if not left or _ends_with_number_or_amount(left) or _currency_before(left, len(left)):
+        return False
+    return True
 
 
 def _currency_before(text: str, start: int) -> bool:
@@ -2290,7 +2310,8 @@ def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int, str]]
 
     Lowercase k/m/b always scale. Uppercase K/M/B scale only after a currency mark
     (``RM 250K``, ``$1.2M``), so ``4K`` is not 4000. A token glued to a word by
-    ``-`` or ``/`` (``SKU-250k``) is an identifier, not an amount.
+    ``-`` or ``/`` (``SKU-250k``) is an identifier, not an amount. A range
+    (``100k-200k``) and a leading minus (``-250k``) stay amounts.
     """
     out: list[tuple[str, Decimal | None, int, int, str]] = []
     for match in _FIGURE_TOKEN.finditer(text or ""):

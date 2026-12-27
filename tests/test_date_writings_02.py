@@ -185,6 +185,17 @@ def test_sku_glued_suffixed_in_the_answer_is_not_an_amount(text: str) -> None:
     assert first_unbacked_literal(text, held, "What sold?") is None
 
 
+@pytest.mark.parametrize("text", ["Sales were 100k-200k.", "Sales were 100k/200k."])
+def test_range_end_suffixed_amount_is_refused_when_missing(text: str) -> None:
+    held = [{"n": 100_000}]
+    assert first_unbacked_literal(text, held, "What were sales?") == "200k"
+
+
+def test_a_leading_minus_suffixed_amount_is_read() -> None:
+    held = [{"n": 7}]
+    assert first_unbacked_literal("Sales were -250k.", held, "What were sales?") == "-250k"
+
+
 def test_unbacked_eur_and_gbp_uppercase_suffixes_are_refused() -> None:
     held = [{"n": 7}]
     assert first_unbacked_literal("Sales were EUR250K.", held, "What were sales?") == "250K"
