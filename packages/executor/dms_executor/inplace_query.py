@@ -363,14 +363,31 @@ def _line_config(cfg: InplaceSourceConfig) -> Any | None:
         return None
     from dms_executor.db_connector import SourceConfig
 
+    kind = cfg.kind
+    if kind == "mariadb":
+        kind = "mysql"
+    if kind not in {"postgresql", "mysql", "sqlserver"}:
+        return None
     return SourceConfig(
-        kind="postgresql" if cfg.kind == "postgresql" else "mysql",
+        kind=kind,  # type: ignore[arg-type]
         host=cfg.host,
         database=cfg.database,
         user="",
         encrypt=chosen != "off",
         trust_server_certificate=chosen == "encrypted",
     )
+
+
+def _sqlserver_tls(cfg: InplaceSourceConfig) -> tuple[bool, bool]:
+    """Encrypt and TrustServerCertificate for a live SQL Server source.
+
+    Connect-page ``settings.tls`` wins when set. Older bool ``cfg.tls`` means
+    verified TLS; off means encrypt with an unchecked certificate (dev boxes).
+    """
+    chosen = _line_config(cfg)
+    if chosen is not None:
+        return chosen.encrypt, chosen.trust_server_certificate
+    return True, not cfg.tls
 
 
 def _pg_line(cfg: InplaceSourceConfig) -> dict[str, Any]:
@@ -470,6 +487,7 @@ def open_readonly_source(
 
                 from dms_executor.db_connector import SourceConfig, _sqlserver_connection_string
 
+                encrypt, trust = _sqlserver_tls(cfg)
                 scfg = SourceConfig(
                     kind="sqlserver",
                     host=cfg.host,
@@ -477,8 +495,8 @@ def open_readonly_source(
                     user=user,
                     password=password,
                     port=cfg.resolved_port,
-                    encrypt=True,
-                    trust_server_certificate=not cfg.tls,
+                    encrypt=encrypt,
+                    trust_server_certificate=trust,
                 )
                 raw_con = pyodbc.connect(
                     _sqlserver_connection_string(scfg),
