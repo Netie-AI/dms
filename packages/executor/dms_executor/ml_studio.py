@@ -520,9 +520,10 @@ def read_dates(space_id: str, sql: str, month_column: str) -> tuple[dict[str, An
     """The first and last date in the table the history reads, read by the server.
 
     The date is the column under the history's month, read with the statement's own
-    FROM, joins and filters (``date_span_sql``), under the same grant and PII checks
-    as the history. A column that holds months only (text such as ``2026-12``) gives
-    no days: the span says so and each month is taken as given. Never a column the
+    FROM, joins and filters on the date itself (``date_span_sql``), under the same
+    grant and PII checks as the history. A column that holds months only (text such
+    as ``2026-12``, or one date per month on the 1st or on the last day) gives no
+    days: the span says so and each month is taken as given. Never a column the
     model named as a last day.
     """
     from dms_executor.sql_loop import run_readonly
@@ -551,6 +552,10 @@ def read_dates(space_id: str, sql: str, month_column: str) -> tuple[dict[str, An
         # The column holds months only: no day, so no part month can be found.
         days = [None, None]
         first, last = row.get("first_cell"), row.get("last_cell")
+    elif _month_stamps(row):
+        # One date per month, each on the 1st or each on the last day: the dates
+        # stand for months, so they say nothing of the days inside a month.
+        days = [None, None]
     return {
         "column": column,
         "sql": span_sql,
@@ -559,6 +564,14 @@ def read_dates(space_id: str, sql: str, month_column: str) -> tuple[dict[str, An
         "first_month": _month_label(first),
         "last_month": _month_label(last),
     }, None
+
+
+def _month_stamps(row: dict[str, Any]) -> bool:
+    """The dated cells hold one date per month, all on the 1st or all on the last day."""
+    days, months = int(row.get("dated_days") or 0), int(row.get("dated_months") or 0)
+    if not days or days != months:
+        return False
+    return int(row.get("top_day") or 0) == 1 or row.get("month_ends") is True
 
 
 def _month_label(value: Any) -> str | None:
@@ -579,8 +592,10 @@ def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
     """``SELECT MIN, MAX`` of the date under ``month_column``, and that column's name.
 
     Follows the month's projection down through derived tables and CTEs to the
-    SELECT that reads the column from a table, and keeps that SELECT's FROM, joins
-    and WHERE. None when the month is not built from exactly one column.
+    SELECT that reads the column from a table, and keeps that SELECT's FROM and
+    joins, and the parts of its WHERE that read the date column alone. None when
+    the month is not built from exactly one column. It also counts the distinct
+    dates and months, so a column of one date per month is read as months.
     """
     import sqlglot
     from sqlglot import exp
@@ -622,6 +637,7 @@ def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
     else:
         return None
     dated = exp.TryCast(this=column.copy(), to=exp.DataType.build("DATE"))
+    d = dated.sql(dialect=SERVING_DIALECT)
     span = select.copy()
     span.set(
         "expressions",
@@ -632,11 +648,33 @@ def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
             exp.alias_(exp.Count(this=column.copy()), "valued_rows"),
             exp.alias_(exp.Min(this=column.copy()), "first_cell"),
             exp.alias_(exp.Max(this=column.copy()), "last_cell"),
+            *(
+                exp.alias_(sqlglot.parse_one(text, read=SERVING_DIALECT), name)
+                for text, name in (
+                    (f"COUNT(DISTINCT {d})", "dated_days"),
+                    (f"COUNT(DISTINCT DATE_TRUNC('month', {d}))", "dated_months"),
+                    (f"MAX(EXTRACT(DAY FROM {d}))", "top_day"),
+                    (f"BOOL_AND({d} = LAST_DAY({d}))", "month_ends"),
+                )
+            ),
         ],
     )
+    # The table's own first and last date: a filter on other columns (one country,
+    # one product) is not the table's span. A filter on the date itself still counts.
+    where = span.args.get("where")
+    if where is not None:
+        name = column.name.lower()
+        parts = list(where.this.flatten()) if isinstance(where.this, exp.And) else [where.this]
+        kept = [
+            part.copy()
+            for part in parts
+            if {col.name.lower() for col in part.find_all(exp.Column)} == {name}
+        ]
+        span.set("where", exp.Where(this=exp.and_(*kept)) if kept else None)
     for key in ("group", "having", "order", "limit", "offset", "qualify", "distinct", "with"):
         span.set(key, None)
-    if root.args.get("with") is not None:
+    reads = {t.name.lower() for t in span.find_all(exp.Table) if not t.db}
+    if root.args.get("with") is not None and reads & set(ctes):
         span.set("with", root.args["with"].copy())
     return span.sql(dialect=SERVING_DIALECT), column.name
 

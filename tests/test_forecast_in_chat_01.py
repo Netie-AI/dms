@@ -903,7 +903,8 @@ def test_date_span_follows_the_month_through_a_cte_and_a_subquery() -> None:
     span, column = built
     assert column == "sold_on"
     assert "MIN(TRY_CAST(sold_on AS DATE)) AS first_day" in span
-    assert "WHERE amount > 0" in span
+    # A filter on another column is not the table's span (recheck 3b).
+    assert "amount > 0" not in span
     assert "GROUP BY" not in span
     # A month made of two columns has no one date under it.
     two = "SELECT a || b AS month, SUM(x) AS v FROM t GROUP BY 1"
@@ -1090,6 +1091,89 @@ def test_an_unfilled_field_runs_no_sql_and_shows_no_figure(
     assert model.replies == [forecast_ask.UNFILLED_REPLY]
     assert not env.get("sql_used")
     assert model.answer_calls == 0
+
+
+MONTHS_NOTE = (
+    "The table holds months, not days, so the first and last months are used as whole months."
+)
+
+
+@pytest.mark.parametrize("stamp", ["first", "last"])
+def test_one_date_per_month_is_months_not_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stamp: str
+) -> None:
+    """Recheck 3a. 36 months, every sale stamped on the 1st (or on the last day)."""
+    _flags(monkeypatch)
+    lines = ["sold_on,amount"]
+    for i in range(36):
+        year, month = 2022 + i // 12, i % 12 + 1
+        day = 1 if stamp == "first" else calendar.monthrange(year, month)[1]
+        lines += [f"{year:04d}-{month:02d}-{day:02d},{_amount(i) / 6:.6f}"] * 6
+    desk = _Desk(tmp_path, monkeypatch, csv=("\n".join(lines) + "\n").encode())
+    env = desk.ask()
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert len(env["rows"]) == 36
+    assert env["text"] == forecast_ask.history_sentence(env["rows"])
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert (doc["dates"]["first_day"], doc["dates"]["last_day"]) == (None, None)
+    assert doc["output"]["months"] == {"first": "2022-01", "last": "2024-12", "count": 36}
+    assert doc["output"]["part_months"] == []
+    assert doc["notes"] == [MONTHS_NOTE]
+    assert [p["month"] for p in doc["output"]["forecast"]] == ["2025-01", "2025-02", "2025-03"]
+
+
+def _two_countries() -> bytes:
+    """SG sells from the 1st to the last day of each month; MY from the 10th to the 20th."""
+    lines = ["sold_on,country,amount"]
+    for i in range(36):
+        year, month = 2022 + i // 12, i % 12 + 1
+        end = calendar.monthrange(year, month)[1]
+        for country, days in (("SG", [1, 5, 10, 15, 20, end]), ("MY", [10, 12, 14, 16, 18, 20])):
+            for day in days:
+                lines.append(f"{year:04d}-{month:02d}-{day:02d},{country},{_amount(i) / 6:.6f}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+ONE_COUNTRY_SQL = (
+    "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) AS month, "
+    "SUM(CAST(amount AS DOUBLE)) AS sales FROM bronze.sales WHERE country = 'MY' "
+    "GROUP BY 1 ORDER BY 1"
+)
+
+
+def test_a_filter_on_another_column_keeps_the_tables_dates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recheck 3b. One country's last sale is on 20 Dec; the table runs to 31 Dec."""
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, csv=_two_countries(), sql=ONE_COUNTRY_SQL)
+    env = desk.ask()
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert len(env["rows"]) == 36
+    assert env["rows"][0]["sales"] == pytest.approx(_amount(0))
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert (doc["dates"]["first_day"], doc["dates"]["last_day"]) == ("2022-01-01", "2024-12-31")
+    assert doc["output"]["months"] == {"first": "2022-01", "last": "2024-12", "count": 36}
+    assert doc["notes"] == []
+    assert [p["month"] for p in doc["output"]["forecast"]] == ["2025-01", "2025-02", "2025-03"]
+
+
+def test_a_filter_on_the_date_itself_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flags(monkeypatch)
+    sql = ONE_COUNTRY_SQL.replace(
+        "WHERE country = 'MY'",
+        "WHERE country = 'MY' AND CAST(sold_on AS DATE) <= DATE '2024-12-20'",
+    )
+    desk = _Desk(tmp_path, monkeypatch, csv=_two_countries(), sql=sql)
+    doc = desk.finish(desk.start(desk.ask()).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert doc["dates"]["last_day"] == "2024-12-20"
+    assert doc["output"]["months"]["last"] == "2024-11"
+    assert doc["notes"] == ["2024-12 is left out as a part month: its data ends on 2024-12-20."]
 
 
 def test_table_months_check_reads_cells_only() -> None:
