@@ -27,7 +27,6 @@ import pytest
 from dms_executor import company_rules
 from dms_executor.company_rules import (
     NO_RULE_USED,
-    RULES_UNPROVEN,
     RuleConflict,
     approve_rule,
     approved_rules,
@@ -349,7 +348,7 @@ def test_a_rule_the_check_cannot_prove_is_sent_not_proven_never_used(
     assert body["rows"] == [{"sales": 1370}]
     assert body["rules"] == []
     assert [r["quote"] for r in body["rules_unproven"]] == [REFUND_RULE]
-    assert body["rules_note"] == RULES_UNPROVEN
+    assert body["rules_note"] == company_rules.RULES_UNPROVEN
     assert "policy" not in body["text"].lower() and "1370" in body["text"]
 
 
