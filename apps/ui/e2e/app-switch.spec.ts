@@ -165,7 +165,7 @@ test.describe("the app switcher", () => {
   });
 });
 
-for (const width of [360, 390]) {
+for (const width of [347, 360, 390]) {
   test(`everything in the top bar is on a phone of ${width} px, also with the Guide beside it`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     for (const mode of ["cream", "graphite"]) {

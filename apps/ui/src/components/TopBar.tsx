@@ -61,7 +61,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
     <header
       // An open drawer or Sources sheet is modal: the top bar behind it takes no focus or taps.
       inert={inert}
-      className="relative z-40 flex h-12 max-lg:short:h-[45px] min-w-0 shrink-0 items-center gap-2 overflow-visible border-b border-[var(--color-line-soft)] bg-[var(--color-panel)] px-2 lg:gap-3 lg:px-3">
+      className="relative z-40 flex h-12 max-lg:short:h-[45px] min-w-0 shrink-0 items-center gap-2 max-[359px]:gap-1 overflow-visible border-b border-[var(--color-line-soft)] bg-[var(--color-panel)] px-2 lg:gap-3 lg:px-3">
       <AppSwitchSlot />
       <button
         ref={toggle}
