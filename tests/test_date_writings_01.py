@@ -15,6 +15,7 @@ is scripted; no provider is called.
 from __future__ import annotations
 
 import datetime as dt
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -25,12 +26,16 @@ from date_writings_table import FALSE, FORMS, QUESTION, TRUE, counts, month_rows
 from dms_core import ov_chat
 from dms_executor import plain_path
 from dms_executor.envelope import assert_envelope_valid
-from dms_executor.plain_figures import first_unbacked_literal, numbers_backed, unread_digit
+from dms_executor.plain_figures import first_unbacked_literal as _unbacked
+from dms_executor.plain_figures import numbers_backed, unread_digit
 from test_ov_wait_01 import _SPACE, _ask_client, _Cortex
 from test_plain_figure_words_01 import _model, _offered
 from test_plain_path_01 import _answer, _quantities
 
 ALL_FORMS = tuple(FORMS)
+#: The rows of the sentence lists come from one table. A column's sum counts as a figure
+#: only when the statement shows that it may be added up (REPEAT-TOTAL-01).
+first_unbacked_literal = partial(_unbacked, sql="SELECT * FROM answer_rows")
 
 
 def _check(text: str, form: str = "datetime") -> str | None:

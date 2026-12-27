@@ -34,8 +34,7 @@ import pytest
 from date_pairing_table import rows as review_rows
 from date_recheck_table import AIMED, FORMS, FROZEN, QUESTIONS, SECOND, Case, refused_forms, rows
 from dms_executor import plain_path
-from dms_executor.plain_figures import first_unbacked_literal
-from test_date_writings_01 import _MONTH_SQL, _ask_months
+from test_date_writings_01 import _MONTH_SQL, _ask_months, first_unbacked_literal
 from test_plain_figure_words_01 import _model, _offered
 from test_plain_path_01 import _answer, _quantities
 
