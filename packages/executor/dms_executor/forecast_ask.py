@@ -210,12 +210,16 @@ def parse(raw: Any) -> dict[str, Any] | None:
         future = True
     if not future:
         return {"future_months": False}
-    if not whole:
+    if not whole or not isinstance(ahead, int):
         return {"future_months": True}
-    out = {"future_months": True, **names, "months_ahead": min(int(ahead), MAX_MONTHS_AHEAD)}
-    if int(ahead) > MAX_MONTHS_AHEAD:
+    out: dict[str, Any] = {
+        "future_months": True,
+        **names,
+        "months_ahead": min(ahead, MAX_MONTHS_AHEAD),
+    }
+    if ahead > MAX_MONTHS_AHEAD:
         # Asked for more than the forecast goes: it goes to the limit and says so.
-        out["months_asked"] = int(ahead)
+        out["months_asked"] = ahead
     return out
 
 
