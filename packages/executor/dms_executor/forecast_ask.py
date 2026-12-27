@@ -220,6 +220,9 @@ def on_run_sql(state: Any, args: Mapping[str, Any]) -> tuple[str, bool, bool] | 
         return None
     state.forecast_told = True
     state.forecast_unfilled = True
+    # It did not run, so the very same call sent again is the model's answer to the
+    # reply, not a repeat: both tool loops then forget this call's key.
+    state.repeat_ok = True
     return UNFILLED_REPLY, True, False
 
 
@@ -232,6 +235,10 @@ UNFILLED_REPLY = (
     'history."}'
 )
 UNFILLED_REASON = "forecast_field_missing"
+#: The line above an answer whose model left the field out twice. It holds no figure.
+UNSAID_LINE = (
+    "The AI did not say whether this looks ahead. The figures come straight from the query."
+)
 #: The one sentence an ask reads when the model was told to fill the field and ran nothing.
 UNFILLED_TEXT = (
     "The query was not run because it did not say whether it asks about months that "
@@ -551,6 +558,10 @@ def stamp(env: dict[str, Any], state: Any) -> dict[str, Any]:
         noted = env.get("assumptions")
         if isinstance(noted, list) and UNFILLED_REASON not in noted:
             noted.append(UNFILLED_REASON)
+        text = env.get("text")
+        if env.get("abstained") is not True and isinstance(text, str) and text.strip():
+            # A served answer says, above it, that the model never said.
+            env["text"] = f"{UNSAID_LINE}\n\n{text}"
     declared = getattr(state, "forecast_declared", None)
     if not declared or env.get("abstained") is True:
         return env
