@@ -92,7 +92,10 @@ def test_topbar_does_not_clip_primary_actions_below_lg() -> None:
     assert "overflow-x-auto" not in bar
     assert "overflow-visible" in bar
     assert "topbar-title" not in bar
-    assert "min-w-[8rem] flex-1" in bar
+    # 8rem did clip on a 360px phone once the tile of the Netie apps stood beside
+    # it: the last button left the screen. e2e/app-switch.spec.ts measures that
+    # on the real page at 360px and 390px, in both looks.
+    assert "min-w-[4.5rem] flex-1" in bar
     assert "hidden flex-1 lg:block" in bar
     assert "max-lg:right-0" in bar
     assert "z-50" in bar
