@@ -4650,14 +4650,24 @@ def _spellings_tool() -> dict[str, Any]:
         "list_spellings",
         (
             "Every way one column's value is written in the stored data, with the number "
-            "of rows using each spelling. Use it when the person asks how something is "
-            "written or spelled, or which variants exist. Its list is the whole answer: "
-            "to look at values before writing a filter or a count, use peek_sql. "
-            "It is not a count per thing: two "
-            "spellings of one thing stay two lines. DMS writes the answer from the rows."
+            "of rows using each spelling. It is not a count per thing: two spellings of one "
+            "thing stay two lines. Look with it before you filter on a text column: you get "
+            "the list and go on. When the person asks how something is written or spelled, or "
+            "which variants exist, the list itself is the answer: DMS shows it to them and "
+            "writes the words from the rows."
         ),
-        {"table": {"type": "string"}, "column": {"type": "string"}},
-        ["table", "column"],
+        {
+            "table": {"type": "string"},
+            "column": {"type": "string"},
+            "is_the_answer": {
+                "type": "boolean",
+                "description": (
+                    "true only when the person asked for the spellings themselves: this list "
+                    "is then all they get. false to look at the values and go on."
+                ),
+            },
+        },
+        ["table", "column", "is_the_answer"],
     )
 
 
@@ -4676,7 +4686,11 @@ def _space_tags(space_id: str | None) -> list[Mapping[str, Any]]:
 
 
 def _list_spellings(state: _Loop, args: Mapping[str, Any]) -> tuple[str, bool, bool]:
-    """(tool result, failed, stop). Values pass the same clearance a refusal listing does."""
+    """(tool result, failed, stop). Values pass the same clearance a refusal listing does.
+
+    A look (SPELLINGS-LOOK-01) goes back to the model and the question goes on. Only a call
+    that says ``is_the_answer`` ends it.
+    """
     from dms_executor.ai_floor_direct import Db
     from dms_executor.stated_values import (
         _listable,
@@ -4743,6 +4757,12 @@ def _list_spellings(state: _Loop, args: Mapping[str, Any]) -> tuple[str, bool, b
         rows.append({column: NO_VALUE, "rows": empty})
     if withheld:
         rows.append({column: NOT_SHOWN, "rows": withheld})
+    if args.get("is_the_answer") is not True:
+        if state.peeks >= MAX_PEEKS:
+            return told("peek_cap: call run_sql for the answer")
+        state.peeks += 1
+        state.looked_up.append({"sql": sql, "row_count": len(rows)})
+        return json.dumps({"spellings": rows}, ensure_ascii=False), False, False
     state.spelled = (name, column, sql, rows, bool(withheld))
     return json.dumps({"ok": True}), False, True
 

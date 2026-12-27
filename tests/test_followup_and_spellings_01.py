@@ -120,7 +120,9 @@ def test_an_earlier_question_is_shown_only_to_the_one_who_asked_it(lake: Path, w
 
 
 def _spell(column: str, table: str = "debtor") -> Model:
-    return Model(lambda _sent: (SPELLINGS, {"table": table, "column": column}))
+    return Model(
+        lambda _sent: (SPELLINGS, {"table": table, "column": column, "is_the_answer": True})
+    )
 
 
 def test_each_stored_spelling_is_listed_with_its_rows(lake: Path) -> None:
@@ -136,6 +138,69 @@ def test_each_stored_spelling_is_listed_with_its_rows(lake: Path) -> None:
     ]
     assert "one spelling" in result["text"] and "not added together" in result["text"]
     assert result["envelope"]["badge"] != "ABSTAIN"
+
+
+class Looks:
+    """Looks at how a column is written first, then counts with what it saw."""
+
+    def __init__(self, **args: Any) -> None:
+        self.args, self.told = args, ""
+
+    def __call__(self, messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        tool = [m["content"] for m in messages if m["role"] == "tool"]
+        self.told = self.told or (tool[0] if tool else "")
+        if not tool:
+            call = (SPELLINGS, {"table": "debtor", "column": "state", **self.args})
+        else:
+            sql = "SELECT COUNT(*) AS n FROM debtor WHERE state IN ('SELANGOR', 'SEL.')"
+            call = ("run_sql", {"sql": sql})
+        return Model(lambda _sent: call)(messages, tools=tools, timeout=timeout)
+
+
+@pytest.mark.parametrize("args", [{"is_the_answer": False}, {}, {"is_the_answer": "false"}])
+def test_a_look_at_the_spellings_does_not_end_the_question(lake: Path, args: Any) -> None:
+    """On 27 Dec 2026 a real model looked at the status column before it added anything up.
+
+    "How much is still open per customer?" and "What was paid in total?" were answered with
+    "These are the ways status in invoices is written in the stored data", three times of three.
+    """
+    model = Looks(**args)
+    result = _ask(lake, "How many customers are in Selangor?", model)
+    assert result["rows"] == [{"n": 3}], result["text"]
+    assert "one spelling" not in result["text"]
+    assert {"state": "SEL.", "rows": 1} in json.loads(model.told)["spellings"], "it has to see them"
+    assert [look["row_count"] for look in result["envelope"]["looked_up"]] == [4]
+
+
+def test_who_only_looks_is_told_to_answer(lake: Path) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE TABLE kinds (a VARCHAR, b VARCHAR, c VARCHAR, d VARCHAR)")
+    con.execute("INSERT INTO kinds VALUES ('open', 'big', 'red', 'new')")
+    con.close()
+    reset_cache()
+    told: list[str] = []
+
+    def look(messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        told[:] = [m["content"] for m in messages if m["role"] == "tool"]
+        args = {"table": "kinds", "column": "abcd"[min(len(told), 3)], "is_the_answer": False}
+        return Model(lambda _sent: (SPELLINGS, args))(messages, tools=tools, timeout=timeout)
+
+    result = _ask(lake, "What is there?", look, grants={"kinds"})
+    assert result["abstained"] is True and result["rows"] == []
+    assert ["peek_cap" in one for one in told[:4]] == [False, False, False, True], told
+
+
+def test_a_look_shows_the_model_no_more_than_a_person_would_see(lake: Path) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("INSERT INTO debtor VALUES ('6','Lim Wei Ming',NULL)")
+    con.close()
+    reset_cache()
+    model = Looks(is_the_answer=False)
+    _ask(lake, "How many customers are in Selangor?", model)
+    assert (
+        "Lim" not in model.told
+        and {"state": "(not shown)", "rows": 1} in json.loads(model.told)["spellings"]
+    )
 
 
 def test_a_spelling_that_may_name_a_person_is_counted_not_shown(lake: Path) -> None:
