@@ -222,6 +222,12 @@ class Found:
     parts: list[Part] = field(default_factory=list)
     #: date columns of these tables that ``private`` keeps out
     held: set[str] = field(default_factory=set)
+    #: a date is limited or grouped by somewhere, or the rows are cut in the order of one
+    dated: bool = False
+    #: a limited date that no span names: it stands in a step that is not followed
+    missed: bool = False
+    #: more dates are limited than are named
+    more: bool = False
 
     def spans(self, skip: str = "") -> list[Span]:
         return [
@@ -373,6 +379,10 @@ class _Reader:
         self._naming: set[int] = set()
         self.stamps: set[tuple[str, str]] = set()
         self._carried: set[int] = set()
+        #: limited in the ON of an outer join only: it picks no row of the figure
+        self._idle: set[tuple[str, str]] = set()
+        #: limited here, and left out because enough dates are named
+        self._capped: set[tuple[str, str]] = set()
 
     # -------------------------------------------------------------- database
     def rows(self, query: exp.Expression) -> list[list[Any]]:
@@ -652,6 +662,70 @@ class _Reader:
                 out |= {(alias, b) for b in before}
             before.append(alias)
         return out
+
+    def _optional(self, select: exp.Select) -> set[_Col]:
+        """Dates limited only in the ON of an outer join, in the table that may be missing.
+
+        "Billed since January", LEFT JOIN payments ON ... AND got_on >= April: every bill is
+        still counted, so April says nothing of what was billed.
+        """
+        loose = {b for _a, b in self._kept_whole(select)}
+        if not loose:
+            return set()
+        firm: set[_Col] = set()
+        nodes = [held.this for key in ("where", "having", "qualify")
+                 if (held := _arg(select, key)) is not None]
+        nodes += [j.args["on"] for j in select.args.get("joins") or []
+                  if j.args.get("on") and not j.side]
+        for part in [p for node in nodes for p in _conjuncts(node)]:
+            got = self.limit(part, select)
+            firm |= got[0] if got is not None else set()
+        return {c for c in self.limits(select)[0] if c.alias in loose and c not in firm}
+
+    def _by_date(self, select: exp.Select) -> bool:
+        """It limits a date, groups by one, or cuts its rows in the order of one."""
+        if self.limits(select)[1] or any(self._case(i, select)[2] for i in select.expressions):
+            return True
+        nodes: list[exp.Expression] = []
+        if (group := select.args.get("group")) is not None:
+            nodes = [group, *(i for i in select.expressions if not i.find(exp.AggFunc))]
+        order = _arg(select, "order")
+        if order is not None and _arg(select, "limit") is not None:
+            nodes.append(order)
+        return any(
+            self.date_col(c, select) is not None or self.part_of(c, select)
+            for node in nodes
+            for c in _own(node, exp.Column, select)
+        )
+
+    def unnamed(self, spans: Sequence[Span]) -> bool:
+        """Is a date limited that ``spans`` do not name? In an IN, an EXISTS or a step."""
+        named = {(s.table, s.column) for s in spans}
+        tables = {s.table for s in spans}
+        for select in self.root.find_all(exp.Select):
+            if select is not self.root and self.only_dates(select):
+                continue  # SELECT MAX(month): the limit it feeds is the one that is seen
+            cols = set(self.limits(select)[0])
+            for item in select.expressions:
+                cols |= self._case(item, select)[1]
+            if {c.origin for c in cols} - named - self._idle - self._capped:
+                return True
+            for part in self.conditions(select):
+                written = any(
+                    text.is_string and key_of(str(text.this), "dmy") is not None
+                    for text in part.find_all(exp.Literal)
+                )
+                for column in _own(part, exp.Column, select):
+                    source = self.owner(column, select)
+                    if source is None or self.date_col(column, select) is not None:
+                        continue
+                    if self.part_of(column, select):
+                        stored = source.table
+                        if stored is not None and self.called(stored.node) not in tables:
+                            return True
+                    elif source.child is not None and written:
+                        return True  # a date that an earlier step worked out from others
+        return False
 
     def carry(self, query: exp.Expression) -> None:
         """Hand the stored date on beside one that a sub-query parses from it.
@@ -1091,7 +1165,15 @@ class _Reader:
             for column in _own(item, exp.Column, select)
             if (source := self.owner(column, select)) is not None and source in feeding
         ]
-        used = [s for s in feeding if any(s is r for r, _n in refs)] or feeding
+        optional = self._optional(select)
+        idle = {c.alias for c in optional}
+        # COUNT(*) counts the rows of the table that is kept, not of the one that may be missing.
+        counted = [s for s in feeding if s.alias not in idle] or feeding
+        used = [s for s in feeding if any(s is r for r, _n in refs)] or counted
+        speaking = {s.alias for s in used}
+        dropped = {c for c in optional if c.alias not in speaking}
+        self._idle |= {c.origin for c in dropped}
+        limited = limited - dropped
         spans: list[Span] = []
         if looked:
             # The rows that pick a looked-up row count, not that row's own date.
@@ -1192,7 +1274,9 @@ class _Reader:
         out: list[tuple[list[_Col], bool]] = []
         if mine:
             seen: dict[tuple[str, str], _Col] = {c.origin: c for c in reversed(mine)}
-            out.append((list(seen.values())[::-1][:MAX_NAMED], False))
+            every = list(seen.values())[::-1]
+            self._capped |= {c.origin for c in every[MAX_NAMED:]}
+            out.append((every[:MAX_NAMED], False))
         here = [c for c in usable if c.alias in near]
         preferred = [c for c in usable if c.origin in self.prefer]
         if preferred:
@@ -1589,6 +1673,9 @@ def find(
         found.parts = reader.parts(root)
         found.held = reader.held
         found.limited = found.limited or any(s.limited for s in found.spans())
+        found.dated = any(reader._by_date(select) for select in root.find_all(exp.Select))
+        found.missed = reader.unnamed(found.spans())
+        found.more = bool(reader._capped - {(s.table, s.column) for s in found.spans()})
     except Exception:  # noqa: BLE001 - said to the person as not readable, never as all dates
         return Found(limited=True, unread=reader.why or "statement"), None
     if not widen or not all(span.separable for span in found.spans()):

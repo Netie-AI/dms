@@ -43,9 +43,10 @@ UNKNOWN = "DMS could not check the dates of the rows behind this answer."
 NO_DATES = "DMS found no date it can read in this data."
 NO_TIME = "DMS did not have time to check the dates of the rows behind this answer."
 EITHER_WAY = (
-    "Some dates in this data can be read day first or month first, so DMS cannot say which "
-    "dates this covers."
+    "Some dates in this data can be read day first or month first, such as 03/04, so DMS "
+    "cannot say which dates this covers."
 )
+MORE = "Other dates were limited too."
 #: These return a value of some of the rows they read, not of all.
 _PICKING = (exp.Window, exp.ArgMax, exp.ArgMin, exp.First, exp.Last, exp.FirstValue, exp.LastValue)
 _PICKING_NAMES = frozenset({"arg_max", "arg_min", "max_by", "min_by", "first", "last", "any_value"})
@@ -161,26 +162,35 @@ def _said(
     if found.unread:
         return EITHER_WAY if found.unread == "order" else UNKNOWN
     spans = found.spans()
-    if not spans:
-        kept_back = found.held or _dates_kept_back(root, tables, run, judge)
-        return UNKNOWN if kept_back else NO_DATES
     # A customer's own "since" date says nothing about these rows. A date that is written
     # but not readable ("TBC") belongs to a row that was counted.
     if any(s.looked_up or s.undated or not s.days for s in spans):
         return UNKNOWN
+    if found.missed:
+        return ""  # dates that nobody limited are true, and would pass for the limited one
+    if not spans:
+        kept_back = found.held or _dates_kept_back(root, tables, run, judge)
+        return UNKNOWN if kept_back else NO_DATES
     if len({(s.table, s.column) for s in spans if s.loose}) > MAX_NAMED:
         return UNKNOWN
     if any(_one_day(s) and _personal(judge, s.table, s.column, "one day") for s in spans):
         return UNKNOWN
+    if not found.dated:
+        # "How many products": the one expiry date among them would pass for the figure's age.
+        spans = [s for s in spans if s.blank * 2 <= s.counted]
+        if not spans:
+            return ""
     picked = _picks(root, found)
     named_in = _tables_named(root)
     said = []
     for span in spans:
         label = span.label + named_in(span.table)
         said.append(_picked(span, label) if picked else _counted(span, label))
+    if found.more:
+        said.append(MORE)
     for span in spans:
         if span.blank and not span.unsure:
-            said.append(_blank(span, picked, span.label + named_in(span.table)))
+            said.append(_blank(span, picked, named_in(span.table)))
     return " ".join(dict.fromkeys(said))
 
 
@@ -191,8 +201,8 @@ def _one_day(span: Span) -> bool:
 def _tables_named(root: exp.Expression) -> Callable[[str], str]:
     """`` in sales orders``: whose date it is, when the statement reads several stored tables.
 
-    Two tables that would be written alike (another schema, an eight-digit end) keep their
-    full names.
+    Two tables that would be written alike (an eight-digit end) are written as stored, and
+    with their schema when that is all that tells them apart.
     """
     steps = {c.alias_or_name.casefold() for c in root.find_all(exp.CTE)}
     read = {
@@ -207,8 +217,11 @@ def _tables_named(root: exp.Expression) -> Callable[[str], str]:
         if len(read) < 2:
             return ""
         full = next((n for n in read if table in (n, n.rsplit(".", 1)[-1])), table)
+        bare = full.rsplit(".", 1)[-1]
+        if any(n != full and n.rsplit(".", 1)[-1] == bare for n in read):
+            return f" in {full}"
         alike = [n for n in read if _shown(n) == _shown(full)]
-        return f" in {full if len(alike) > 1 else _shown(full)}"
+        return f" in {bare if len(alike) > 1 else _shown(full)}"
 
     return named
 
@@ -219,15 +232,16 @@ def _counted(span: Span, label: str) -> str:
     return f"Dates counted ({label}): {dates}{', all dates in the data' if whole else ''}."
 
 
-def _blank(span: Span, picked: bool, label: str) -> str:
+def _blank(span: Span, picked: bool, where: str) -> str:
     """No number: after a join, rows are not records."""
     share = "Most" if span.blank * 2 > span.counted else "Some"
-    rows = "the records it picked from" if picked else "the rows counted"
-    return f"{share} of {rows} have no {label}."
+    rows = "the records behind this answer" if picked else "the rows counted"
+    return f'{share} of {rows} have no date under "{span.label}"{where}.'
 
 
 def _picked(span: Span, label: str) -> str:
-    return f"Picked from records dated {range_of(span.days)} ({label})."
+    # Some shapes measure what was compared, others what was kept. This holds for both.
+    return f"The records behind this answer are dated {range_of(span.days)} ({label})."
 
 
 def _dates_kept_back(
@@ -283,7 +297,7 @@ def _written_dates(
 def _picks(root: exp.Expression, found: Found) -> bool:
     """The query keeps only some of what it read, so the range is that of the candidates.
 
-    In doubt True: "picked from" holds for every query.
+    In doubt True: "the records behind this answer" holds for every query.
     """
     if root.find(exp.Except, exp.Intersect, exp.Having, exp.Qualify, *_PICKING) is not None:
         return True
