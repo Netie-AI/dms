@@ -268,7 +268,7 @@ def _default_extractor() -> Extractor | None:
     return _call
 
 
-def _picked(payload: Any) -> list[dict[str, Any]] | None:
+def _picked(payload: Any) -> list[Mapping[str, Any]] | None:
     if isinstance(payload, str):
         try:
             payload = json.loads(payload)
