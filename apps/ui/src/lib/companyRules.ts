@@ -25,7 +25,100 @@ export type RuleFields = {
   rules_conflict?: unknown;
   /** Rules the answer said it applied and the executed query did not. */
   rules_not_used?: unknown;
+  /** Rules sent and named by the check whose effect on the rows was not proven. */
+  rules_unproven?: unknown;
+  /** More than 12 approved rules: how many were not sent, and which. */
+  rules_left_out?: unknown;
 };
+
+/** A rule left out of an ask, which the person can name for the next one. */
+export type LeftOutRule = { rule_id: string; file: string; location: string; short: string };
+
+/** "N approved rules were not looked at for this answer." and the rules, or null. */
+export function leftOut(
+  env: RuleFields | null | undefined,
+): { count: number; message: string; rules: LeftOutRule[] } | null {
+  const raw = env?.rules_left_out;
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const count = typeof r.count === "number" ? r.count : 0;
+  if (count <= 0) return null;
+  const rules = (Array.isArray(r.rules) ? r.rules : []).flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const x = item as Record<string, unknown>;
+    if (!text(x.rule_id)) return [];
+    return [{ rule_id: text(x.rule_id), file: text(x.file), location: text(x.location), short: text(x.short) }];
+  });
+  const message =
+    text(r.message) ||
+    (count === 1
+      ? "1 approved rule was not looked at for this answer."
+      : `${count} approved rules were not looked at for this answer.`);
+  return { count, message, rules };
+}
+
+/** The rule's text cut at a word, for the one line under the figure. */
+export function shortQuote(quote: string, width = 90): string {
+  const flat = quote.split(/\s+/).filter(Boolean).join(" ");
+  if (flat.length <= width) return flat;
+  const cut = flat.slice(0, width - 1);
+  const at = cut.lastIndexOf(" ");
+  return `${(at > width / 2 ? cut.slice(0, at) : cut).trimEnd()}…`;
+}
+
+export const NO_RULE_LINE = "No approved company rule was used.";
+
+/** A rule that waits for the steward: not approved yet, or one of two plans for one matter. */
+export function isWaiting(rule: Pick<ProposedRule, "status" | "disputed_with">): boolean {
+  return rule.status === "proposed" || (rule.disputed_with?.length ?? 0) > 0;
+}
+
+/** The rules the list shows: one file, and only those waiting, when asked. */
+export function shownRules<T extends Pick<ProposedRule, "doc_id" | "status" | "disputed_with">>(
+  rules: T[],
+  file: string,
+  waitingOnly: boolean,
+): T[] {
+  return rules.filter((r) => (!file || r.doc_id === file) && (!waitingOnly || isWaiting(r)));
+}
+
+/** Today on this computer, as YYYY-MM-DD: the local day, never the UTC one. */
+export function localToday(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/**
+ * The one line under the figure, outside Details. Used: "Company rule used: <short
+ * text>, <file>, <place>". Not proven: "Company rule sent, not proven to be used: ...".
+ * Rules were in play and none was used: "No approved company rule was used." Null
+ * when the envelope carries no rule fields (flag off) or the answer has no figure.
+ */
+export function answerRuleLine(
+  env: (RuleFields & { abstained?: unknown }) | null | undefined,
+): { kind: "used" | "unproven" | "none"; text: string; rules: RuleCitationItem[] } | null {
+  if (!env || env.abstained === true) return null;
+  const used = ruleCitations(env);
+  const place = (r: RuleCitationItem) =>
+    [shortQuote(r.quote), r.file, r.location].filter(Boolean).join(", ");
+  if (used.length > 0) {
+    const more = used.length > 1 ? ` and ${used.length - 1} more` : "";
+    return { kind: "used", text: `Company rule used: ${place(used[0])}${more}`, rules: used };
+  }
+  const unproven = ruleCitations({ rules: env.rules_unproven });
+  if (unproven.length > 0) {
+    const more = unproven.length > 1 ? ` and ${unproven.length - 1} more` : "";
+    return {
+      kind: "unproven",
+      text: `Company rule sent, not proven to be used: ${place(unproven[0])}${more}`,
+      rules: unproven,
+    };
+  }
+  if (typeof env.rules_note === "string" && env.rules_note) {
+    return { kind: "none", text: NO_RULE_LINE, rules: [] };
+  }
+  return null;
+}
 
 export type ProposedRule = RuleCitationItem & {
   status: string;
@@ -40,6 +133,8 @@ export type ProposedRule = RuleCitationItem & {
   ends_at?: string;
   /** Said before approval: no model compared this rule with the approved ones. */
   not_compared?: string;
+  /** Another planned rule for the same matter: the steward keeps one of the two. */
+  disputed_with?: string[];
   /** Said after approval, for the same reason. */
   note?: string;
 };
@@ -228,7 +323,9 @@ export function listRules(
   spaceId: string,
   offset = 0,
   signal?: AbortSignal,
-): Promise<Result<{ rules: ProposedRule[]; total: number; files?: RuleFile[] }>> {
+): Promise<
+  Result<{ rules: ProposedRule[]; total: number; files?: RuleFile[]; today?: string }>
+> {
   return call(
     `/v1/studio/rules?${q(spaceId)}&offset=${offset}`,
     { signal },

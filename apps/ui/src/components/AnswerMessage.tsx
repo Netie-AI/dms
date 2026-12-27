@@ -16,6 +16,7 @@ import {
 } from "@/components/studio/abstainReason";
 import { CreateDocsPanel, seedFromEnvelope, type CreateDocsSeed } from "@/components/studio/CreateDocsPanel";
 import { ResultView } from "@/components/studio/ResultView";
+import { RuleUsedLine, RulesLeftOut } from "@/components/studio/RuleCitation";
 import { SellAnswerCard } from "@/components/studio/SellAnswerCard";
 import { NotConfirmedCard, OntologyUsedNote } from "@/components/onto/OntologyAnswer";
 import { useApp } from "@/context/AppContext";
@@ -868,12 +869,19 @@ export function AnswerMessage({
   );
   const answerText = prose.trim() === asked ? null : (
     <>
+    {/* DMS_COMPANY_RULES: rules left out of this ask, above the figure. Off: nothing. */}
+    <RulesLeftOut
+      envelope={envelope as Record<string, unknown>}
+      onName={question ? (ruleId) => void ask(question, { ruleIds: [ruleId] }) : undefined}
+    />
     <p
       data-testid="answer-text"
       className={`${clarify || access ? "mt-3 " : ""}text-[1.05rem] leading-relaxed text-[var(--color-ink)]`}
     >
       {renderWithValues(prose, envelope.values, selectValue)}
     </p>
+    {/* DMS_COMPANY_RULES: the rule used, under the figure and outside Details. */}
+    <RuleUsedLine envelope={envelope as Record<string, unknown>} spaceId={activeSpaceId} />
     {insights.length > 0 && (
       <div className="mt-3" data-answer-insights>
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">

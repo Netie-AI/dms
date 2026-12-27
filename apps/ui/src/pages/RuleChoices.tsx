@@ -1,5 +1,11 @@
 import { useRef, useState, type ReactNode } from "react";
-import { dayWords, type ProposedRule, type RuleConflictDetail, type RuleFile } from "@/lib/companyRules";
+import {
+  dayWords,
+  localToday,
+  type ProposedRule,
+  type RuleConflictDetail,
+  type RuleFile,
+} from "@/lib/companyRules";
 import { useModalFocus } from "@/lib/useModalFocus";
 
 /**
@@ -11,9 +17,6 @@ import { useModalFocus } from "@/lib/useModalFocus";
 const button =
   "min-h-11 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 text-left text-sm hover:border-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] sm:min-h-0 sm:py-1";
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 function RuleText({ rule, label }: { rule: ProposedRule; label: string }) {
   return (
@@ -68,19 +71,30 @@ export function ConflictChoice({
   busy,
   onChoose,
   onClose,
+  error = "",
+  today = localToday(),
 }: {
   conflict: RuleConflictDetail;
   busy: boolean;
   onChoose: (resolve: "use_new" | "keep_old" | "keep_both", starts: string) => void;
   onClose: () => void;
+  /** A choice that failed: said here, inside the dialog, not behind it. */
+  error?: string;
+  /** The company's today from the server (its time zone), else this computer's day. */
+  today?: string;
 }) {
-  const [starts, setStarts] = useState(today());
-  const fromWords = starts === today() ? "today" : dayWords(`${starts}T00:00:00Z`);
+  const [starts, setStarts] = useState(today);
+  const fromWords = starts === today ? "today" : dayWords(`${starts}T00:00:00Z`);
   return (
     <Dialog title="Which rule counts?" onClose={onClose} testId="rule-conflict">
       <p className="mt-2 text-sm" role="alert">
         {conflict.message}
       </p>
+      {error ? (
+        <p data-testid="rule-conflict-error" role="alert" className="mt-2 text-sm text-[var(--color-danger)]">
+          {error}
+        </p>
+      ) : null}
       <div className="mt-3 space-y-2">
         <RuleText rule={conflict.newRule} label="The rule you are approving" />
         {conflict.live.map((rule) => (
@@ -94,8 +108,8 @@ export function ConflictChoice({
         id="rule-conflict-starts"
         type="date"
         value={starts}
-        min={today()}
-        onChange={(e) => setStarts(e.target.value || today())}
+        min={today}
+        onChange={(e) => setStarts(e.target.value || today)}
         className="mt-1 min-h-11 border border-[var(--color-line)] px-2 text-sm sm:min-h-0"
       />
       <div className="mt-3 flex flex-col gap-2">

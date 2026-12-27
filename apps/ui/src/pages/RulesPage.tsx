@@ -7,6 +7,7 @@ import {
   pagesWithoutText,
   reviseRule,
   ruleConflict,
+  shownRules,
   STATUS_WORDS,
   uploadRuleDocument,
   type ProposedRule,
@@ -32,6 +33,10 @@ export function RulesPage() {
   const [files, setFiles] = useState<RuleFile[]>([]);
   const [replaces, setReplaces] = useState("");
   const [conflict, setConflict] = useState<RuleConflictDetail | null>(null);
+  const [conflictError, setConflictError] = useState("");
+  const [today, setToday] = useState<string | undefined>(undefined);
+  const [fileFilter, setFileFilter] = useState("");
+  const [waitingOnly, setWaitingOnly] = useState(false);
   const [pages, setPages] = useState<{ file: File; sentence: string } | null>(null);
 
   const load = useCallback(
@@ -47,6 +52,7 @@ export function RulesPage() {
       setError("");
       setTotal(res.value.total);
       setFiles(res.value.files ?? []);
+      setToday(res.value.today || undefined);
       setRules((before) => (offset === 0 ? res.value.rules : [...before, ...res.value.rules]));
     },
     [activeSpaceId],
@@ -89,9 +95,10 @@ export function RulesPage() {
     await load(0);
   };
 
-  const act = async (run: () => Promise<{ ok: true } | Refusal>) => {
+  const act = async (run: () => Promise<{ ok: true } | Refusal>, inDialog = false) => {
     setBusy(true);
     setError("");
+    setConflictError("");
     const res = await run();
     setBusy(false);
     if (!res.ok) {
@@ -100,12 +107,15 @@ export function RulesPage() {
         setConflict(asked);
         return;
       }
-      setError(res.error);
+      // A choice made in the dialog fails inside the dialog, where the steward looks.
+      if (inDialog) setConflictError(res.error);
+      else setError(res.error);
       return;
     }
     setConflict(null);
     await load(0);
   };
+  const shown = shownRules(rules, fileFilter, waitingOnly);
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-6" data-testid="rules-page">
@@ -139,9 +149,14 @@ export function RulesPage() {
         <ConflictChoice
           conflict={conflict}
           busy={busy}
-          onClose={() => setConflict(null)}
+          error={conflictError}
+          today={today}
+          onClose={() => {
+            setConflict(null);
+            setConflictError("");
+          }}
           onChoose={(resolve, starts) =>
-            void act(() => approveWithChoice(conflict.newRule.rule_id, resolve, starts, conflict))
+            void act(() => approveWithChoice(conflict.newRule.rule_id, resolve, starts, conflict), true)
           }
         />
       ) : null}
@@ -168,8 +183,37 @@ export function RulesPage() {
           No rules yet. Upload a file to propose some.
         </p>
       ) : null}
+      {rules.length > 0 ? (
+        <div className="mt-4 flex flex-wrap items-end gap-3 text-sm" data-testid="rules-filters">
+          <label className="block">
+            <span className="block text-xs text-[var(--color-ink-muted)]">File</span>
+            <select
+              data-testid="rules-filter-file"
+              value={fileFilter}
+              onChange={(e) => setFileFilter(e.target.value)}
+              className="mt-1 min-h-11 border border-[var(--color-line)] bg-[var(--color-panel)] px-2 sm:min-h-0 sm:py-1"
+            >
+              <option value="">Every file</option>
+              {files.map((f) => (
+                <option key={f.doc_id} value={f.doc_id}>
+                  {f.file}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex min-h-11 items-center gap-2 sm:min-h-0">
+            <input
+              type="checkbox"
+              data-testid="rules-filter-waiting"
+              checked={waitingOnly}
+              onChange={(e) => setWaitingOnly(e.target.checked)}
+            />
+            Only rules waiting for a steward
+          </label>
+        </div>
+      ) : null}
       <ul className="mt-4 space-y-3">
-        {rules.map((rule) => (
+        {shown.map((rule) => (
           <RuleRow
             key={rule.rule_id}
             rule={rule}
@@ -208,6 +252,7 @@ export function RuleRow({
   onApprove,
   onWithdraw,
   onRevise,
+  initialConfirming = false,
 }: {
   rule: ProposedRule;
   busy: boolean;
@@ -215,9 +260,12 @@ export function RuleRow({
   onApprove: () => void;
   onWithdraw: () => void;
   onRevise: (quote: string) => void;
+  /** Tests render the question "Withdraw this rule?" as it stands after the first press. */
+  initialConfirming?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(rule.quote);
+  const [confirming, setConfirming] = useState(initialConfirming);
   const button =
     "min-h-11 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 text-sm hover:border-[var(--color-accent)] sm:min-h-0 sm:py-1";
   return (
@@ -244,6 +292,13 @@ export function RuleRow({
         {rule.status === "approved" && rule.approved_by ? ` by ${rule.approved_by}` : ""}
         {laterWords(rule) ? `. ${laterWords(rule)}` : ""}
       </p>
+      {rule.disputed_with?.length ? (
+        <p data-testid="rule-disputed" className="mt-1 text-xs text-[var(--color-danger)]">
+          Another planned rule replaces the same rule from a day that overlaps this one.
+          Withdraw the one that does not count. Until then, answers that need either give
+          no figure.
+        </p>
+      ) : null}
       {rule.status === "proposed" && rule.not_compared ? (
         <p data-testid="rule-not-compared" className="mt-1 text-xs text-[var(--color-danger)]">
           {rule.not_compared}
@@ -261,10 +316,42 @@ export function RuleRow({
               Change the wording
             </button>
           ) : null}
-          {rule.status === "approved" || rule.status === "proposed" ? (
-            <button type="button" disabled={busy} onClick={onWithdraw} className={button}>
+          {(rule.status === "approved" || rule.status === "proposed") && !confirming ? (
+            <button
+              type="button"
+              data-testid="rule-withdraw"
+              disabled={busy}
+              onClick={() => setConfirming(true)}
+              className={button}
+            >
               Withdraw
             </button>
+          ) : null}
+          {confirming ? (
+            // Asked once before it acts: a withdrawn rule stops counting at once.
+            <div role="group" aria-label="Withdraw this rule?" data-testid="rule-withdraw-confirm" className="flex flex-wrap items-center gap-2">
+              <span className="text-sm">Withdraw this rule? Answers stop using it now.</span>
+              <button
+                type="button"
+                data-testid="rule-withdraw-yes"
+                disabled={busy}
+                onClick={() => {
+                  setConfirming(false);
+                  onWithdraw();
+                }}
+                className={button}
+              >
+                Yes, withdraw it
+              </button>
+              <button
+                type="button"
+                data-testid="rule-withdraw-no"
+                onClick={() => setConfirming(false)}
+                className={button}
+              >
+                Keep it
+              </button>
+            </div>
           ) : null}
         </div>
       ) : null}

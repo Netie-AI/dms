@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  answerRuleLine,
   fetchRuleDocument,
   fileHref,
+  leftOut,
   notUsedCitations,
   notUsedLine,
   ruleCitations,
@@ -68,6 +70,129 @@ export function RuleCitation({
       ) : null}
       {open ? (
         <RuleViewer rule={open} spaceId={spaceId ?? ""} onClose={() => setOpen(null)} />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * DMS_COMPANY_RULES. One line under the figure, outside Details: "Company rule used:
+ * <short text>, <file>, <place>", "Company rule sent, not proven to be used: ...", or
+ * "No approved company rule was used.". A press opens the full text of each rule
+ * named, and from there the file. It wraps at 390 px; each control is 44 px tall
+ * there. Flag off: the envelope has no rule fields and nothing renders.
+ */
+export function RuleUsedLine({
+  envelope,
+  spaceId,
+  initialOpen = false,
+}: {
+  envelope: (RuleFields & { abstained?: unknown }) | null | undefined;
+  spaceId: string | null | undefined;
+  initialOpen?: boolean;
+}) {
+  const line = answerRuleLine(envelope);
+  const [expanded, setExpanded] = useState(initialOpen);
+  const [open, setOpen] = useState<RuleCitationItem | null>(null);
+  if (!line) return null;
+  if (line.kind === "none") {
+    return (
+      <p data-testid="answer-rule-line" data-kind="none" className="mt-2 text-sm text-[var(--color-ink-muted)]">
+        {line.text}
+      </p>
+    );
+  }
+  return (
+    <div data-testid="answer-rule-line" data-kind={line.kind} className="mt-2 text-sm">
+      <button
+        type="button"
+        data-testid="answer-rule-line-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="min-h-11 w-full break-words text-left text-[var(--color-ink)] underline decoration-[var(--color-line)] underline-offset-2 hover:decoration-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] sm:min-h-0"
+      >
+        <span dir="auto">{line.text}</span>
+      </button>
+      {expanded ? (
+        <ul data-testid="answer-rule-line-full" className="mt-1 space-y-2 border-l-2 border-[var(--color-line)] pl-3">
+          {line.rules.map((rule) => (
+            <li key={rule.rule_id || `${rule.doc_id}-${rule.passage}`}>
+              <p dir="auto" className="whitespace-pre-wrap break-words text-[var(--color-ink)]">
+                {rule.quote}
+              </p>
+              <button
+                type="button"
+                data-testid="rule-citation-open"
+                onClick={() => setOpen(rule)}
+                className="min-h-11 text-xs text-[var(--color-accent)] underline sm:min-h-0"
+              >
+                {rule.location ? `${rule.file}, ${rule.location}` : rule.file}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {open ? (
+        <RuleViewer rule={open} spaceId={spaceId ?? ""} onClose={() => setOpen(null)} />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * DMS_COMPANY_RULES. Above the figure when approved rules were not sent: "N approved
+ * rules were not looked at for this answer." The person may name one; the question
+ * is asked again with that rule sent.
+ */
+export function RulesLeftOut({
+  envelope,
+  onName,
+  initialOpen = false,
+}: {
+  envelope: RuleFields | null | undefined;
+  onName?: (ruleId: string) => void;
+  initialOpen?: boolean;
+}) {
+  const left = leftOut(envelope);
+  const [choosing, setChoosing] = useState(initialOpen);
+  if (!left) return null;
+  return (
+    <div
+      data-testid="rules-left-out"
+      className="mb-2 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2 text-sm text-[var(--color-ink)]"
+    >
+      <p>{left.message}</p>
+      {onName && left.rules.length > 0 ? (
+        <>
+          <button
+            type="button"
+            data-testid="rules-left-out-name"
+            aria-expanded={choosing}
+            onClick={() => setChoosing((v) => !v)}
+            className="mt-1 min-h-11 text-[var(--color-accent)] underline sm:min-h-0"
+          >
+            Name a rule for this question
+          </button>
+          {choosing ? (
+            <ul className="mt-1 space-y-1" data-testid="rules-left-out-list">
+              {left.rules.map((rule) => (
+                <li key={rule.rule_id}>
+                  <button
+                    type="button"
+                    data-testid="rules-left-out-pick"
+                    data-rule-id={rule.rule_id}
+                    onClick={() => onName(rule.rule_id)}
+                    className="min-h-11 w-full break-words border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-left hover:border-[var(--color-accent)] sm:min-h-0"
+                  >
+                    <span dir="auto">
+                      Ask again with “{rule.short}” ({rule.location ? `${rule.file}, ${rule.location}` : rule.file})
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
