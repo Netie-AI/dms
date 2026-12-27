@@ -15,6 +15,7 @@ from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
 from dms_core.skills.runner import enabled as skill_runner_enabled
+from dms_core.slides import enabled as slides_enabled
 from fastapi import APIRouter
 
 from dms_api.routes import catalog, feedback
@@ -52,4 +53,5 @@ def read_features() -> dict[str, bool]:
         "skills": skills_enabled(),
         "skill_runner": skill_runner_enabled(),
         "estate_catalog": catalog.enabled(),
+        "slides": slides_enabled(),
     }

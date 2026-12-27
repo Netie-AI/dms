@@ -30,7 +30,7 @@ import os
 import re
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -1319,7 +1319,7 @@ def _source_kinds(
     sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
 ) -> dict[str, str]:
     """Row column -> PII kind from the source columns it reads (PII-LINEAGE-02)."""
-    from dms_core.pii import classify_column
+    from dms_core.pii import classify_column, date_may_be_birth
 
     from dms_executor.demo_warehouse import connect_serving
     from dms_executor.output_lineage import UNKNOWN, output_kinds
@@ -1328,15 +1328,24 @@ def _source_kinds(
     keys = list(rows[0]) if rows else []
     try:
         mapped = schema_map(db, allowed, dialect=dialect, space_id=None, ontology_items=None)
+        # The lineage finds a table by its last name. Under "bronze.invoices" it found none, and
+        # every column of every uploaded file came back masked. Two tables with one last name
+        # keep their full names, so they stay masked.
+        full = [str(info["name"]) for info in mapped["tables"].values()]
+        last = [name.rsplit(".", 1)[-1].casefold() for name in full]
+        real = {
+            name.rsplit(".", 1)[-1] if last.count(end) == 1 else name: name
+            for name, end in zip(full, last, strict=True)
+        }
         tables = {
-            str(info["name"]): [str(col["name"]) for col in info.get("columns") or []]
-            for info in mapped["tables"].values()
+            short: [str(col["name"]) for col in info.get("columns") or []]
+            for short, info in zip(real, mapped["tables"].values(), strict=True)
         }
         seen: dict[tuple[str, str], str | None] = {}
 
         def kind_of(table: str, column: str) -> str | None:
             if (table, column) not in seen:
-                quoted = ".".join(_quoted(part) for part in table.split("."))
+                quoted = ".".join(_quoted(part) for part in real[table].split("."))
                 name = _quoted(column)
                 sql_sample = f"SELECT {name} FROM {quoted} WHERE {name} IS NOT NULL LIMIT 50"
                 try:
@@ -1345,7 +1354,11 @@ def _source_kinds(
                         values = [row[0] for row in con.execute(sql_sample).fetchall()]
                     finally:
                         con.close()
-                    seen[(table, column)] = classify_column(column, values, table=table)
+                    kind = classify_column(column, values, table=real[table])
+                    # The stored column is known here: "issued_on" is no birthday for being a date.
+                    if kind == "dob" and not date_may_be_birth(column, real[table]):
+                        kind = None
+                    seen[(table, column)] = kind
                 except Exception:
                     seen[(table, column)] = UNKNOWN
             return seen[(table, column)]
@@ -1359,7 +1372,8 @@ def _source_kinds(
             finally:
                 con.close()
 
-        held = pay_withheld(sql, tables, keys, run, dialect=dialect or SERVING_DIALECT)
+        by_full = {real[short]: columns for short, columns in tables.items()}
+        held = pay_withheld(sql, by_full, keys, run, dialect=dialect or SERVING_DIALECT)
     except Exception:
         logger.warning("adjust_sql_source_kinds_unavailable")
         kinds = None
@@ -1381,6 +1395,15 @@ def _mask_adjust_rows(
     sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
 ) -> list[dict[str, Any]]:
     """Envelope mask plus the source-column mask. The SQL text is not returned."""
+    prepared = _json_rows(rows)
+    kinds = _source_kinds(sql, prepared, db=db, allowed=allowed, dialect=dialect)
+    return mask_served_rows(sql, prepared, source_kinds=kinds)
+
+
+def mask_served_rows(
+    sql: str, rows: list[dict[str, Any]], *, source_kinds: Mapping[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """Rows of ``sql`` as a person may see them, wherever the statement ran."""
     from dms_core.pii import fail_closed_mask_payload
 
     from dms_executor.sql_currency import served_column_sources
@@ -1398,7 +1421,7 @@ def _mask_adjust_rows(
         sources=[],
         sql_used=None,
         column_sources=sources,
-        source_kinds=_source_kinds(sql, prepared, db=db, allowed=allowed, dialect=dialect),
+        source_kinds=source_kinds,
     )
     out = masked.get("rows")
     if not isinstance(out, list):

@@ -368,14 +368,31 @@ def _line_config(cfg: InplaceSourceConfig) -> Any | None:
         return None
     from dms_executor.db_connector import SourceConfig
 
+    kind = cfg.kind
+    if kind == "mariadb":
+        kind = "mysql"
+    if kind not in {"postgresql", "mysql", "sqlserver"}:
+        return None
     return SourceConfig(
-        kind="postgresql" if cfg.kind == "postgresql" else "mysql",
+        kind=kind,  # type: ignore[arg-type]
         host=cfg.host,
         database=cfg.database,
         user="",
         encrypt=chosen != "off",
         trust_server_certificate=chosen == "encrypted",
     )
+
+
+def _sqlserver_tls(cfg: InplaceSourceConfig) -> tuple[bool, bool]:
+    """Encrypt and TrustServerCertificate for a live SQL Server source.
+
+    Connect-page ``settings.tls`` wins when set. Older bool ``cfg.tls`` means
+    verified TLS; off means encrypt with an unchecked certificate (dev boxes).
+    """
+    chosen = _line_config(cfg)
+    if chosen is not None:
+        return chosen.encrypt, chosen.trust_server_certificate
+    return True, not cfg.tls
 
 
 def _pg_line(cfg: InplaceSourceConfig) -> dict[str, Any]:
@@ -475,6 +492,7 @@ def open_readonly_source(
 
                 from dms_executor.db_connector import SourceConfig, _sqlserver_connection_string
 
+                encrypt, trust = _sqlserver_tls(cfg)
                 scfg = SourceConfig(
                     kind="sqlserver",
                     host=cfg.host,
@@ -482,8 +500,8 @@ def open_readonly_source(
                     user=user,
                     password=password,
                     port=cfg.resolved_port,
-                    encrypt=True,
-                    trust_server_certificate=not cfg.tls,
+                    encrypt=encrypt,
+                    trust_server_certificate=trust,
                 )
                 raw_con = pyodbc.connect(
                     _sqlserver_connection_string(scfg),
@@ -741,9 +759,10 @@ def _too_many(tables: Sequence[str] = (), why: str = "") -> InplaceQueryError:
         # One source, and a form it does not run with DuckDB's meaning (``same_meaning``).
         return InplaceQueryError(
             "too_many_rows",
-            f"{why} is worked out here, which would read more than {FETCH_CAP:,} rows of "
-            f"{', '.join(tables)}. Filter them, a date range for example, or write it with what "
-            "the database runs itself: COUNT, SUM, AVG, MIN, MAX, ROW_NUMBER, date_diff",
+            f"{why} cannot be worked out on this kind of database with the same meaning, so "
+            f"more than {FETCH_CAP:,} rows of {', '.join(tables)} would have to be read. Filter "
+            "them, a date range for example, or write it with what the database runs itself: "
+            "COUNT, SUM, AVG, MIN, MAX, ROW_NUMBER, date_diff",
         )
     if not tables:
         return InplaceQueryError(
@@ -3024,6 +3043,23 @@ def execute_space_sql(
     return _run_validated(validate_space_sql(sql, catalog), catalog)
 
 
+def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecutionResult:
+    """Run the SQL that an answer showed once more, the way that answer ran.
+
+    ``sql_used`` is always in the serving dialect. In a MySQL Space the model wrote MySQL, so the
+    text goes back to MySQL first: read as it is, its "type" would be a text there, and read as
+    the serving dialect, a GROUP BY that only MySQL allows is refused.
+    """
+    if _read_dialect(catalog) != mysql_dialect.MYSQL:
+        return execute_space_sql(sql, catalog)
+    try:
+        back = sqlglot.transpile(sql, read=SERVING_DIALECT, write=mysql_dialect.MYSQL)
+        return execute_space_sql("; ".join(back), catalog)
+    except (InplaceQueryError, sqlglot.errors.SqlglotError):
+        plan = {**catalog["mysql_dialect"], "read": SERVING_DIALECT}
+        return execute_space_sql(sql, {**catalog, "mysql_dialect": plan})
+
+
 def _run_validated(
     qualified_tree: exp.Expression, catalog: Mapping[str, Any]
 ) -> InplaceExecutionResult:
@@ -3129,7 +3165,9 @@ def _run_validated(
         con = open_lake(Path(wh))
         try:
             with _statement_limit(con):
-                cur = con.execute(normalized_sql)
+                from dms_executor.sql_loop import align_star_union_sql
+
+                cur = con.execute(align_star_union_sql(normalized_sql))
                 cols = distinct_names([str(d[0]) for d in (cur.description or [])])
                 raw_rows = cur.fetchmany(FETCH_CAP + 1)
                 if len(raw_rows) > FETCH_CAP:
@@ -3393,7 +3431,9 @@ def _run_validated(
                 )
 
         mem.execute("SET enable_external_access = false")
-        final_sql = work_tree.sql(dialect=SERVING_DIALECT)
+        from dms_executor.sql_loop import align_star_union_sql
+
+        final_sql = align_star_union_sql(work_tree.sql(dialect=SERVING_DIALECT))
         with _statement_limit(mem):
             cur = mem.execute(final_sql)
             cols = distinct_names([str(d[0]) for d in (cur.description or [])])

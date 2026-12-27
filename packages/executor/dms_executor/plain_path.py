@@ -1711,18 +1711,25 @@ def join_fanout_reason(
     Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
     map: the 2x class.
     """
-    from sqlglot import exp, parse_one
+    from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
     from dms_executor.join_grain import Fanout, Grain
+    from dms_executor.space_ontology import row_source_why
+    from dms_executor.sql_parse import parse_one_cached
     from dms_executor.total_guard import one_row_select
 
-    if warehouse is None or not Path(warehouse).is_file():
-        return None
     read_dialect = "sqlite" if str(dialect) == "sqlite" else SERVING_DIALECT
     try:
-        tree = parse_one(sql, read=read_dialect)
+        tree = parse_one_cached(sql, read_dialect)
     except Exception:  # noqa: BLE001
+        return None
+    # UNNEST in a listing has no aggregate, so the grain check below never
+    # ran: a joined listing served 6 for a true 3 (JOIN-HOLE-01 verifier).
+    gen = row_source_why(tree)
+    if gen:
+        return f"unverified_join:{gen}"
+    if warehouse is None or not Path(warehouse).is_file():
         return None
     totals = any(not isinstance(a, (exp.Min, exp.Max)) for a in tree.find_all(exp.AggFunc))
     if not totals or (len(list(tree.find_all(exp.Table))) < 2 and not tree.find(exp.Join)):
@@ -3050,6 +3057,8 @@ class _Source(NamedTuple):
     cols: dict[str, _Origin | None]
     open: bool
     single: bool
+    #: Origins of GROUP BY columns. Join keys on this source must cover them.
+    group_keys: frozenset[_Origin] | None = None
 
 
 def _is_outer_join(join: Any) -> bool:
@@ -3072,16 +3081,24 @@ def _evaluate_join_and_union(
     that must hold. The one other shape is a CAST between a number and text that is
     one-to-one on the data now. A comma join and a subquery are checked the same way.
     """
-    from sqlglot import exp, parse_one
+    from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
-    from dms_executor.space_ontology import catalog_columns, column_alias_list_reason
+    from dms_executor.space_ontology import (
+        _in_query,
+        _times_outer_count,
+        catalog_columns,
+        column_alias_list_reason,
+    )
+    from dms_executor.sql_loop import align_star_union_sql
+    from dms_executor.sql_parse import parse_one_cached
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
     read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
+    sql = align_star_union_sql(sql, read_dialect)
     try:
-        tree = parse_one(sql, read=read_dialect)
+        tree = parse_one_cached(sql, read_dialect)
     except Exception:  # noqa: BLE001
         return ("unverified_join:parse" if space_id else None), []
 
@@ -3161,8 +3178,17 @@ def _evaluate_join_and_union(
         if ct:
             phys_tables.add(ct)
 
+    if _times_outer_count(tree):
+        return ("unverified_join:scalar_times_count" if space_id else None), []
+
     has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
-    if len(phys_tables) < 2 and not has_join:
+    # One physical table is not "no join": an uncorrelated EXISTS on that
+    # table (or a scalar SELECT EXISTS over another) is still a constant
+    # TRUE/FALSE that filters nothing. A one-table IN subquery is still a
+    # key comparison (location_id vs cctv_camera_id served 0 for a true 5).
+    has_exists = tree.find(exp.Exists) is not None
+    has_in_sub = any(_in_query(n) is not None for n in tree.find_all(exp.In))
+    if len(phys_tables) < 2 and not has_join and not has_exists and not has_in_sub:
         return None, bases
 
     # Build lookup index of plausible links
@@ -3345,8 +3371,8 @@ def _evaluate_join_and_union(
             return unknown
         if renamed:
             # A column list renames by position, so no name says which column it is.
-            return _Source(alias, out.tables, {}, True, out.single)
-        return _Source(alias, out.tables, out.cols, out.open, out.single)
+            return _Source(alias, out.tables, {}, True, out.single, out.group_keys)
+        return _Source(alias, out.tables, out.cols, out.open, out.single, out.group_keys)
 
     def _sources(select: exp.Select, depth: int) -> list[_Source]:
         frm = select.args.get("from") or select.args.get("from_")
@@ -3413,10 +3439,39 @@ def _evaluate_join_and_union(
             if origin and target and not _one_to_one(*origin, target):
                 origin = None
             _add(str(proj.alias_or_name or "").lower(), origin)
+        grouped: frozenset[_Origin] | None = None
+        group = q.args.get("group")
+        if group is not None:
+            origins: set[_Origin] = set()
+            complete = True
+            exprs: list[Any] = list(group.expressions)
+            if group.args.get("all"):
+                exprs = list(q.expressions)
+            for item in exprs:
+                inner = item.this if isinstance(item, exp.Alias) else item
+                key_origin: _Origin | None = None
+                if isinstance(inner, exp.Literal) and inner.is_int:
+                    at = int(inner.name) - 1
+                    if 0 <= at < len(q.expressions):
+                        name = str(q.expressions[at].alias_or_name or "").lower()
+                        key_origin = out.get(name)
+                elif isinstance(inner, exp.Expression):
+                    found = _side_of(inner, sources)
+                    if found is not None:
+                        key_origin = found[1]
+                    else:
+                        name = str(getattr(inner, "name", "") or "").lower()
+                        key_origin = out.get(name)
+                if key_origin:
+                    origins.add(key_origin)
+                else:
+                    complete = False
+            # Empty keys: grouped, but uniqueness is unproven, so a join must refuse.
+            grouped = frozenset(origins) if complete and origins else frozenset()
         if opened:
             # Only a qualified, explicitly named column can still be trusted: none here.
-            return _Source("", used, {}, True, bool(one_row_select(q)))
-        return _Source("", used, out, False, bool(one_row_select(q)))
+            return _Source("", used, {}, True, bool(one_row_select(q)), grouped)
+        return _Source("", used, out, False, bool(one_row_select(q)), grouped)
 
     def _not_a_key(ta: str, tb: str) -> str:
         return (
@@ -3440,13 +3495,44 @@ def _evaluate_join_and_union(
             return _one_to_one(*a, bt)
         return _type_family(bt) == "str" and _one_to_one(*b, at)
 
+    def _unwrap_expr(node: exp.Expression) -> exp.Expression:
+        while isinstance(node, (exp.Paren, exp.Subquery, exp.Alias)):
+            nxt = node.this
+            if nxt is None:
+                break
+            node = nxt
+        return node
+
+    def _held_in_exists(node: exp.Expression, stop: exp.Expression) -> bool:
+        cur = node.parent
+        while cur is not None and cur is not stop:
+            if isinstance(cur, exp.Exists):
+                return True
+            cur = cur.parent
+        return False
+
+    def _exists_from(sub: exp.Select) -> exp.Select:
+        """The FROM-bearing SELECT of the first EXISTS anywhere under ``sub``."""
+        found = next(iter(sub.find_all(exp.Exists)), None)
+        if found is None:
+            return sub
+        inner = _unwrap_expr(found.this)
+        return inner if isinstance(inner, exp.Select) else sub
+
     def _correlated(
-        sub: exp.Select, outer: list[_Source], outer_tables: set[str]
-    ) -> tuple[str, str] | None:
-        """The table pair a correlated subquery relates without a key, else None."""
+        sub: exp.Select,
+        outer: list[_Source],
+        outer_tables: set[str],
+        *,
+        exists: bool = False,
+    ) -> tuple[str, str] | str | None:
+        """The table pair a correlated subquery relates without a key, else None.
+
+        Uncorrelated ``EXISTS`` (same table, a second table, or FROM-less
+        ``SELECT 1``) is ``uncorrelated_subquery``: it is one constant TRUE
+        or FALSE and filters nothing.
+        """
         inner = _sources(sub, 1)
-        if not inner:
-            return None
         inner_tables = {t for src in inner for t in src.tables}
 
         def _side(col: exp.Column) -> tuple[bool, _Origin | None] | None:
@@ -3458,7 +3544,15 @@ def _evaluate_join_and_union(
             return None
 
         outward = [c for c in sub.find_all(exp.Column) if (_side(c) or (False, None))[0]]
-        if not outward or (len(outer_tables) == 1 and inner_tables == outer_tables):
+        if exists and outer_tables and not inner:
+            return None if outward else "uncorrelated_subquery"
+        if not inner:
+            return None
+        if not outward:
+            if exists and outer_tables and inner_tables:
+                return "uncorrelated_subquery"
+            return None
+        if len(outer_tables) == 1 and inner_tables == outer_tables:
             return None
         where = sub.args.get("where")
         for eq in _required_equalities(where.this) if isinstance(where, exp.Where) else ():
@@ -3557,6 +3651,11 @@ def _evaluate_join_and_union(
                 matched_basis = _match_col_pair(*o1, *o2)
                 if not matched_basis:
                     attempted_unmatched.append((o1[0], o2[0]))
+                elif (
+                    src_entries[i1].group_keys is not None or src_entries[i2].group_keys is not None
+                ):
+                    # A grouped subquery is unique only on every grouping key.
+                    pass
                 elif held_in in outer_joins:
                     # An outer join's ON only says which rows of the new side attach.
                     if held_in in (i1, i2):
@@ -3588,6 +3687,75 @@ def _evaluate_join_and_union(
                             parent_uf[_find(i1)] = _find(i2)
                         else:
                             on_outer.append((where_held, i1, i2, basis))
+
+            grouped_eq: dict[tuple[int | None, int, int], dict[int, set[_Origin]]] = {}
+            grouped_basis: dict[tuple[int | None, int, int], str] = {}
+            for held_in, i1, o1, i2, o2 in eq_pairs:
+                if src_entries[i1].group_keys is None and src_entries[i2].group_keys is None:
+                    continue
+                if i1 not in parent_uf or i2 not in parent_uf:
+                    continue
+                matched_basis = _match_col_pair(*o1, *o2)
+                if not matched_basis:
+                    continue
+                if held_in in outer_joins:
+                    if held_in not in (i1, i2):
+                        continue
+                    held: int | None = held_in
+                else:
+                    if held_in is not None and max(i1, i2) > held_in:
+                        continue
+                    held = None
+                key = (held, min(i1, i2), max(i1, i2))
+                slot = grouped_eq.setdefault(key, {i1: set(), i2: set()})
+                slot.setdefault(i1, set()).add(o1)
+                slot.setdefault(i2, set()).add(o2)
+                grouped_basis[key] = matched_basis
+
+            def _origins_unique(origins: set[_Origin]) -> bool:
+                by: dict[str, set[str]] = {}
+                for table, col in origins:
+                    by.setdefault(table, set()).add(col)
+                if len(by) != 1:
+                    return False
+                table, cols = next(iter(by.items()))
+                if not cols:
+                    return False
+                info = tables.get(table)
+                if _dim_keys_unique_in_catalog(
+                    info if isinstance(info, Mapping) else None, cols
+                ):
+                    return True
+                path = mapped.get("path")
+                if path is None:
+                    return False
+                name = str(info["name"]) if isinstance(info, Mapping) else table
+                return _unique_among_keys(Path(path), dialect_raw, name, sorted(cols))
+
+            for key, got_by in grouped_eq.items():
+                held_at, a, b = key
+                ok = True
+                for idx in (a, b):
+                    needed = src_entries[idx].group_keys
+                    if needed is None:
+                        continue
+                    got = got_by.get(idx, set())
+                    if needed and needed <= got:
+                        continue
+                    if got and _origins_unique(got):
+                        continue
+                    ok = False
+                if not ok:
+                    ta = sorted(src_entries[a].tables)[0] if src_entries[a].tables else "?"
+                    tb = sorted(src_entries[b].tables)[0] if src_entries[b].tables else "?"
+                    attempted_unmatched.append((ta, tb))
+                    continue
+                basis = grouped_basis[key]
+                if held_at is None:
+                    _record_basis(basis)
+                    parent_uf[_find(a)] = _find(b)
+                else:
+                    on_outer.append((held_at, a, b, basis))
 
             # It attaches the side it introduces, once: it never links two earlier sources.
             attached: set[int] = set()
@@ -3629,11 +3797,26 @@ def _evaluate_join_and_union(
         if not src_entries:
             continue
         outer_tables = {t for src in src_entries for t in src.tables}
+        where_node = sel.args.get("where")
+        if space_id and isinstance(where_node, exp.Where) and where_node.this is not None:
+            # Every EXISTS in WHERE, whatever scalar expression wraps it
+            # (CASE, AND, OR, IS, COALESCE, nested FROM-less SELECT).
+            for ex in where_node.this.find_all(exp.Exists):
+                inner_q: exp.Expression | None = ex.this
+                while isinstance(inner_q, (exp.Paren, exp.Subquery)):
+                    inner_q = inner_q.this
+                if not isinstance(inner_q, exp.Select):
+                    return "unverified_join:uncorrelated_subquery", []
+                why = _correlated(inner_q, src_entries, outer_tables, exists=True)
+                if why == "uncorrelated_subquery":
+                    return "unverified_join:uncorrelated_subquery", []
+                if why:
+                    return _not_a_key(*why), []
         for semi in sel.find_all(exp.In, exp.Any):
             if semi.find_ancestor(exp.Select) is not sel:
                 continue
             node = semi if isinstance(semi, exp.In) else semi.parent
-            q_arg = semi.args.get("query") if isinstance(semi, exp.In) else semi.this
+            q_arg = _in_query(semi) if isinstance(semi, exp.In) else semi.this
             if not isinstance(q_arg, exp.Expression) or node is None:
                 continue
             sub = _resolve_query(q_arg, 1)
@@ -3680,7 +3863,13 @@ def _evaluate_join_and_union(
                 holder = holder.parent
             if holder is not sel:
                 continue
-            why = _correlated(sub_select, src_entries, outer_tables)
+            exists = _held_in_exists(sub_select, sel)
+            target = _exists_from(sub_select)
+            if target is not sub_select:
+                exists = True
+            why = _correlated(target, src_entries, outer_tables, exists=exists)
+            if why == "uncorrelated_subquery" and space_id:
+                return "unverified_join:uncorrelated_subquery", []
             if why and space_id:
                 return _not_a_key(*why), []
 
@@ -3709,14 +3898,15 @@ def _normalize_left_join_sql(
         return sql, []
     from functools import reduce
 
-    from sqlglot import exp, parse_one
+    from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.sql_parse import parse_one_cached
 
     dialect_raw = str(mapped.get("dialect") or "")
     read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
     try:
-        tree = parse_one(sql, read=read_dialect)
+        tree = parse_one_cached(sql, read_dialect)
     except Exception:  # noqa: BLE001
         return sql, []
     if not isinstance(tree, exp.Expression):
@@ -4279,7 +4469,9 @@ def _execute(
     """Run ``sql``. ``store=False`` when no caller hands out the result id: the copy on
     disk could never be fetched, and nothing prunes it."""
     from dms_executor.ai_floor_direct import Db
+    from dms_executor.sql_loop import align_star_union_sql
 
+    sql = align_star_union_sql(sql, dialect)
     db = Db(path, dialect)
     fired = {"hit": False}
 
@@ -4791,7 +4983,7 @@ def _system_message(prefix: str) -> dict[str, Any]:
 #: figure. In this process, so a restart forgets them and a follow-up asks back.
 _EARLIER: OrderedDict[tuple[str, str, str], list[tuple[str, frozenset[str]]]] = OrderedDict()
 _EARLIER_LOCK = threading.Lock()
-EARLIER_TURNS = 3
+EARLIER_TURNS = 6
 EARLIER_SESSIONS = 256
 
 
@@ -4821,7 +5013,10 @@ def _with_earlier(
         turns = [
             q for q, then in _EARLIER.get(key, []) if then <= held and q != question.strip()
         ]
-        _EARLIER[key] = [*_EARLIER.get(key, []), (question.strip(), held)][-EARLIER_TURNS:]
+        # Asked again (a retry after a failed call) it moves to the end. Kept twice it
+        # would push the question the follow-ups hang on out of the window.
+        again = [(q, then) for q, then in _EARLIER.get(key, []) if q != question.strip()]
+        _EARLIER[key] = [*again, (question.strip(), held)][-EARLIER_TURNS:]
         _EARLIER.move_to_end(key)
         while len(_EARLIER) > EARLIER_SESSIONS:
             _EARLIER.popitem(last=False)

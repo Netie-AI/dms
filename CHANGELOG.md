@@ -2,6 +2,44 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-27 - SQL Server in the API image (`pyodbc` + `msodbcsql18`)
+
+- **Added.** The API Dockerfile installs Microsoft's Linux ODBC Driver 18 (`msodbcsql18`, `ACCEPT_EULA=Y`, founder 2026-12-27) and `unixodbc`, and pip-installs `pyodbc`. The Microsoft apt repo is added from `packages-microsoft-prod.deb` so Debian 13 (`python:3.11-slim`) gets the 2025 signing key. `dms-executor` declares `pyodbc` the same way it already declares `PyMySQL`, so live DMS and the guest trial can connect to external SQL Server next to MySQL and PostgreSQL without an optional extra.
+- **Fixed.** Live SQL Server TLS follows the connect-page `settings.tls` values (`verified` / `encrypted` / `off`), matching the daily-copy path.
+
+## 2026-12-27 - SLIDES-STUDIO-01 and NEXT-STEPS-01: from an answer to finished slides (`DMS_SLIDES`, off)
+
+- **Added, off.** `POST /v1/slides` runs the SQL of the chat's answers again and streams a finished deck from the deck engine, with no model, in seconds. A model turn may then improve the layout or make a change the person typed. PowerPoint and PDF. Exact digit 1, and the deck engine on.
+- **Judge.** Rows from the browser are not taken. A sentence is kept only when its figures trace to the rows. A design that shows any other figure is refused, and the deck on the screen stays.
+- **Added.** Under an answer: Create slides, Word report, hand over to Crew (where `env.js` names `DMS_CREW_URL`), and follow-up questions made from the answer's own rows. A new chat offers questions that the Space's tables can answer. A + menu beside the question box.
+- **Changed.** At every width a finished answer is shown from its top. The question box grows with the text.
+- **Fixed.** SQL run again by DMS (Adjust preview, decks, workflows) came back with every cell of an uploaded file masked, because the lineage did not find `bronze.<table>`. Personal columns and pay stay masked.
+- **Fixed.** The deck check read the engine's `result_id` ("part-1") as a claimed figure, so a correct design could be refused.
+
+## 2026-12-26 - Star-union scanner: TRIM(FROM), BY NAME space, dollar quotes
+
+- **Fixed.** ``TRIM(FROM ident)`` is a function argument, not a FROM-first arm. ``UNION ALL BY NAME`` keeps a space before the next token. ``$$...$$`` / ``$tag$...$tag$`` strings are not rewritten.
+
+## 2026-12-26 - Unparseable DuckDB star unions match by name
+
+- **Fixed.** ``FROM t WHERE ... UNION ALL FROM u``, ``FROM t USING SAMPLE ...``, and ``TABLE /*x*/ t`` (or ``--`` comments) now match by name (1,120). Comments between ``TABLE`` and the ident are skipped. An unparseable DuckDB ``UNION`` is rewritten to ``BY NAME``, never run positionally.
+
+## 2026-12-26 - Star-union rewrite covers FROM-first, COLUMNS(...), and TABLE arms
+
+- **Fixed.** Fast skip is only ``UNION``. ``FROM t UNION ALL FROM t``, ``COLUMNS(c -> true)``, ``COLUMNS([...])``, and ``TABLE t UNION ALL TABLE t`` now match by name (1,120). ``TABLE ident`` arms become ``SELECT * FROM ident`` before parse.
+
+## 2026-12-26 - Star-union rewrite covers quoted stars, COLUMNS(*), and WITH RECURSIVE stacks
+
+- **Fixed.** Fast skip is ``UNION`` plus ``*``, then the AST decides. ``"a".*``, ``COLUMNS(*)``, and a star stack inside ``WITH RECURSIVE`` whose right arm does not read that CTE now match by name (1,120). A true recursive CTE union stays positional.
+
+## 2026-12-26 - Star-union rewrite covers SELECT a.* and remaining execute paths
+
+- **Fixed.** The fast skip matches ``SELECT *``, ``SELECT*``, and ``alias.*``, not only the spaced form. ``execute_space_sql`` and ``demo_warehouse.execute_sql`` apply the same ``UNION ALL BY NAME`` rewrite.
+
+## 2026-12-26 - UNION ALL of SELECT * matches columns by name
+
+- **Fixed.** Two monthly files with the same names in a different order no longer mix columns under ``UNION ALL SELECT *``. Ingest groups by the name set and projects by name. Execute rewrites a star union to ``UNION ALL BY NAME`` (DuckDB). Explicit-column unions stay positional. Same-order stacks still total correctly. A swapped-header pair that used to serve 460 now serves 1,120.
+
 ## 2026-12-25 - No second reviewer, and a version tested by a simulated team
 
 - **Changed.** No merge waits for a second reviewer or a second model (DR-0013). CI on the exact head decides.

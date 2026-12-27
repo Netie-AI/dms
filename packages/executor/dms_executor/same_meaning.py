@@ -1596,6 +1596,10 @@ class _Writer:
     ) -> _X:
         """One aggregate. ``FILTER`` is a CASE inside it, ``OVER`` a window after it."""
         only = self.test(where, scope, ctes) if where is not None else ""
+        if isinstance(node, _MIDDLE):
+            if over:
+                raise NotSame(f"{_middle_name(node)} as a window")
+            return self.middle(node, scope, ctes, only)
 
         def kept(sql: str) -> str:
             return f"CASE WHEN {only} THEN {sql} END" if only else sql
@@ -1657,6 +1661,12 @@ class _Writer:
         if made is None or distinct:
             raise NotSame(_named(node))
         return _X(f"{self.spread(made)}({kept(self.double(x))}){over}", DBL)
+
+    def middle(
+        self, node: exp.Expression, scope: _Scope, ctes: Mapping[str, _Rel], only: str
+    ) -> _X:
+        """MEDIAN and the continuous percentile. Only a server with a proven one writes it."""
+        raise NotSame(_middle_name(node))
 
     def window(self, node: exp.Window, scope: _Scope, ctes: Mapping[str, _Rel]) -> _X:
         self.need_new("a window function")
@@ -1981,6 +1991,28 @@ class _Postgres(_Writer):
 
     def double(self, x: _X) -> str:
         return x.sql if x.t == DBL else f"CAST({x.sql} AS double precision)"
+
+    def middle(
+        self, node: exp.Expression, scope: _Scope, ctes: Mapping[str, _Rel], only: str
+    ) -> _X:
+        what, part, desc = _middle_parts(node)
+        x = self.value(what, scope, ctes)
+        if x.t not in {INT, DEC, DBL} or x.folded:
+            raise NotSame(f"{_middle_name(node)} of {x.t}")
+
+        def ordered(sql: str, down: bool) -> str:
+            sql = f"CASE WHEN {only} THEN {sql} END" if only else sql
+            return f"WITHIN GROUP (ORDER BY {sql}{' DESC' if down else ''})"
+
+        if x.t != DEC:
+            return _X(f"percentile_cont({part}) {ordered(self.double(x), desc)}", DBL)
+        # DuckDB keeps a DECIMAL's scale and cuts the half way figure toward zero.
+        # percentile_cont here is in double, so the two middle values are read exactly.
+        if part != 0.5 or x.scale is None:
+            raise NotSame(f"{_middle_name(node)} of exact figures")
+        low, high = (f"percentile_disc(0.5) {ordered(x.sql, down)}" for down in (False, True))
+        made = f"trunc(({low} + {high}) * 0.5, {x.scale})"
+        return _X(self.to_decimal(made, x.scale), DEC, x.scale)
 
     def to_int(self, x: _X) -> str:
         return f"CAST({x.sql} AS bigint)"
@@ -2467,6 +2499,43 @@ _AGGREGATES: tuple[type, ...] = (
     *(exp.Count, exp.CountIf, exp.Sum, exp.Avg, exp.Min, exp.Max),
     *(exp.Stddev, exp.StddevSamp, exp.StddevPop, exp.Variance, exp.VariancePop),
 )
+#: One figure from the middle of a sorted column. ``_Writer.middle``.
+_MIDDLE: tuple[type, ...] = (exp.Median, exp.PercentileCont, exp.WithinGroup)
+
+
+def _middle_name(node: exp.Expression) -> str:
+    return _named(node.this if isinstance(node, exp.WithinGroup) else node)
+
+
+def _middle_parts(node: exp.Expression) -> tuple[exp.Expression, float, bool]:
+    """(what is sorted, which part of the way through, largest first)."""
+    name = _middle_name(node)
+    desc = False
+    if isinstance(node, exp.Median):
+        _only(node, "this")
+        what, at = node.this, exp.Literal.number("0.5")
+    elif isinstance(node, exp.PercentileCont):
+        _only(node, "this", "expression")
+        what, at = node.this, node.expression
+    else:
+        _only(node, "this", "expression")
+        order = node.expression
+        if not isinstance(node.this, exp.PercentileCont) or not isinstance(order, exp.Order):
+            raise NotSame(name)
+        _only(node.this, "this")
+        _only(order, "expressions")
+        if len(order.expressions) != 1:
+            raise NotSame(f"{name} sorted by two things")
+        _only(order.expressions[0], "this", "desc", "nulls_first")
+        what, at = order.expressions[0].this, node.this.this
+        desc = bool(order.expressions[0].args.get("desc"))
+    if what is None or isinstance(what, exp.Distinct):
+        raise NotSame(f"this {name}")
+    if not isinstance(at, exp.Literal) or at.is_string or not 0 <= float(at.this) <= 1:
+        raise NotSame(f"{name} at this point")
+    return what, float(at.this), desc
+
+
 _SPREAD: Mapping[type, str] = {
     exp.Stddev: "STDDEV_SAMP",
     exp.StddevSamp: "STDDEV_SAMP",
@@ -3031,9 +3100,14 @@ def _f_aggregate(w: _Writer, n: Any, s: _Scope, c: Mapping[str, _Rel]) -> _X:
     return w.aggregate(n, s, c)
 
 
+@_form(*_MIDDLE)
+def _f_middle(w: _Writer, n: Any, s: _Scope, c: Mapping[str, _Rel]) -> _X:
+    return w.aggregate(n, s, c)
+
+
 @_form(exp.Filter)
 def _f_filter(w: _Writer, n: Any, s: _Scope, c: Mapping[str, _Rel]) -> _X:
-    if type(n.this) not in _AGGREGATES or not isinstance(n.expression, exp.Where):
+    if type(n.this) not in _AGGREGATES + _MIDDLE or not isinstance(n.expression, exp.Where):
         raise NotSame("this FILTER")
     return w.aggregate(n.this, s, c, where=n.expression.this)
 

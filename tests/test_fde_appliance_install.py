@@ -30,6 +30,21 @@ def test_image_has_the_driver_for_the_mysql_kind() -> None:
     assert re.search(r'"PyMySQL[><=]', DOCKERFILE)
 
 
+def test_image_has_the_driver_for_the_sqlserver_kind() -> None:
+    """Live DMS / guest trial must reach SQL Server without an optional extra."""
+    assert re.search(r'"pyodbc[><=]', DOCKERFILE)
+    assert "msodbcsql18" in DOCKERFILE
+    assert "ACCEPT_EULA=Y" in DOCKERFILE
+    assert "unixodbc" in DOCKERFILE
+    # Debian 13 (python:3.11-slim) signs the Microsoft repo with the 2025
+    # key; microsoft.asc is the pre-May-2025 key and apt then refuses the
+    # repo. Microsoft's config .deb installs the matching key for the OS.
+    assert "packages-microsoft-prod.deb" in DOCKERFILE
+    assert "microsoft.asc" not in DOCKERFILE
+    executor = (ROOT / "packages" / "executor" / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r'"pyodbc[><=]', executor)
+
+
 def test_image_has_what_landing_a_source_imports() -> None:
     assert re.search(r'"pyarrow[><=]', DOCKERFILE)
     executor = (ROOT / "packages" / "executor" / "pyproject.toml").read_text(encoding="utf-8")

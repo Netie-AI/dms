@@ -109,6 +109,16 @@ _AGENT_REPAIR = (
     "\n\nYour last reply was a tool call that is not valid JSON, so it did not run. "
     "Send it again as one valid JSON object."
 )
+#: The last line of an agent request. Without it a chat that ends on a tool result
+#: sometimes got a turn with no words in it.
+_YOUR_TURN = (
+    "\n\n[It is your turn: send one tool call object, "
+    "or your answer to the person in plain words.]"
+)
+_BLANK_REPAIR = (
+    "\n\n[Your last turn was empty. Send one tool call object now, "
+    "or your answer to the person in plain words.]"
+)
 
 
 def agent_mode() -> bool:
@@ -578,8 +588,30 @@ def _schema_rule(response_format: Any) -> str:
     )
 
 
+def _as_asked(calls: list[Any]) -> str:
+    """Earlier calls in the one form the rules ask for.
+
+    In another form the model copied it, and wrote its next call as text.
+    """
+    out = []
+    for call in calls:
+        fn = (call.get("function") if isinstance(call, dict) else None) or {}
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args or "{}", strict=False)
+            except json.JSONDecodeError:
+                args = {"text": args}
+        out.append({"id": call.get("id"), "name": fn.get("name"), "arguments": args or {}})
+    return json.dumps({"tool_calls": out}, ensure_ascii=False)
+
+
 def build_prompt(
-    messages: list[Any], tools: list[Any] | None, response_format: Any = None
+    messages: list[Any],
+    tools: list[Any] | None,
+    response_format: Any = None,
+    *,
+    agent: bool = False,
 ) -> str:
     parts: list[str] = []
     if tools:
@@ -596,7 +628,9 @@ def build_prompt(
             parts.append("User:\n" + _text(item.get("content")))
         elif role == "assistant":
             calls = item.get("tool_calls")
-            if calls:
+            if calls and agent:
+                parts.append("Assistant:\n" + _as_asked(calls))
+            elif calls:
                 parts.append("Assistant tool_calls:\n" + json.dumps(calls, ensure_ascii=True))
             content = _text(item.get("content"))
             if content:
@@ -622,7 +656,7 @@ def split_agent_prompt(messages: list[Any], tools: list[Any] | None) -> tuple[st
     if tools:
         rules.append(_AGENT_INSTRUCTION + "\n\nTools:\n" + json.dumps(tools, ensure_ascii=False))
     rest = [m for m in messages if not (isinstance(m, dict) and m.get("role") == "system")]
-    return "\n\n".join(r for r in rules if r), build_prompt(rest, None)
+    return "\n\n".join(r for r in rules if r), build_prompt(rest, None, agent=True) + _YOUR_TURN
 
 
 def _first_object(text: str) -> dict[str, Any] | None:
@@ -1202,6 +1236,9 @@ def run_cli(
             argv.extend(["--model", pick_model(model)])
     if resume_id:
         argv.extend(["--resume", resume_id])
+    elif backend == "claude" and system is None and os.environ.get(RESUME_ENV, "").strip() != "1":
+        # Nothing will resume this request, so its text is not kept on disk either.
+        argv.append("--no-session-persistence")
     rules_dir = None
     if system is not None and backend == "claude":
         # None of the CLI's own tools, settings, servers or saved sessions: the
@@ -1398,6 +1435,19 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             status, raw = run_cli(
                                 slot.backend,
                                 job.prompt + "\n\nAssistant:\n" + inner + _AGENT_REPAIR,
+                                config,
+                                binary=slot.target,
+                                system=job.agent_system,
+                                model=job.model,
+                            )
+                            if status == 200:
+                                inner, _sid = unwrap_cli_envelope(raw)
+                                message = parse_agent_output(inner, job.tools)
+                        if status == 200 and message is not None and _message_empty(message):
+                            LOG.info("blank_turn retry backend=%s", slot.label)
+                            status, raw = run_cli(
+                                slot.backend,
+                                job.prompt + _BLANK_REPAIR,
                                 config,
                                 binary=slot.target,
                                 system=job.agent_system,

@@ -65,6 +65,7 @@ def test_a_later_request_sees_nothing_of_an_earlier_one(
     lines = (tmp_path / "store.argv").read_text().splitlines()
     assert len({line.split()[0] for line in lines}) == 5  # one process per request
     assert not any("--resume" in line for line in lines)
+    assert all("--no-session-persistence" in line for line in lines)  # no request text left on disk
     if warm != "0":
         assert sum("--input-format" in line for line in lines) == 4  # the first one is cold
 
@@ -85,3 +86,14 @@ def test_a_warm_process_that_dies_falls_back_to_a_cold_run(
         assert said.endswith("second") and "first" not in said
     finally:
         shim.WARM.close()
+
+
+def test_a_request_that_may_be_resumed_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLI_SHIM_WARM", "0")
+    monkeypatch.setenv("CLI_SHIM_RESUME", "1")
+    config = shim.ShimConfig(claude_bin=_fake(tmp_path, monkeypatch), concurrency=1)
+    _ask(config, "code-0")
+    lines = (tmp_path / "store.argv").read_text().splitlines()
+    assert lines and not any("--no-session-persistence" in line for line in lines)
