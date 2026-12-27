@@ -1870,17 +1870,18 @@ def _language(text: str, declared: str) -> str:
     return declared if declared in _CHOSE else "en"
 
 
-def _suggested(text: str, question: str, holds: _Holds, declared: str = "") -> str:
-    """The limits the model chose for this choice, as the choice writes them."""
-    asked: set[Decimal] = set()
-    for m in _AMOUNT.finditer(question):
-        value = _amount(m.group(2))
-        if value is not None:
-            asked |= {value, value / 100} if (m.group(3) or "").strip() == "%" else {value}
+def _suggested(text: str, given: set[str], holds: _Holds, declared: str = "") -> str:
+    """The limits the model chose for this choice, as the choice writes them.
+
+    ``given`` is the figures of the question, as ``_asked`` reads them for ``_held``. A
+    number whose figures are all there came from the person, not from the model.
+    """
     said: list[str] = []
     for m in _AMOUNT.finditer(_named_away(text, holds)):
         found = _vouched(m, holds)
-        if found is None or not found.limit or found.value == 0 or found.value in asked:
+        if found is None or not found.limit or found.value == 0:
+            continue
+        if _figures_said(m.group(2)) <= given:
             continue
         unit = m.group(3) or ""
         if found.unit and not unit:
@@ -1965,7 +1966,7 @@ def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
         "message": clean(args.get("message"), shown_holds) or _UNSTATED[why],
         "readings": [text for text, _sql, _holds in kept],
         "statements": [sql for _text, sql, _holds in kept],
-        "uses": [_suggested(text, state.question, holds, declared) for text, _sql, holds in kept],
+        "uses": [_suggested(text, given, holds, declared) for text, _sql, holds in kept],
         "dropped": dropped,
         "checked": checked,
         "closest": clean(args.get("closest_question")) if why == "not_in_data" else "",
