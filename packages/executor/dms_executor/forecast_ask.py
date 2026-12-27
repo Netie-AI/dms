@@ -146,6 +146,28 @@ def history_for_forecast() -> bool:
     return enabled() and _DECLARED.get() is not None
 
 
+def history_last_year(rows: Sequence[Any] | None) -> int | None:
+    """The year of the last month in ``rows`` while a declared history's envelope is built.
+
+    None otherwise (always with the flags off). A year after it is the year the forecast
+    looks into, not one the history leaves out. Cells only; the question is never read.
+    """
+    if not history_for_forecast():
+        return None
+    from dms_executor.ml_forecast_script import month_of
+
+    declared = _DECLARED.get() or {}
+    month, year = declared.get("month_column"), declared.get("year_column")
+    found = [
+        month_of(dict(row), str(month), year)
+        for row in rows or []
+        if isinstance(row, Mapping) and month
+    ]
+    if not found or None in found:
+        return None
+    return max(ym for ym in found if ym is not None)[0]
+
+
 def enabled() -> bool:
     """Both flags are the exact digit 1."""
     return all(os.environ.get(name) == "1" for name in FLAGS)
