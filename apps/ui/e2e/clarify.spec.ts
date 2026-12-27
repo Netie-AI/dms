@@ -463,6 +463,8 @@ test.describe("NO-DEAD-END-01 Part C", () => {
 
   for (const width of [390, 1440]) {
     test(`the line fits at ${width} px and a tap target is big enough`, async ({ page }) => {
+      // The answer glides in: measure it at rest.
+      await page.emulateMedia({ reducedMotion: "reduce" });
       await page.setViewportSize({ width, height: 900 });
       await install(page, [() => REFUSED]);
       await nextAfterRefusal(page, true);
@@ -576,6 +578,8 @@ test.describe("NO-DEAD-END-01 repair: the card and the line", () => {
   });
 
   test("at 390 px every question stands one below the other, nothing cut off", async ({ page }) => {
+    // The answer glides in: measure it at rest.
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 390, height: 900 });
     await install(page, [() => REFUSED]);
     await nextAfterRefusal(page, true);
