@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 import statistics
 import time
 import zipfile
@@ -213,7 +214,10 @@ def _pdf_document(data: bytes, deadline: float | None) -> DocumentText:
             raise SkillError("document_too_many_pages")
         for number, page in enumerate(reader.pages, 1):
             _tick(deadline)
-            paras = _page_paragraphs(page)
+            if deadline is not None and _content_size(page) > _BIG_PAGE:
+                paras = _page_apart(data, number - 1, deadline)
+            else:
+                paras = _page_paragraphs(page, deadline)
             if not paras:
                 blank.append(number)
             for index, para in enumerate(paras, 1):
@@ -228,6 +232,73 @@ def _pdf_document(data: bytes, deadline: float | None) -> DocumentText:
     return DocumentText(out, count, tuple(blank) if out else ())
 
 
+#: A page whose drawing instructions are larger than this is read in a child process.
+#: The PDF reader parses a page's instructions in one call that cannot be stopped from
+#: inside, so a page of 150,000 lines would run seconds past the time limit; a child is
+#: stopped at the limit. Smaller pages are read in place, where each piece of text
+#: checks the limit.
+_BIG_PAGE = 512 * 1024
+
+
+def _content_size(page: Any) -> int:
+    """Bytes of the page's own drawing instructions, decoded. Unknown: 0."""
+    try:
+        contents = page.get("/Contents")
+        if contents is None:
+            return 0
+        found = contents.get_object()
+        streams = found if isinstance(found, list) else [found]
+        return sum(len(stream.get_object().get_data()) for stream in streams)
+    except Exception:  # noqa: BLE001 - the in-place read reports an unreadable page
+        return 0
+
+
+def _page_child(data: bytes, index: int, seconds: float, out: Any) -> None:
+    """In the child: read one page and send back its paragraphs, or the reason it failed."""
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            reader.decrypt("")
+        out.send(("ok", _page_paragraphs(reader.pages[index], time.monotonic() + seconds)))
+    except SkillError as exc:
+        out.send(("error", exc.code))
+    except Exception:  # noqa: BLE001 - one plain reason goes back to the parent
+        out.send(("error", "document_unreadable"))
+    finally:
+        out.close()
+
+
+def _page_apart(data: bytes, index: int, deadline: float) -> list[str]:
+    """One big page read in a child process that is stopped when the time is up."""
+    import multiprocessing
+
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise SkillError("document_too_slow")
+    context = multiprocessing.get_context("spawn")
+    mine, theirs = context.Pipe(duplex=False)
+    child = context.Process(target=_page_child, args=(data, index, left, theirs), daemon=True)
+    child.start()
+    theirs.close()
+    try:
+        if not mine.poll(max(deadline - time.monotonic(), 0.0)):
+            raise SkillError("document_too_slow")
+        try:
+            status, value = mine.recv()
+        except EOFError as exc:
+            raise SkillError("document_unreadable") from exc
+    finally:
+        mine.close()
+        if child.is_alive():
+            child.kill()
+        child.join(1.0)
+    if status != "ok":
+        raise SkillError(str(value))
+    return list(value)
+
+
 @dataclass
 class _Line:
     text: str
@@ -235,7 +306,7 @@ class _Line:
     size: float
 
 
-def _page_paragraphs(page: object) -> list[str]:
+def _page_paragraphs(page: object, deadline: float | None = None) -> list[str]:
     """The page's paragraphs: printed lines joined until the vertical gap says a new one.
 
     The gap is read from where each line sits on the page, not from its words, so a
@@ -245,6 +316,9 @@ def _page_paragraphs(page: object) -> list[str]:
     pieces: list[tuple[str, float | None, float]] = []
 
     def visit(text: str, cm: Any, tm: Any, _font: Any, font_size: Any) -> None:
+        # Called for each piece of text: a page of 150,000 lines stops inside the page.
+        if len(pieces) % 500 == 0:
+            _tick(deadline)
         if not text:
             return
         try:
@@ -260,7 +334,8 @@ def _page_paragraphs(page: object) -> list[str]:
         return []
     if "".join(p[0] for p in pieces) != text:
         # The positions do not line up with the text: blank-line blocks, lines joined.
-        return [" ".join(b.split()) for b in text.replace("\r", "\n").split("\n\n") if b.strip()]
+        blocks = text.replace("\r", "\n").split("\n\n")
+        return [para for block in blocks if block.strip() for para in _block_paragraphs(block)]
     lines: list[_Line] = []
     current = _Line("", None, 0.0)
     for chunk, y, size in pieces:
@@ -274,10 +349,54 @@ def _page_paragraphs(page: object) -> list[str]:
             current.text += part
     lines.append(current)
     lines = [line for line in lines if line.text.strip()]
-    return _join_lines(lines)
+    _tick(deadline)
+    return _join_lines(lines, deadline)
 
 
-def _join_lines(lines: list[_Line]) -> list[str]:
+#: A line that opens a numbered or bulleted item: ``1.``, ``2)``, ``(a)``, ``iv.``, ``•``, ``-``.
+_ITEM = re.compile(
+    r"^(?:\(?(?:\d{1,3}(?:\.\d{1,3})*|[a-zA-Z]|[ivxlcIVXLC]{1,5})[.)]|\([0-9a-zA-Z]{1,4}\)"
+    r"|[•·▪◦●○■□‣⁃*–—-])\s+\S"
+)
+
+
+def _item_kind(words: str) -> str | None:
+    """``number``, ``letter``, ``roman`` or ``bullet`` for an item line; None for any other."""
+    if not _ITEM.match(words):
+        return None
+    mark = words.split(None, 1)[0].strip("().")
+    if not mark or not mark[0].isalnum():
+        return "bullet"
+    if mark[0].isdigit():
+        return "number"
+    return "letter" if len(mark) == 1 else "roman"
+
+
+class _Items:
+    """Where a numbered or bulleted item opens a new passage.
+
+    Every item opens one, except under a lead line ending in ":": there only an item
+    of the lead's own kind does (``3.`` after ``2. Credit limits:``), and the ``a)``
+    items below it stay with it, as one rule. A lead that is not an item keeps them all.
+    """
+
+    def __init__(self) -> None:
+        self.lead = False
+        self.kind: str | None = None
+
+    def opens(self, held: str, words: str) -> bool:
+        kind = _item_kind(words)
+        if not held or kind is None:
+            return False
+        return not self.lead or kind == self.kind
+
+    def took(self, held: str, words: str, fresh: bool) -> None:
+        if fresh:
+            self.lead, self.kind = False, _item_kind(words)
+        self.lead = self.lead or held.endswith(":")
+
+
+def _join_lines(lines: list[_Line], deadline: float | None = None) -> list[str]:
     steps = [
         a.y - b.y
         for a, b in zip(lines, lines[1:], strict=False)
@@ -286,12 +405,37 @@ def _join_lines(lines: list[_Line]) -> list[str]:
     usual = statistics.median(steps) if steps else None
     paras: list[str] = []
     held = ""
+    items = _Items()
     for index, line in enumerate(lines):
+        if index % 2_000 == 0:
+            _tick(deadline)
         words = " ".join(line.text.split())
-        if index and _breaks(lines[index - 1], line, usual):
+        if held and (_breaks(lines[index - 1], line, usual) or items.opens(held, words)):
             paras.append(held)
             held = ""
+        fresh = not held
         held = _glue(held, words)
+        items.took(held, words, fresh)
+    if held:
+        paras.append(held)
+    return paras
+
+
+def _block_paragraphs(block: str) -> list[str]:
+    """One blank-line block: a new passage at each numbered or bulleted item."""
+    paras: list[str] = []
+    held = ""
+    items = _Items()
+    for raw in block.split("\n"):
+        words = " ".join(raw.split())
+        if not words:
+            continue
+        if items.opens(held, words):
+            paras.append(held)
+            held = ""
+        fresh = not held
+        held = _glue(held, words)
+        items.took(held, words, fresh)
     if held:
         paras.append(held)
     return paras
@@ -351,8 +495,7 @@ def _docx_passages(data: bytes, deadline: float | None = None) -> list[Passage]:
     paragraphs = 0
     in_table = 0
     in_paragraph = 0
-    header: list[str] | None = None
-    row = 0
+    rows: list[tuple[list[tuple[str, int]], bool]] = []
     seen = 0
     try:
         with archive.open(info) as handle:
@@ -366,7 +509,7 @@ def _docx_passages(data: bytes, deadline: float | None = None) -> list[Passage]:
                         in_table += 1
                         if in_table == 1:
                             tables += 1
-                            header, row = None, 0
+                            rows = []
                     elif tag == f"{_W}p":
                         in_paragraph += 1
                     continue
@@ -393,33 +536,29 @@ def _docx_passages(data: bytes, deadline: float | None = None) -> list[Passage]:
                     )
                     _room(out)
                 elif tag == f"{_W}tr" and in_table == 1:
-                    cells = _cells(node)
+                    rows.append((_cells(node), _marked_header(node)))
                     node.clear()
-                    row += 1
-                    if header is None:
-                        header = [c or f"column {i}" for i, c in enumerate(cells, 1)]
-                        line = " | ".join(c for c in cells if c)
-                    else:
-                        names = header + [f"column {i}" for i in range(len(header) + 1, 99)]
-                        line = " | ".join(
-                            f"{names[i]}: {cell}" for i, cell in enumerate(cells) if cell
-                        )
-                    if line:
-                        out.append(
-                            Passage(
-                                text=line,
-                                page=None,
-                                section=section,
-                                kind="table_row",
-                                table=tables,
-                                row=row,
-                            )
-                        )
-                        _room(out)
+                    if len(rows) > RULE_PASSAGES_MAX:
+                        raise SkillError("document_too_many_passages")
                 elif tag == f"{_W}tbl":
                     in_table -= 1
                     if not in_table:
                         node.clear()
+                        for row, line in enumerate(_table_lines(rows), 1):
+                            if not line:
+                                continue
+                            out.append(
+                                Passage(
+                                    text=line,
+                                    page=None,
+                                    section=section,
+                                    kind="table_row",
+                                    table=tables,
+                                    row=row,
+                                )
+                            )
+                            _room(out)
+                        rows = []
     except SkillError:
         raise
     except (ElementTree.ParseError, zipfile.BadZipFile, OSError, EOFError) as exc:
@@ -427,15 +566,92 @@ def _docx_passages(data: bytes, deadline: float | None = None) -> list[Passage]:
     return out
 
 
-def _cells(row: ElementTree.Element) -> list[str]:
-    """The cells of one row in order, also those inside a content control."""
-    out: list[str] = []
+def _cells(row: ElementTree.Element) -> list[tuple[str, int]]:
+    """The cells of one row in order, with how many grid columns each spans.
+
+    Cells inside a content control are kept. A merged cell (``gridSpan``) counts
+    as its width, so the cells after it stay under their own column.
+    """
+    out: list[tuple[str, int]] = []
     for child in row:
         if child.tag == f"{_W}tc":
-            out.append(_run_text(child))
+            out.append((_run_text(child), _span(child)))
         elif child.tag == f"{_W}sdt":
-            out.extend(_run_text(cell) for cell in child.iter(f"{_W}tc"))
+            out.extend((_run_text(cell), _span(cell)) for cell in child.iter(f"{_W}tc"))
     return out
+
+
+def _span(cell: ElementTree.Element) -> int:
+    grid = cell.find(f"{_W}tcPr/{_W}gridSpan")
+    try:
+        return max(1, min(int(grid.get(f"{_W}val") or 1), 63)) if grid is not None else 1
+    except ValueError:
+        return 1
+
+
+def _marked_header(row: ElementTree.Element) -> bool:
+    """Word marks the row as a header row (repeat at the top of each page)."""
+    mark = row.find(f"{_W}trPr/{_W}tblHeader")
+    if mark is None:
+        return False
+    return (mark.get(f"{_W}val") or "true").casefold() not in {"0", "false", "off"}
+
+
+def _has_digit(text: str) -> bool:
+    return any(ch.isdigit() for ch in text)
+
+
+def _names_row(rows: list[tuple[list[tuple[str, int]], bool]]) -> bool:
+    """The first row names the columns: Word marks it, or it is clearly names.
+
+    Clearly names: two rows or more, every first-row cell has text, no digit, and
+    no two are the same, and some column it names holds a figure in every later
+    row that fills it. A cover table (``Factory | Penang plant``) and a two-column
+    list (``Refunds | RM 500``) are kept as they are.
+    """
+    if not rows:
+        return False
+    if rows[0][1]:
+        return True
+    first = [text for text, _span in rows[0][0]]
+    if len(rows) < 2 or len(first) < 2 or not all(first):
+        return False
+    if any(_has_digit(t) for t in first) or len({t.casefold() for t in first}) != len(first):
+        return False
+    later = [_by_column(cells) for cells, _mark in rows[1:]]
+    for column in _by_column(rows[0][0]):
+        filled = [row[column] for row in later if row.get(column)]
+        if filled and all(_has_digit(text) for text in filled):
+            return True
+    return False
+
+
+def _by_column(cells: list[tuple[str, int]]) -> dict[int, str]:
+    """Each cell's text at the grid column it starts in."""
+    out: dict[int, str] = {}
+    at = 0
+    for text, span in cells:
+        out[at] = text
+        at += span
+    return out
+
+
+def _table_lines(rows: list[tuple[list[tuple[str, int]], bool]]) -> list[str]:
+    """One line per row. ``column: value`` only under a row that names the columns."""
+    if not _names_row(rows):
+        return [" | ".join(text for text, _span in cells if text) for cells, _mark in rows]
+    names = {at: text or f"column {at + 1}" for at, text in _by_column(rows[0][0]).items()}
+    lines = [" | ".join(text for text, _span in rows[0][0] if text)]
+    for cells, _mark in rows[1:]:
+        parts = []
+        for at, text in _by_column(cells).items():
+            if not text:
+                continue
+            # A cell under no named column (past the header, or mid-merge) keeps its place.
+            name = names.get(at) or f"column {at + 1}"
+            parts.append(f"{name}: {text}")
+        lines.append(" | ".join(parts))
+    return lines
 
 
 def _run_text(node: ElementTree.Element) -> str:
