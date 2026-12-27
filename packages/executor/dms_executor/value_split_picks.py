@@ -55,6 +55,7 @@ from dms_executor.stated_values import (
     _quoted,
     _resolve,
     _scan,
+    _sql_dialect,
     _string_conjunct,
     column_classed_personal,
 )
@@ -210,7 +211,8 @@ def _one_split(
         str(r[0])
         for r in con.execute(
             f"SELECT DISTINCT CAST({ident} AS VARCHAR) FROM {rel} "
-            f"WHERE ({_on_base(node, named[0])}) AND CAST({ident} AS VARCHAR) IN ({marks})",
+            f"WHERE ({_on_base(node, named[0], dialect=_sql_dialect(con))}) "
+            f"AND CAST({ident} AS VARCHAR) IN ({marks})",
             members,
         ).fetchall()
     }

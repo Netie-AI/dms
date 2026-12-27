@@ -34,10 +34,6 @@ from test_plain_path_01 import _answer, _quantities
 
 #: Sentences the rule still gets wrong, and why. Each is in the PR body too.
 EXCEPTIONS = {
-    "July 2026 sales were about RM 250k.": (
-        "250k is not read as a number by the digit scan on any branch (NUMBER_LITERAL "
-        "stops at a letter); main refused this only for its year. Logged in BUGS.md."
-    ),
     "In July 2026 units were sold.": (
         "with a plain space 'July 2026' is how the month is written; telling 'July 2026 "
         "units' from 'July 2026 sales' would need a list of counted words. Only a count "
@@ -109,6 +105,32 @@ def test_our_own_sentences(case: Case) -> None:
 # ------------------------------------------------------ the findings, one by one
 def _first(text: str, table: str = "months", form: str = "datetime") -> str | None:
     return first_unbacked_literal(text, rows(table, form), QUESTIONS[table])
+
+
+def test_a_suffixed_amount_not_in_the_rows_is_refused() -> None:
+    assert _first("July 2026 sales were about RM 250k.") == "250k"
+
+
+def test_a_suffixed_amount_the_rows_hold_is_backed() -> None:
+    held = [{"month": "2026-07-01", "total_sales": 250_000}]
+    assert (
+        first_unbacked_literal(
+            "July 2026 sales were about RM 250k.",
+            held,
+            "What were July 2026 sales?",
+        )
+        is None
+    )
+
+
+def test_a_1_2m_suffixed_amount_the_rows_hold_is_backed() -> None:
+    held = [{"month": "2026-07-01", "total_sales": 1_200_000}]
+    assert first_unbacked_literal("Sales were 1.2m.", held, "What were sales?") is None
+
+
+def test_an_unread_numeric_suffix_is_refused() -> None:
+    held = [{"month": "2026-07-01", "total_sales": 250}]
+    assert first_unbacked_literal("Sales were 250xyz.", held, "What were sales?") == "250xyz"
 
 
 @pytest.mark.parametrize("form", FORMS)

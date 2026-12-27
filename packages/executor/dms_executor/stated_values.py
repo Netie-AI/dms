@@ -42,11 +42,12 @@ from __future__ import annotations
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import sqlglot
 from cortex_client.qualifiers import KIND_NAMED_FILTER, qualifier_reason
@@ -672,13 +673,14 @@ def _collisions(con: Any, warehouse: Path, rel: str, ident: str) -> dict[str, tu
         return hit
     text = f"CAST({ident} AS VARCHAR)"
     if isinstance(con, sqlite3.Connection):
-        rows = [
-            (value, None)
+        values = [
+            value
             for (value,) in con.execute(
                 f"SELECT DISTINCT {text} FROM {rel} "
                 f"WHERE {ident} IS NOT NULL LIMIT {_SPELLINGS_INDEXED + 1}"
             ).fetchall()
         ]
+        rows = _bool_casts(values)
     else:
         rows = con.execute(
             f"SELECT DISTINCT {text}, TRY_CAST({text} AS BOOLEAN) FROM {rel} "
@@ -697,6 +699,29 @@ def _collisions(con: Any, warehouse: Path, rel: str, ident: str) -> dict[str, tu
         _COLLISIONS.clear()
     _COLLISIONS[key] = out
     return out
+
+
+def _bool_casts(values: Sequence[Any]) -> list[tuple[Any, Any]]:
+    """``(value, TRY_CAST AS BOOLEAN)`` from in-memory DuckDB, same as the lake path.
+
+    SQLite ``CAST AS BOOLEAN`` is a different function; using it here would let a
+    flag column pass on sqlite and split on DuckDB (F-TBD-120).
+    """
+    import duckdb
+
+    texts = [None if v is None else str(v) for v in values]
+    if not texts:
+        return []
+    duck = duckdb.connect(":memory:")
+    try:
+        return list(
+            duck.execute(
+                "SELECT v, TRY_CAST(v AS BOOLEAN) FROM (SELECT unnest(?::VARCHAR[]) AS v)",
+                [texts],
+            ).fetchall()
+        )
+    finally:
+        duck.close()
 
 
 def _quoted(values: Iterable[str]) -> str:
@@ -1109,7 +1134,9 @@ def _open_value_con(warehouse: Path, dialect: str | None) -> Any:
     write ``/.duckdb`` for INSTALL. Both gaps end in ``I could not check``.
     """
     if _sqlite_warehouse(warehouse, dialect):
-        return sqlite3.connect(f"file:{warehouse}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{quote(str(warehouse))}?mode=ro", uri=True)
+        con.execute("PRAGMA query_only = ON")
+        return con
     return connect_serving(warehouse)
 
 
@@ -1706,7 +1733,7 @@ def _scan(
             # F-TBD-116: every value is stored; does the whole condition select some
             # spellings of one stored value but not the others? A list is one selection.
             ident = quote_ident(named[0])
-            whole = _on_base(node, named[0])
+            whole = _on_base(node, named[0], dialect=_sql_dialect(con))
             if (rel, ident, whole) in split_seen:
                 continue
             split_seen.add((rel, ident, whole))

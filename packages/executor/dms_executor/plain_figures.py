@@ -2224,6 +2224,40 @@ def summary_stat_figures(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
     return out
 
 
+#: Figure-check scan only. SI-style k/m/b on an amount; any other letter suffix is unread.
+#: Shared ``NUMBER_LITERAL`` in ``pii.py`` is unchanged.
+_FIGURE_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_.])"
+    r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
+    r"([A-Za-z]+)?"
+    r"(?![A-Za-z0-9_]|\.\d)"
+)
+_FIGURE_SCALE = {
+    "k": Decimal(1_000),
+    "m": Decimal(1_000_000),
+    "b": Decimal(1_000_000_000),
+}
+
+
+def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int]]:
+    """Numeric literals plus optional k/m/b. ``None`` value: unread suffix, refuse it."""
+    out: list[tuple[str, Decimal | None, int, int]] = []
+    for match in _FIGURE_TOKEN.finditer(text or ""):
+        digits, suffix = match.group(1), match.group(2) or ""
+        parsed = _number(digits)
+        if parsed is None:
+            out.append((match.group(0), None, match.start(), match.end()))
+            continue
+        if suffix:
+            scale = _FIGURE_SCALE.get(suffix.casefold())
+            if scale is None:
+                out.append((match.group(0), None, match.start(), match.end()))
+                continue
+            parsed = parsed * scale
+        out.append((match.group(0), parsed, match.start(), match.end()))
+    return out
+
+
 def first_unbacked_literal(
     text: str,
     rows: Sequence[Mapping[str, Any]],
@@ -2232,8 +2266,6 @@ def first_unbacked_literal(
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> str | None:
     """First numeric literal in ``text`` not supported by rows, stats, or question."""
-    from dms_core.pii import NUMBER_LITERAL
-
     string_source = [*rows, *(masked_rows or ())]
     stat_figs = summary_stat_figures(rows)
     pct_figs = derived_percent_figures(rows)
@@ -2244,20 +2276,18 @@ def first_unbacked_literal(
     scanned = _space_currency(stripped, string_source)
     pending: list[tuple[str, Decimal, int, int]] = []
     seen_spans: set[int] = set()
-    for match in NUMBER_LITERAL.finditer(scanned):
-        raw = match.group(0)
-        parsed = _number(raw)
+    for raw, parsed, start, end in _figure_tokens(scanned):
         if parsed is None:
             return raw
         if "." not in raw and parsed in stat_figs:
             continue
-        after = scanned[match.end() : match.end() + 2].lstrip()
+        after = scanned[end : end + 2].lstrip()
         if "." not in raw and after.startswith("%") and pct_figs and _matches_percent(
             parsed, pct_figs
         ):
             continue
-        pending.append((raw, parsed, match.start(), match.end()))
-        seen_spans.add(match.start())
+        pending.append((raw, parsed, start, end))
+        seen_spans.add(start)
     for year in date_years:
         try:
             y = int(year)

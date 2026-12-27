@@ -69,6 +69,8 @@ RUN set -eu; \
     apt-get update; \
     ACCEPT_EULA=Y apt-get install -y --no-install-recommends \
         msodbcsql18 unixodbc libgssapi-krb5-2; \
+    apt-get purge -y --auto-remove curl; \
+    rm -rf /var/lib/apt/lists/*; \
     lib="$(find /opt/microsoft /usr -name 'libmsodbcsql*.so*' -type f 2>/dev/null | head -n 1)"; \
     if [ -z "${lib}" ]; then \
       echo "msodbcsql shared library not found after install" >&2; \
@@ -78,9 +80,7 @@ RUN set -eu; \
       echo "msodbcsql has unresolved shared libraries" >&2; \
       ldd "${lib}" >&2; \
       exit 1; \
-    fi; \
-    apt-get purge -y --auto-remove curl; \
-    rm -rf /var/lib/apt/lists/*
+    fi
 
 # opentelemetry-api<1.46: same bound and reason as pyproject.toml (this image never installs the root project).
 # pyodbc: SQL Server / Azure SQL (needs msodbcsql18 above). Same reason as

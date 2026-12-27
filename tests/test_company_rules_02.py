@@ -20,6 +20,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from collections.abc import Iterator
@@ -271,7 +272,7 @@ def _big_docx(megabytes: int) -> bytes:
     return out.getvalue()
 
 
-def test_while_a_20_mb_file_is_read_another_request_is_answered_in_under_a_second(
+def test_while_a_20_mb_file_is_read_another_request_is_answered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import httpx
@@ -281,19 +282,20 @@ def test_while_a_20_mb_file_is_read_another_request_is_answered_in_under_a_secon
     get_settings.cache_clear()
     monkeypatch.setattr("dms_api.routes.studio_rules.compliance_gate", _allow)
 
-    busy: list[float] = []
+    entered = threading.Event()
+    release = threading.Event()
 
-    def slow_model(passages: list[dict[str, Any]]) -> Any:
-        busy.append(time.perf_counter())
-        time.sleep(3.0)  # a model that takes 3 s to pick the rule lines
+    def blocked_model(passages: list[dict[str, Any]]) -> Any:
+        entered.set()
+        assert release.wait(timeout=60), "features request never released the upload"
         return {"rules": [{"passage": 1, "quote": RULE_LINE}]}
 
-    monkeypatch.setattr(company_rules, "_default_extractor", lambda: slow_model)
+    monkeypatch.setattr(company_rules, "_default_extractor", lambda: blocked_model)
     data = _big_docx(20)
     assert len(data) > 20_000_000
     app = create_app()
 
-    async def run() -> tuple[Any, Any, float]:
+    async def run() -> tuple[Any, Any, bool]:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://dms") as client:
             upload = asyncio.create_task(
@@ -304,17 +306,16 @@ def test_while_a_20_mb_file_is_read_another_request_is_answered_in_under_a_secon
                     timeout=60,
                 )
             )
-            # Wait until the upload is inside the model call. A frozen server only
-            # gets here once that call has ended.
-            while not busy and not upload.done():
-                await asyncio.sleep(0.02)
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, entered.wait)
             other = await client.get("/v1/features", timeout=60)
-            waited = time.perf_counter() - busy[0]
-            return await upload, other, waited
+            still_reading = not upload.done()
+            release.set()
+            return await upload, other, still_reading
 
-    up, other, waited = asyncio.run(run())
+    up, other, still_reading = asyncio.run(run())
     assert other.status_code == 200
-    assert waited < 1.0, f"another request waited {waited:.2f} s behind the upload"
+    assert still_reading, "the features request waited until the upload finished"
     assert up.status_code == 200, up.text
     assert up.json()["message"] == "big.docx version 1: 1 proposed rule waits for a steward."
 
@@ -358,7 +359,9 @@ def test_a_file_over_each_limit_is_refused_with_its_own_sentence(
     assert list_rules(space_id="space-limits", include_ended=True)["rules"] == []
 
 
-def test_a_word_file_that_unpacks_to_millions_of_paragraphs_stops_early() -> None:
+def test_a_word_file_that_unpacks_to_millions_of_paragraphs_stops_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """179 KB that unpacks to 1.85 million passages took 101 s and 1.1 GB to read."""
     para = "<w:p><w:r><w:t>x</w:t></w:r></w:p>"
     xml = (
@@ -372,11 +375,20 @@ def test_a_word_file_that_unpacks_to_millions_of_paragraphs_stops_early() -> Non
         archive.writestr("word/document.xml", xml)
     data = out.getvalue()
     assert len(data) < 500_000
-    started = time.perf_counter()
+    seen: list[int] = []
+    real = documents._room
+
+    def counting(passages: list[Any]) -> None:
+        seen.append(len(passages))
+        real(passages)
+
+    monkeypatch.setattr(documents, "_room", counting)
     with pytest.raises(RuleDocError) as caught:
         _propose("bomb.docx", data)
     assert caught.value.code == "document_too_many_passages"
-    assert time.perf_counter() - started < 5.0
+    assert seen
+    assert seen[-1] == documents.RULE_PASSAGES_MAX + 1
+    assert max(seen) == documents.RULE_PASSAGES_MAX + 1
 
 
 def _propose(name: str, data: bytes, **kw: Any) -> dict[str, Any]:
