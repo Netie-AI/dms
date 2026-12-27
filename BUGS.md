@@ -12,3 +12,5 @@ three open lines, or one that came back, becomes one GitHub issue and one fix at
 No security holes, keys or customer data here. Keep fixed lines: they show a cause coming back.
 What is due: `python D:\Netie\scripts\bug_log.py --repo .`
 
+- [open] 2026-12-27 tests/test_plain_path_01.py:683 | wall-clock | `elapsed < 5.0` fails on a loaded shared host (5.7 s on unchanged main, 8.7 s in a 38 min run); a timing bound in a unit test
+
