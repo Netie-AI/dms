@@ -148,7 +148,7 @@ def oidc_start(
     redirect_uri: str = Query(min_length=8, max_length=2048),
 ) -> RedirectResponse:
     try:
-        url, state = begin_oidc(provider, redirect_uri)
+        url, state = begin_oidc(provider, redirect_uri, request)
     except AuthError as exc:
         _raise(exc)
     response = RedirectResponse(url, status_code=302)

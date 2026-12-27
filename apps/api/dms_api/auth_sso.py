@@ -13,12 +13,15 @@ service bearer keeps the deployment steward's calls.
 OIDC providers are Google, Microsoft Entra, and a generic Okta issuer.
 Client secrets come from ``DMS_OIDC_<PROVIDER>_CLIENT_SECRET`` or an OpenVault
 ``cred_ref`` (``load_vault_secret``). Nothing here has a default secret.
-Authorize uses PKCE S256, ``state``, and ``nonce``. Redirect URIs are checked
-before they are sent to the IdP.
+Authorize uses PKCE S256, ``state``, and ``nonce``. The callback requires the
+HttpOnly ``dms_oidc_state`` cookie. Redirect URIs are the allowlist when
+``DMS_OIDC_REDIRECT_URIS`` is set, else only this request's same-origin
+callback.
 
 Guest demo (``DMS_GUEST_DEMO_ENABLED=1``, off otherwise) mints a short-lived
-viewer session pinned to ``DMS_GUEST_DEMO_SPACE_ID``. It cannot open another
-Space, admin, gov, connect, or key routes.
+viewer session pinned to ``DMS_GUEST_DEMO_SPACE_ID``. Each call gets its own
+ephemeral user. It cannot open another Space, admin, gov, connect, audit,
+export, or key routes.
 """
 
 from __future__ import annotations
@@ -63,7 +66,6 @@ _GUEST_TTL_S = 30 * 60
 _STATE_TTL_S = 10 * 60
 _MAX_STATES = 1000
 _TOKEN_MAX = 16_000
-_GUEST_EMAIL = "guest-demo@invalid"
 _GUEST_DENIED_PREFIXES = (
     "/v1/admin",
     "/v1/gov",
@@ -74,7 +76,9 @@ _GUEST_DENIED_PREFIXES = (
     "/v1/ready",
     "/keys",
     "/v1/keys",
+    "/v1/audit",
 )
+_GUEST_DENIED_STARTS = ("/v1/chat/export",)
 
 _ROLE_RANK = {"viewer": 0, "analyst": 1, "steward": 2, "admin": 3}
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -195,7 +199,9 @@ def guest_demo_space_id() -> str | None:
 
 def guest_path_forbidden(path: str) -> bool:
     """True when a guest demo session must not call ``path``."""
-    return any(path == prefix or path.startswith(prefix + "/") for prefix in _GUEST_DENIED_PREFIXES)
+    if any(path == prefix or path.startswith(prefix + "/") for prefix in _GUEST_DENIED_PREFIXES):
+        return True
+    return any(path == prefix or path.startswith(prefix) for prefix in _GUEST_DENIED_STARTS)
 
 
 def open_to_the_network(argv: Sequence[str]) -> bool:
@@ -650,9 +656,35 @@ def _https_issuer(url: str) -> bool:
     return True
 
 
-def _redirect_ok(url: str) -> bool:
+def _origin_port(scheme: str, port: int | None) -> int:
+    if port is not None:
+        return port
+    return 443 if scheme == "https" else 80
+
+
+def _request_origin(request: Request) -> tuple[str, str, int]:
+    """Scheme, host, port of this request. ``X-Forwarded-Proto: https`` upgrades scheme."""
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0]
+    forwarded = forwarded.strip().lower()
+    if request.url.scheme == "https" or forwarded == "https":
+        scheme = "https"
+    else:
+        scheme = request.url.scheme or "http"
+    host = (request.url.hostname or "").lower()
+    return scheme, host, _origin_port(scheme, request.url.port)
+
+
+def _callback_path_ok(path: str, provider: str) -> bool:
+    key = provider.strip().lower()
+    if key not in OIDC_PROVIDERS:
+        return False
+    suffix = f"/v1/auth/oidc/{key}/callback"
+    return path == suffix or path == f"/api{suffix}"
+
+
+def _redirect_ok(url: str, *, request: Request, provider: str) -> bool:
     parts = urlsplit(url)
-    if parts.username or parts.password:
+    if parts.username or parts.password or parts.query or parts.fragment:
         return False
     allow = [
         item.strip()
@@ -661,9 +693,16 @@ def _redirect_ok(url: str) -> bool:
     ]
     if allow:
         return url in allow
-    if parts.scheme == "https" and parts.hostname:
-        return True
-    return parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost"}
+    if not parts.scheme or not parts.hostname:
+        return False
+    got = (
+        parts.scheme.lower(),
+        (parts.hostname or "").lower(),
+        _origin_port(parts.scheme, parts.port),
+    )
+    if got != _request_origin(request):
+        return False
+    return _callback_path_ok(parts.path, provider)
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -675,11 +714,15 @@ def _pkce_pair() -> tuple[str, str]:
 
 
 def session_cookie_secure(request: Request) -> bool:
-    """Secure cookies on HTTPS, including a reverse-proxy / trycloudflare hop."""
+    """Secure on HTTPS, including a reverse-proxy / trycloudflare hop.
+
+    ``X-Forwarded-Proto: http`` cannot strip Secure from an HTTPS request.
+    Secure is off only for plain HTTP with no https proxy hop.
+    """
+    if request.url.scheme == "https":
+        return True
     forwarded = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
-    if forwarded:
-        return forwarded == "https"
-    return request.url.scheme == "https"
+    return forwarded == "https"
 
 
 def attach_session_cookie(
@@ -844,7 +887,7 @@ def _trim_states() -> None:
         _states.pop(next(iter(_states)))
 
 
-def begin_oidc(provider: str, redirect_uri: str) -> tuple[str, str]:
+def begin_oidc(provider: str, redirect_uri: str, request: Request) -> tuple[str, str]:
     """Return ``(authorize_url, state)``. ``state`` is also set as an HttpOnly cookie."""
     cfg = provider_config(provider)
     if cfg is None:
@@ -853,7 +896,7 @@ def begin_oidc(provider: str, redirect_uri: str) -> tuple[str, str]:
             404,
             extra={"missing": provider_missing(provider)},
         )
-    if not _redirect_ok(redirect_uri):
+    if not _redirect_ok(redirect_uri, request=request, provider=provider):
         raise AuthError("oidc_redirect_rejected", 400)
     _trim_states()
     state = secrets.token_urlsafe(24)
@@ -1083,12 +1126,13 @@ def finish_oidc(
     state: str,
     cookie_state: str | None = None,
 ) -> dict[str, str]:
-    if cookie_state:
-        if not state or not hmac.compare_digest(cookie_state, state):
-            raise AuthError("oidc_state_rejected")
+    if not cookie_state or not state:
+        raise AuthError("oidc_state_rejected", 400)
+    if not hmac.compare_digest(cookie_state, state):
+        raise AuthError("oidc_state_rejected", 400)
     saved = _states.pop(state, None)
     if saved is None or saved.provider != provider or saved.expires <= _now():
-        raise AuthError("oidc_state_rejected")
+        raise AuthError("oidc_state_rejected", 400)
     if not code:
         raise AuthError("oidc_token_rejected")
     if not saved.code_verifier:
@@ -1144,7 +1188,8 @@ def issue_guest_demo(*, space_id: str, tenant_id: str) -> dict[str, str]:
         raise AuthError("guest_demo_space_unconfigured", 404)
     if tenant_id not in _tenants:
         provision_tenant(tenant_id, "Guest demo")
-    user = _upsert_sso(_GUEST_EMAIL, tenant_id, "viewer")
+    email = f"guest-demo-{secrets.token_urlsafe(16)}@invalid"
+    user = _upsert_sso(email, tenant_id, "viewer")
     return _issue(user, tenant_id, "viewer", guest_demo=True, space_id=space_id)
 
 

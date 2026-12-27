@@ -436,10 +436,12 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
     import dms_api.auth_sso as auth
 
     auth.set_secret_loader(lambda ref: _SECRET)
-    redirect = "http://127.0.0.1:9/cb"
+    def _cb(name: str) -> str:
+        return f"http://testserver/v1/auth/oidc/{name}/callback"
+
     entra = sso.get(
         "/v1/auth/oidc/entra/start",
-        params={"redirect_uri": redirect},
+        params={"redirect_uri": _cb("entra")},
         follow_redirects=False,
     )
     assert entra.status_code == 302
@@ -448,7 +450,7 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
     assert _SECRET not in entra.headers["location"]
     okta = sso.get(
         "/v1/auth/oidc/okta/start",
-        params={"redirect_uri": redirect},
+        params={"redirect_uri": _cb("okta")},
         follow_redirects=False,
     )
     assert okta.headers["location"].startswith(
@@ -458,7 +460,7 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
 
     start = sso.get(
         "/v1/auth/oidc/google/start",
-        params={"redirect_uri": redirect},
+        params={"redirect_uri": _cb("google")},
         follow_redirects=False,
     )
     assert start.status_code == 302

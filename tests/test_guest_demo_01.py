@@ -287,7 +287,7 @@ def test_oidc_env_secret_without_cred_ref(sso: TestClient, monkeypatch: pytest.M
     monkeypatch.delenv("DMS_OIDC_GOOGLE_CRED_REF", raising=False)
     start = sso.get(
         "/v1/auth/oidc/google/start",
-        params={"redirect_uri": "https://demo.trycloudflare.com/api/v1/auth/oidc/google/callback"},
+        params={"redirect_uri": "http://testserver/api/v1/auth/oidc/google/callback"},
         follow_redirects=False,
     )
     assert start.status_code == 302, start.text
@@ -350,3 +350,127 @@ def test_guest_cannot_use_a_steward_token_shape(guest: TestClient) -> None:
     # The steward token still reaches admin the way it did (closed to people, not guest).
     steward_hit = guest.get("/v1/admin/overview", headers=_auth(steward))
     assert _code(steward_hit) != "guest_demo_forbidden"
+
+
+def test_oidc_callback_without_state_cookie_is_rejected(
+    sso: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    monkeypatch.setenv("DMS_OIDC_GOOGLE_CLIENT_ID", "unit-test-client")
+    monkeypatch.setenv("DMS_OIDC_GOOGLE_CLIENT_SECRET", _SECRET)
+    start = sso.get(
+        "/v1/auth/oidc/google/start",
+        params={"redirect_uri": "http://testserver/v1/auth/oidc/google/callback"},
+        follow_redirects=False,
+    )
+    assert start.status_code == 302, start.text
+    state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+    sso.cookies.clear()
+    refused = sso.get(
+        "/v1/auth/oidc/google/callback",
+        params={"code": "unit-code", "state": state},
+    )
+    assert refused.status_code in {400, 403}
+    assert _code(refused) == "oidc_state_rejected"
+    assert _SECRET not in refused.text
+
+
+def test_oidc_redirect_refuses_evil_https_when_allowlist_unset(
+    sso: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DMS_OIDC_GOOGLE_CLIENT_ID", "unit-test-client")
+    monkeypatch.setenv("DMS_OIDC_GOOGLE_CLIENT_SECRET", _SECRET)
+    monkeypatch.delenv("DMS_OIDC_REDIRECT_URIS", raising=False)
+    stolen = sso.get(
+        "/v1/auth/oidc/google/start",
+        params={"redirect_uri": "https://evil.example/steal"},
+        follow_redirects=False,
+    )
+    assert stolen.status_code == 400
+    assert _code(stolen) == "oidc_redirect_rejected"
+    same = sso.get(
+        "/v1/auth/oidc/google/start",
+        params={"redirect_uri": "http://testserver/v1/auth/oidc/google/callback"},
+        follow_redirects=False,
+    )
+    assert same.status_code == 302
+
+
+def test_https_keeps_secure_cookie_when_forwarded_proto_is_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DMS_SSO", "1")
+    monkeypatch.setenv("DMS_GUEST_DEMO_ENABLED", "1")
+    monkeypatch.setenv("DMS_GUEST_DEMO_SPACE_ID", _FINANCE)
+    monkeypatch.setenv("DMS_TENANT_ID", _TENANT)
+    reset_for_tests()
+    from dms_api.app import create_app
+    from dms_api.auth_sso import provision_tenant
+
+    provision_tenant(_TENANT, "Demo")
+    _allow_login(monkeypatch)
+    with TestClient(create_app(), base_url="https://demo.trycloudflare.com") as client:
+        res = client.post(
+            "/v1/auth/guest-demo",
+            headers={"x-forwarded-proto": "http"},
+        )
+        assert res.status_code == 200, res.text
+        cookie = res.headers.get("set-cookie", "")
+        assert "Secure" in cookie
+        assert "HttpOnly" in cookie
+    reset_for_tests()
+
+
+def test_guest_sessions_do_not_share_user_or_history(guest: TestClient) -> None:
+    from dms_api.auth_sso import bind_principal, principal_for_token, reset_principal
+    from dms_api.space_access import note_issued
+    from dms_core.request_owner import owner_key
+
+    first = guest.post("/v1/auth/guest-demo")
+    second = guest.post("/v1/auth/guest-demo")
+    assert first.status_code == 200 and second.status_code == 200
+    one = first.json()
+    two = second.json()
+    assert one["user_id"] != two["user_id"]
+    assert one["token"] != two["token"]
+    me1 = guest.get("/v1/auth/me", headers=_auth(one["token"])).json()
+    me2 = guest.get("/v1/auth/me", headers=_auth(two["token"])).json()
+    assert me1["email"] != me2["email"]
+    assert me1["email"].startswith("guest-demo-") and me1["email"].endswith("@invalid")
+    assert me2["email"].startswith("guest-demo-") and me2["email"].endswith("@invalid")
+    key1 = owner_key(me1["tenant_id"], me1["user_id"])
+    key2 = owner_key(me2["tenant_id"], me2["user_id"])
+    assert key1 and key2 and key1 != key2
+
+    from dms_api.space_access import _issued_space
+
+    p1 = principal_for_token(one["token"])
+    p2 = principal_for_token(two["token"])
+    assert p1 is not None and p2 is not None
+    token_id = "guest-1-history-token"
+    handle = bind_principal(p1)
+    try:
+        note_issued({"drillthrough_token": token_id}, _FINANCE)
+        assert _issued_space(token_id) == _FINANCE
+    finally:
+        reset_principal(handle)
+    handle = bind_principal(p2)
+    try:
+        assert _issued_space(token_id) is None
+    finally:
+        reset_principal(handle)
+
+
+def test_guest_cannot_export_audit_or_chat(guest: TestClient) -> None:
+    token = _guest_token(guest)
+    headers = _auth(token)
+    audit = guest.get("/v1/audit/export", headers=headers)
+    assert audit.status_code == 403, audit.text
+    assert _code(audit) == "guest_demo_forbidden"
+    xlsx = guest.post("/v1/chat/export.xlsx", headers=headers, json={"envelope": {}})
+    assert xlsx.status_code == 403, xlsx.text
+    assert _code(xlsx) == "guest_demo_forbidden"
+    bi = guest.post("/v1/chat/export.bi", headers=headers, json={"envelope": {}})
+    assert bi.status_code == 403
+    assert _code(bi) == "guest_demo_forbidden"
