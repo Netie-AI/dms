@@ -264,11 +264,6 @@ FORECAST_STEPS = (
     "forecast",
 )
 #: What the person reads when a forecast is refused or fails: what happened, what to do.
-#: How a sentence names each baseline of ``ml_forecast_script``.
-_BASELINE_SAY = {
-    "same_month_last_year": "the same month last year",
-    "last_month_value": "last month's value",
-}
 _FORECAST_SAY = {
     "flag_off": "Forecasts are switched off here. Ask an administrator to turn them on.",
     "warehouse_missing": "The data for this Space is not loaded. Load it and ask again.",
@@ -360,6 +355,8 @@ def start_forecast(
         "input_rows": [],
         "output": None,
         "sentence": None,
+        "range_sentence": None,
+        "sure": [],
         "rows": [],
         "model_rows": [],
         "notes": [],
@@ -774,42 +771,34 @@ def _pay_withheld(
 
 def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
     """One sentence with the figures, written from the script output. No model writes it."""
+    from dms_executor.ml_forecast_script import GUESS_SAY
+
     status = output.get("status")
     reason = str(output.get("reason") or "")
     detail = output.get("refused_detail") or {}
     held = output.get("held_out") or {}
     months = list(held.get("months") or [])
-    window = f"{months[0]} to {months[-1]}" if months else ""
+    window = say_span(months[0], months[-1]) if months else ""
     models = {m["name"]: m for m in output.get("models") or []}
     names = list(output.get("baselines") or [output.get("baseline")])
     bases = [
         (
-            _BASELINE_SAY.get(str(name), str(name).replace("_", " ")),
+            GUESS_SAY.get(str(name), str(name).replace("_", " ")),
             models[str(name)].get("held_out_miss"),
         )
         for name in names
         if str(name) in models
     ]
-    against = _join([f"{_fmt(miss)} for {said}" for said, miss in bases])
     if status == "forecast":
         points = output.get("forecast") or []
-        winner = models.get(str(output.get("winner")), {})
-        values = _join([_fmt(p["value"]) for p in points])
-        span = points[0]["month"]
-        if len(points) > 1:
-            span = f"{span} to {points[-1]['month']}"
-        return (
-            f"Forecast of {value_label} for {span}: {values}, from "
-            f"{str(winner.get('label') or '').lower()}, which missed "
-            f"{_fmt(winner.get('held_out_miss'))} on average on the held-out months {window} "
-            f"against {against}."
-        )
+        values = _by_month([(_about(p["value"]), p["month"]) for p in points])
+        return f"{_subject(value_label)} likely to be about {values}."
     if status == "no_better_than_baseline":
-        missed = _join([f"{said} missed {_fmt(miss)}" for said, miss in bases])
-        simple = "simple baselines" if len(bases) > 1 else "simple baseline"
+        missed = _join([f"{said} was off by {_fmt(miss)}" for said, miss in bases])
+        simple = "simple guesses" if len(bases) > 1 else "simple guess"
         return (
-            f"No model beat the {simple} on the held-out months {window} "
-            f"({missed} on average), so no forecast line is drawn." + season_hint(output)
+            f"No model was less off than the {simple} on the months used to test it, "
+            f"{window} ({missed} on average), so no forecast line is drawn." + season_hint(output)
         )
     if reason == "too_short":
         full = int(detail.get("full_months") or 0)
@@ -820,7 +809,7 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
             "of the year could be tried as well."
         )
     if reason == "gaps":
-        missing = ", ".join(str(m) for m in detail.get("missing") or [])
+        missing = ", ".join(say_month(m) for m in detail.get("missing") or [])
         count = int(detail.get("missing_count") or 0)
         return (
             f"The history has {_months(count, 'missing month')} ({missing}), "
@@ -841,7 +830,8 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
         if detail.get("without_it") == "moved":
             return (
                 f"{head}, and with it set to the usual level the forecast for "
-                f"{detail.get('moved_month')} moves by {_whole(detail.get('moved_by'))}, more "
+                f"{say_month(detail.get('moved_month'))} moves by "
+                f"{_whole(detail.get('moved_by'))}, more "
                 f"than its range of {_whole(detail.get('range'))}, so no forecast line is drawn. "
                 "Check that month in the data, then ask again." + season_hint(output)
             )
@@ -868,18 +858,84 @@ def season_hint(output: dict[str, Any]) -> str:
     )
 
 
-_MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-
-
 def say_month(label: Any, *, year: bool = True) -> str:
     """``2025-01`` as a person reads it: ``Jan 2025``, or ``Jan`` with ``year`` False."""
+    from dms_executor import ml_forecast_script
+
+    return ml_forecast_script.say_month(label, year=year)
+
+
+def say_span(first: Any, last: Any) -> str:
+    """Two months as a span: ``Oct to Dec 2024``, or ``Nov 2024 to Jan 2025``."""
+    from dms_executor import ml_forecast_script
+
+    return ml_forecast_script.say_span(first, last)
+
+
+def say_day(day: Any) -> str:
+    """``2024-12-29`` as a person reads it: ``29 Dec 2024``."""
+    from dms_executor import ml_forecast_script
+
+    return ml_forecast_script.say_day(day)
+
+
+def _by_month(items: list[tuple[str, Any]]) -> str:
+    """``1,991 in Jan 2025, 2,082 in Feb and 2,131 in Mar``: the year once per year."""
     from dms_executor.ml_forecast_script import year_month
 
-    ym = year_month(label)
-    if ym is None:
-        return str(label or "")
-    name = _MONTH_NAMES[ym[1] - 1]
-    return f"{name} {ym[0]}" if year else name
+    said: list[str] = []
+    last_year: int | None = None
+    for text, month in items:
+        ym = year_month(month)
+        same = ym is not None and ym[0] == last_year
+        said.append(f"{text} in {say_month(month, year=not same)}")
+        last_year = ym[0] if ym is not None else None
+    return _join(said)
+
+
+def _about(value: Any) -> str:
+    """A forecast figure as a sentence says it: whole from 100 up, else two decimals."""
+    number = float(value)
+    return f"{number:,.0f}" if abs(number) >= 100 else f"{number:,.2f}"
+
+
+def _subject(label: str) -> str:
+    """``sales`` is "Sales are", ``net goods revenue`` is "Net goods revenue is"."""
+    head = label[:1].upper() + label[1:]
+    plural = label.endswith("s") and not label.endswith("ss")
+    return f"{head} {'are' if plural else 'is'}"
+
+
+def range_sentence(output: dict[str, Any]) -> str | None:
+    """Under the forecast sentence: the likely range of each forecast month."""
+    if output.get("status") != "forecast":
+        return None
+    points = output.get("forecast") or []
+    spans = _by_month([(f"{_about(p['low'])} to {_about(p['high'])}", p["month"]) for p in points])
+    return f"The likely range is {spans}." if points else None
+
+
+def sure_lines(output: dict[str, Any]) -> list[str]:
+    """"How sure is this?": how far off the picked model was, and the best simple guess."""
+    if output.get("status") != "forecast":
+        return []
+    months = list((output.get("held_out") or {}).get("months") or [])
+    models = {m["name"]: m for m in output.get("models") or []}
+    winner = models.get(str(output.get("winner")), {})
+    guesses = [
+        models[str(name)].get("held_out_miss")
+        for name in output.get("baselines") or [output.get("baseline")]
+        if str(name) in models and models[str(name)].get("held_out_miss") is not None
+    ]
+    if not months or winner.get("held_out_miss") is None:
+        return []
+    lines = [
+        f"Tested on {say_span(months[0], months[-1])}: it was off by "
+        f"{_fmt(winner.get('held_out_miss'))} on average."
+    ]
+    if guesses:
+        lines.append(f"The best simple guess was off by {_fmt(min(guesses))}.")
+    return lines
 
 
 def value_label(column: str) -> str:
@@ -899,6 +955,7 @@ def part_month_notes(output: dict[str, Any]) -> list[str]:
     for part in output.get("part_months") or []:
         month, day, short = part.get("month"), part.get("day"), int(part.get("missing_days") or 0)
         days = "1 day" if short == 1 else f"{short} days"
+        month, day = say_month(month), say_day(day)
         if part.get("edge") == "end":
             seen = f"its data ends on {day}"
             gap = f"{days} before the month ends"
@@ -918,7 +975,8 @@ def part_month_notes(output: dict[str, Any]) -> list[str]:
         )
     for item in output.get("far_months") or []:
         notes.append(
-            f"{item.get('month')} is far above the other months: {_whole(item.get('value'))} "
+            f"{say_month(item.get('month'))} is far above the other months: "
+            f"{_whole(item.get('value'))} "
             f"against a usual {_whole(item.get('usual'))}."
         )
     for peak in output.get("yearly_peaks") or []:
@@ -951,8 +1009,8 @@ def score_note(output: dict[str, Any]) -> str | None:
         return None
     count = len((output.get("held_out") or {}).get("months") or [])
     return (
-        f"The model was picked on these same {_months(count, 'month')}, so its real miss "
-        "may be larger."
+        f"The model was picked on these same {_months(count, 'month')}, so it may be further "
+        "off than this on new months."
     )
 
 
@@ -997,7 +1055,7 @@ def forecast_rows(output: dict[str, Any]) -> tuple[list[dict[str, Any]], list[di
             "role": m.get("role"),
             "status": m.get("status"),
             "held_out_miss": m.get("held_out_miss"),
-            "held_out_months": f"{held_months[0]} to {held_months[-1]}" if held_months else "",
+            "held_out_months": say_span(held_months[0], held_months[-1]) if held_months else "",
             "picked": m.get("name") == winner,
             "skipped_because": m.get("skipped_because"),
         }
@@ -1022,6 +1080,8 @@ def _settle_forecast(run_id: str, output: dict[str, Any]) -> dict[str, Any]:
         status=status,
         output=output,
         sentence=forecast_sentence(output, value_label(str(declared.get("value") or ""))),
+        range_sentence=range_sentence(output),
+        sure=sure_lines(output),
         rows=rows,
         model_rows=model_rows,
         notes=notes,

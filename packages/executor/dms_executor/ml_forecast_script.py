@@ -81,10 +81,15 @@ LAST_VALUE = "last_month_value"
 #: A model draws a line only if it misses less than every one of these.
 BASELINES = (BASELINE, LAST_VALUE)
 LABELS = {
-    "same_month_last_year": "Same month last year (baseline)",
-    "last_month_value": "Last month's value (baseline)",
+    "same_month_last_year": "Simple guess: same month last year",
+    "last_month_value": "Simple guess: last month's value",
     "trend_line": "Straight trend line",
     "trend_and_season": "Trend plus month of year",
+}
+#: How a sentence names each simple guess.
+GUESS_SAY = {
+    "same_month_last_year": "the same month last year",
+    "last_month_value": "last month's value",
 }
 
 
@@ -142,7 +147,9 @@ def forecast(
         "far_months": [],
         "yearly_peaks": [],
         "season_needs": None,
-        "range_rule": f"forecast plus or minus {RANGE_Z} x held-out root mean square miss",
+        "range_rule": (
+            f"forecast plus or minus {RANGE_Z} x the root mean square miss on the test months"
+        ),
     }
     if not 1 <= int(months_ahead) <= MAX_MONTHS_AHEAD:
         return _refuse(out, log, "clean", "months_ahead", months_ahead=months_ahead)
@@ -300,22 +307,24 @@ def forecast(
     bases = {name: misses[name] for name in BASELINES}
     rivals = {name: miss for name, miss in misses.items() if name not in BASELINES}
     best = min(rivals, key=lambda name: (rivals[name], name)) if rivals else None
-    window = f"{labels[cut]} to {labels[-1]}"
-    said = " and ".join(f"{LABELS[name]} missed {_r(miss)}" for name, miss in bases.items())
+    window = say_span(labels[cut], labels[-1])
+    said = " and ".join(
+        f"{GUESS_SAY[name]} was off by {_r(miss):,.2f}" for name, miss in bases.items()
+    )
     if best is None or not all(rivals[best] < miss for miss in bases.values()):
         out["status"] = "no_better_than_baseline"
         out["reason"] = "no_better_than_baseline"
         out["why"] = (
-            f"No model missed less than both baselines on the held-out months {window}: "
-            f"{said} on average"
-            + (f", {LABELS[best]} missed {_r(rivals[best])}." if best else ".")
+            f"No model was less off than both simple guesses on the months used to test it, "
+            f"{window}: {said} on average"
+            + (f", {LABELS[best].lower()} by {_r(rivals[best]):,.2f}." if best else ".")
         )
         log.end("pick", "done", {"winner": None, "why": out["why"]})
         return out
     out["winner"] = best
     out["why"] = (
-        f"{LABELS[best]} missed {_r(rivals[best])} on average on the held-out months {window}, "
-        f"less than both baselines: {said}."
+        f"{LABELS[best]} was off by {_r(rivals[best]):,.2f} on average on the months used to "
+        f"test it, {window}, less than the best simple guess's {_r(min(bases.values())):,.2f}."
     )
     log.end("pick", "done", {"winner": best, "why": out["why"]})
 
@@ -400,14 +409,14 @@ def _fit(name: str, y: Any, slots: Any) -> tuple[Any, str, str | None]:
     """The fitted model, the exact library call with its parameters, and why it was skipped."""
     if name == BASELINE:
         if len(y) < SEASON:
-            return None, "", f"needs {SEASON} training months"
+            return None, "", f"needs {SEASON} months to learn from"
         return None, "y[t - 12] (no library call)", None
     if name == LAST_VALUE:
         if len(y) < 1:
-            return None, "", "needs 1 training month"
+            return None, "", "needs 1 month to learn from"
         return None, "y[last known month] (no library call)", None
     if name == "trend_and_season" and len(y) < 2 * SEASON:
-        return None, "", f"needs {2 * SEASON} training months"
+        return None, "", f"needs {2 * SEASON} months to learn from"
     model = LinearRegression()
     x = _design(name, np.arange(len(y)), slots)
     model.fit(x, y)
@@ -558,6 +567,42 @@ def _from_index(index: int) -> tuple[int, int]:
 
 def _label(ym: tuple[int, int]) -> str:
     return f"{ym[0]:04d}-{ym[1]:02d}"
+
+
+MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def say_month(raw: Any, *, year: bool = True) -> str:
+    """A month as a person reads it: ``2025-01`` is ``Jan 2025`` (``Jan`` with ``year`` False).
+
+    Anything that is not a month is given back as it is.
+    """
+    ym = year_month(raw)
+    if ym is None:
+        return str(raw if raw is not None else "")
+    return f"{MONTH_NAMES[ym[1] - 1]} {ym[0]}" if year else MONTH_NAMES[ym[1] - 1]
+
+
+def say_span(first: Any, last: Any) -> str:
+    """Two months as a span: ``Oct to Dec 2024``, or ``Nov 2024 to Jan 2025``."""
+    a, b = year_month(first), year_month(last)
+    if a is None or b is None:
+        return " to ".join(x for x in (say_month(first), say_month(last)) if x)
+    if a == b:
+        return say_month(first)
+    if a[0] == b[0]:
+        return f"{say_month(first, year=False)} to {say_month(last)}"
+    return f"{say_month(first)} to {say_month(last)}"
+
+
+def say_day(raw: Any) -> str:
+    """A day as a person reads it: ``2024-12-29`` is ``29 Dec 2024``. Else as it is."""
+    text = str(raw if raw is not None else "")
+    try:
+        day = date.fromisoformat(text[:10])
+    except ValueError:
+        return text
+    return f"{day.day} {MONTH_NAMES[day.month - 1]} {day.year}"
 
 
 def _r(value: Any) -> float:

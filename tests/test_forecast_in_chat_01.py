@@ -305,10 +305,11 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
     # The half month at the end is not a month of history; the forecast starts there.
     assert out["months"]["last"] == "2024-12"
     assert [p["month"] for p in out["forecast"]] == ["2025-01", "2025-02", "2025-03"]
-    assert doc["notes"] == ["2025-01 is left out as a part month: its data ends on 2025-01-14."]
+    assert doc["notes"] == ["Jan 2025 is left out as a part month: its data ends on 14 Jan 2025."]
     # Next to the score: the winner was picked on the months it is scored on.
     assert doc["score_note"] == (
-        "The model was picked on these same 3 months, so its real miss may be larger."
+        "The model was picked on these same 3 months, so it may be further off than this "
+        "on new months."
     )
     for point in out["forecast"]:
         assert point["low"] <= point["value"] <= point["high"]
@@ -323,16 +324,28 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
     assert by_name["last_month_value"]["role"] == "baseline"
     for base in ("same_month_last_year", "last_month_value"):
         assert by_name[out["winner"]]["held_out_miss"] < by_name[base]["held_out_miss"]
-    assert all(m["held_out_months"] == "2024-10 to 2024-12" for m in doc["model_rows"])
+    assert all(m["held_out_months"] == "Oct to Dec 2024" for m in doc["model_rows"])
 
-    # The sentence the person reads: every figure in it is a cell of the card's rows.
-    sentence = doc["sentence"]
-    assert sentence.startswith("Forecast of sales for 2025-01 to 2025-03: ")
-    cells = _cells(doc["rows"], doc["model_rows"])
-    figures = _numbers(sentence)
-    assert len(figures) >= 6
-    for figure in figures:
-        assert _figure_in(figure, cells), (figure, sentence)
+    # The sentences the person reads: each figure is a forecast cell of the card's rows,
+    # said whole; the exact cents stay in the rows.
+    ahead = [r for r in doc["rows"] if r["part"] == "forecast"]
+    whole = [f"{r['forecast']:,.0f}" for r in ahead]
+    assert doc["sentence"] == (
+        f"Sales are likely to be about {whole[0]} in Jan 2025, {whole[1]} in Feb and "
+        f"{whole[2]} in Mar."
+    )
+    spans = [f"{r['low']:,.0f} to {r['high']:,.0f}" for r in ahead]
+    assert doc["range_sentence"] == (
+        f"The likely range is {spans[0]} in Jan 2025, {spans[1]} in Feb and {spans[2]} in Mar."
+    )
+    # "How sure is this?": the picked model's miss and the best simple guess, from the
+    # model rows.
+    picked = by_name[out["winner"]]["held_out_miss"]
+    guess = min(by_name[b]["held_out_miss"] for b in ("same_month_last_year", "last_month_value"))
+    assert doc["sure"] == [
+        f"Tested on Oct to Dec 2024: it was off by {picked:,.2f} on average.",
+        f"The best simple guess was off by {guess:,.2f}.",
+    ]
 
     # Running the shown script again on the stored rows gives the same figures.
     space: dict[str, Any] = {"__name__": "rerun"}
@@ -384,7 +397,7 @@ def test_too_short_history_refuses_and_names_the_numbers(
     assert clean["result"]["reason"] == "too_short"
     # Nothing after the refused step ran.
     assert [s["name"] for s in doc["steps"]] == ["read_history", "read_dates", "clean"]
-    assert doc["notes"] == ["2022-11 is left out as a part month: its data ends on 2022-11-14."]
+    assert doc["notes"] == ["Nov 2022 is left out as a part month: its data ends on 14 Nov 2022."]
 
 
 def test_gaps_refuse_and_name_the_missing_months(
@@ -396,7 +409,7 @@ def test_gaps_refuse_and_name_the_missing_months(
     doc = desk.finish(desk.start(env).json()["run_id"])
     assert doc["status"] == "refused"
     assert doc["sentence"] == (
-        "The history has 2 missing months (2023-09, 2023-10), so no forecast line is drawn. "
+        "The history has 2 missing months (Sep 2023, Oct 2023), so no forecast line is drawn. "
         "Ask for history with every month present."
     )
     assert doc["output"]["forecast"] == []
@@ -493,9 +506,9 @@ def test_nothing_beats_the_baseline_so_no_line_is_drawn() -> None:
     last = [m for m in out["models"] if m["name"] == "last_month_value"][0]["held_out_miss"]
     assert last == pytest.approx((75.0 + 40.0 + 80.0) / 3, abs=0.01)
     assert sentence == (
-        "No model beat the simple baselines on the held-out months 2024-10 to 2024-12 "
-        f"(the same month last year missed 0.00 and last month's value missed {last:,.2f} "
-        "on average), so no forecast line is drawn."
+        "No model was less off than the simple guesses on the months used to test it, "
+        f"Oct to Dec 2024 (the same month last year was off by 0.00 and last month's value "
+        f"was off by {last:,.2f} on average), so no forecast line is drawn."
     )
     rows, models = ml_studio.forecast_rows(out)
     assert [r for r in rows if r["part"] == "forecast"] == []
@@ -506,7 +519,7 @@ def test_trend_and_season_needs_two_years_of_training() -> None:
     out = _run(_rows([_amount(i) for i in range(20)]))
     seasonal = [m for m in out["models"] if m["name"] == "trend_and_season"][0]
     assert seasonal["status"] == "skipped"
-    assert seasonal["skipped_because"] == "needs 24 training months"
+    assert seasonal["skipped_because"] == "needs 24 months to learn from"
 
 
 def test_a_repeated_month_and_an_unreadable_month_refuse() -> None:
@@ -817,7 +830,7 @@ def test_the_last_day_is_the_tables_own_not_the_models(
     doc = desk.finish(desk.start(env).json()["run_id"])
     assert doc["dates"]["last_day"] == "2025-01-14"
     assert doc["output"]["months"]["last"] == "2024-12"
-    assert doc["notes"] == ["2025-01 is left out as a part month: its data ends on 2025-01-14."]
+    assert doc["notes"] == ["Jan 2025 is left out as a part month: its data ends on 14 Jan 2025."]
     assert [p["month"] for p in doc["output"]["forecast"]] == ["2025-01", "2025-02", "2025-03"]
 
 
@@ -832,7 +845,7 @@ def test_a_closed_last_weekend_may_be_a_part_month_and_is_used(
     assert doc["status"] == "succeeded"
     assert doc["output"]["months"]["last"] == "2024-12"
     assert doc["notes"] == [
-        "2024-12 may be a part month: its data ends on 2024-12-29, 2 days before the month "
+        "Dec 2024 may be a part month: its data ends on 29 Dec 2024, 2 days before the month "
         "ends. It was used as a full month."
     ]
 
@@ -847,7 +860,7 @@ def test_a_part_first_month_is_found_and_left_out(
     assert doc["status"] == "succeeded"
     assert doc["output"]["months"]["first"] == "2022-02"
     assert doc["output"]["months"]["count"] == 35
-    assert doc["notes"] == ["2022-01 is left out as a part month: its data starts on 2022-01-15."]
+    assert doc["notes"] == ["Jan 2022 is left out as a part month: its data starts on 15 Jan 2022."]
 
 
 def test_script_part_months_at_both_edges() -> None:
@@ -861,9 +874,9 @@ def test_script_part_months_at_both_edges() -> None:
     ]
     assert out["months"] == {"first": "2022-01", "last": "2024-05", "count": 29}
     assert ml_studio.part_month_notes(out) == [
-        "2022-01 may be a part month: its data starts on 2022-01-03, 2 days after the month "
+        "Jan 2022 may be a part month: its data starts on 3 Jan 2022, 2 days after the month "
         "starts. It was used as a full month.",
-        "2024-06 is left out as a part month: its data ends on 2024-06-12.",
+        "Jun 2024 is left out as a part month: its data ends on 12 Jun 2024.",
     ]
     # A month in the rows outside the table's own dates is refused, not fitted.
     out = _run(rows, last_day="2024-03-31")
@@ -1058,7 +1071,7 @@ def test_sentences_name_the_measure_and_count_right() -> None:
         "refused_detail": {"missing": ["2023-09"], "missing_count": 1},
     }
     assert ml_studio.forecast_sentence(gaps, "sales") == (
-        "The history has 1 missing month (2023-09), so no forecast line is drawn. "
+        "The history has 1 missing month (Sep 2023), so no forecast line is drawn. "
         "Ask for history with every month present."
     )
     short = {
@@ -1073,8 +1086,9 @@ def test_sentences_name_the_measure_and_count_right() -> None:
     assert out["status"] == "forecast"
     label = ml_studio.value_label("net_goods_revenue")
     assert ml_studio.forecast_sentence(out, label).startswith(
-        "Forecast of net goods revenue for 2025-01 to 2025-03: "
+        "Net goods revenue is likely to be about "
     )
+    assert ml_studio.forecast_sentence(out, "sales").startswith("Sales are likely to be about ")
 
 
 def test_the_script_claims_nothing_about_who_wrote_it() -> None:
@@ -1280,7 +1294,7 @@ def test_a_filter_on_the_date_itself_still_counts(
     assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
     assert doc["dates"]["last_day"] == "2024-12-20"
     assert doc["output"]["months"]["last"] == "2024-11"
-    assert doc["notes"] == ["2024-12 is left out as a part month: its data ends on 2024-12-20."]
+    assert doc["notes"] == ["Dec 2024 is left out as a part month: its data ends on 20 Dec 2024."]
 
 
 def test_when_last_months_value_wins_no_line_is_drawn() -> None:
@@ -1299,9 +1313,9 @@ def test_when_last_months_value_wins_no_line_is_drawn() -> None:
     assert shown["last_month_value"]["held_out_miss"] == 0.0
     assert shown["same_month_last_year"]["held_out_miss"] == 100.0
     assert ml_studio.forecast_sentence(out, "sales") == (
-        "No model beat the simple baselines on the held-out months 2024-10 to 2024-12 "
-        "(the same month last year missed 100.00 and last month's value missed 0.00 "
-        "on average), so no forecast line is drawn."
+        "No model was less off than the simple guesses on the months used to test it, "
+        "Oct to Dec 2024 (the same month last year was off by 100.00 and last month's value "
+        "was off by 0.00 on average), so no forecast line is drawn."
     )
 
 
@@ -1333,7 +1347,8 @@ def test_one_very_large_month_is_named_and_draws_no_line(
     assert far["value"] == pytest.approx(_amount(at) + 30000, abs=0.01)
     assert 1000 < far["usual"] < 2000
     named = (
-        f"{label} is far above the other months: {far['value']:,.0f} against a usual "
+        f"{ml_studio.say_month(label)} is far above the other months: {far['value']:,.0f} "
+        "against a usual "
         f"{far['usual']:,.0f}."
     )
     assert named in doc["notes"]
@@ -1354,7 +1369,7 @@ def test_one_very_large_month_is_named_and_draws_no_line(
         # Last year's same month is the spike: no model beats last month's value.
         assert doc["status"] == "succeeded"
         assert out["status"] == "no_better_than_baseline"
-        assert doc["sentence"].startswith("No model beat the simple baselines")
+        assert doc["sentence"].startswith("No model was less off than the simple guesses")
 
 
 def test_a_normal_trend_and_season_names_no_month() -> None:
