@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   apiPath,
   installSessionFetch,
+  oidcStartHref,
   onSessionLost,
   sessionToken,
   setSessionToken,
@@ -80,12 +81,32 @@ describe("session fetch", () => {
     expect(lost).not.toHaveBeenCalled();
   });
 
+  it("a refused providers call is not a lost session", async () => {
+    setSessionToken("tok-1");
+    const lost = vi.fn();
+    const stop = onSessionLost(lost);
+    const { host } = rig(401);
+    await host.fetch("/api/v1/auth/providers");
+    stop();
+    expect(lost).not.toHaveBeenCalled();
+    expect(sessionToken()).toBe("tok-1");
+  });
+
   it("wraps fetch only once", async () => {
     setSessionToken("tok-1");
     const { host, seen } = rig();
     installSessionFetch(host, ORIGIN);
     await host.fetch("/api/v1/spaces");
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe("oidc start href", () => {
+  it("points at this origin's callback and never embeds a secret", () => {
+    const href = oidcStartHref("google", ORIGIN);
+    expect(href).toContain("/api/v1/auth/oidc/google/start");
+    expect(href).toContain(encodeURIComponent(`${ORIGIN}/api/v1/auth/oidc/google/callback`));
+    expect(href).not.toMatch(/secret|token|bearer/i);
   });
 });
 
@@ -104,6 +125,7 @@ describe("sign-in words", () => {
       "That email and password do not match. Check them and try again.",
     );
     expect(signInMessage(409, "company_required")).toContain("company code");
+    expect(signInMessage(403, "guest_demo_disabled")).toBe("The guest demo is not available.");
     expect(signInMessage(503, null)).toBe("Sign-in is not working right now. Try again in a minute.");
     for (const text of [signInMessage(401, null), signInMessage(503, "gate_unavailable")]) {
       expect(text).not.toMatch(/auth_required|401|503|gate|token/i);
