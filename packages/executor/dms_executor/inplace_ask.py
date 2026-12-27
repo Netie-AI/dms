@@ -253,6 +253,8 @@ class _InplaceState(_Loop):
         self.base_unmask = set(base_unmask)
         self.exec_result: InplaceExecutionResult | None = None
         self.denied_source: dict[str, Any] | None = None
+        # Runs a probe through this path's own checks and pushdown (forecast_ask).
+        self.forecast_run: Callable[[str], list[dict[str, Any]]] | None = None
 
 
 def _format_prefix(
@@ -895,6 +897,12 @@ def _handle_run_sql(
     }
     if not peek:
         forecast_ask.note_reads(state, _where(res.sources_touched))
+        # Where a table's own first and last date are read: through this path's own
+        # checks and pushdown, so a live source is read where it is.
+        catalog = state.catalog
+        state.forecast_run = lambda probe: [
+            dict(row) for row in execute_space_sql(probe, catalog).rows
+        ]
     if not peek and not forecast_ask.serves_history(state):
         # A declared forecast's history is not judged as an answer to the future.
         refused = answer_check.apply(state, res.sql_used, res.columns, preview, len(rows))

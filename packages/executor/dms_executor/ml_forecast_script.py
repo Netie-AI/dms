@@ -25,7 +25,12 @@ Steps, in order. Each one is reported to ``log`` as it starts and ends:
    used and called "may be a part month"); refuse gaps, repeats, empty values
    and too little history. A month far above the rest (more than
    ``FAR_SPREADS`` median absolute deviations above the median month) is named.
-2. split: the last ``held_out`` full months are held out for the test.
+   When the same month of the year is high in every other year too (more than
+   ``YEARLY_SPREADS``), it is a yearly peak (a festival, a year end): it is named
+   as one and kept as it is, and the seasonal model is there for it.
+2. split: the last ``held_out`` full months are held out for the test. A month
+   far above the rest among them stops the run: the test would be measured
+   against it, so no line is drawn.
 3. fit, one step per model, on the months before the held-out ones.
 4. test: each model's average miss (mean absolute error) on the held-out months.
 5. pick: the model with the lowest held-out miss, only if it misses less than
@@ -66,6 +71,10 @@ PART_DAYS = 3
 #: A month more than this many median absolute deviations above the median month is
 #: named far above the rest.
 FAR_SPREADS = 10
+#: A month far above the rest is a yearly peak, not unusual, when the same month of the
+#: year is more than this many median absolute deviations above the median in every
+#: other year of the history too.
+YEARLY_SPREADS = FAR_SPREADS / 2
 BASELINE = "same_month_last_year"
 #: The second baseline: the last known month's value, carried forward.
 LAST_VALUE = "last_month_value"
@@ -105,12 +114,14 @@ def forecast(
     last_day: Any = None,
     log: Any = None,
     check_far: bool = True,
+    year: str | None = None,
 ) -> dict[str, Any]:
     """Clean, split, fit, test, pick and forecast. Returns every figure the card shows.
 
     ``first_day`` and ``last_day`` are the table's own first and last date, read by
     the server; None when the table holds months only. ``check_far`` False is the
-    second pass itself, with a far month set to the usual level.
+    second pass itself, with a far month set to the usual level. ``year`` names the
+    year column when the month is in two columns (``month`` then holds 1 to 12).
     """
     log = log if log is not None else Log()
     out: dict[str, Any] = {
@@ -129,6 +140,8 @@ def forecast(
         "part_months": [],
         "days_known": False,
         "far_months": [],
+        "yearly_peaks": [],
+        "season_needs": None,
         "range_rule": f"forecast plus or minus {RANGE_Z} x held-out root mean square miss",
     }
     if not 1 <= int(months_ahead) <= MAX_MONTHS_AHEAD:
@@ -139,11 +152,12 @@ def forecast(
     log.start("clean")
     series: list[tuple[int, int, float]] = []
     for row in rows:
-        if month not in row or value not in row:
+        if month not in row or value not in row or (year is not None and year not in row):
             return _refuse(out, log, "clean", "column_missing", columns=sorted(row))
-        ym = year_month(row[month])
+        ym = month_of(row, month, year)
         if ym is None:
-            return _refuse(out, log, "clean", "month_unreadable", value=str(row[month])[:40])
+            cell = row[month] if year is None else f"{row[year]} {row[month]}"
+            return _refuse(out, log, "clean", "month_unreadable", value=str(cell)[:40])
         amount = number(row[value])
         if amount is None:
             return _refuse(out, log, "clean", "value_empty", month=_label(ym))
@@ -191,6 +205,8 @@ def forecast(
         return _refuse(out, log, "clean", "gaps", missing=missing[:6], missing_count=len(missing))
     held_out = max(MIN_HELD_OUT, months_ahead)
     need = SEASON + held_out
+    # The trend plus month of year model learns from two years and is tested on the rest.
+    out["season_needs"] = 2 * SEASON + held_out
     if len(series) < need:
         return _refuse(out, log, "clean", "too_short", full_months=len(series), needed=need)
     labels = [_label((y, m)) for y, m, _v in series]
@@ -200,6 +216,23 @@ def forecast(
     usual = float(np.median(y_all))
     spread = float(np.median(np.abs(y_all - usual))) or float(np.mean(np.abs(y_all - usual)))
     is_far = (y_all - usual > FAR_SPREADS * spread) if spread > 0 else np.zeros(len(y_all), bool)
+    high = (y_all - usual > YEARLY_SPREADS * spread) if spread > 0 else is_far
+    # A month far above the rest whose month of the year is high in every other year
+    # too (a festival, a year end) is a yearly peak: the seasonal model is for it. It is
+    # named, and kept as it is. A month that stands alone stays far above the rest.
+    peaks: dict[int, list[str]] = {}
+    for i in (int(k) for k in np.flatnonzero(is_far)):
+        others = [j for j in range(len(y_all)) if slots[j] == slots[i] and j != i]
+        if others and all(high[j] for j in others):
+            peaks.setdefault(int(slots[i]), []).append(labels[i])
+    for i in range(len(y_all)):
+        if int(slots[i]) in peaks:
+            is_far[i] = False
+    out["yearly_peaks"] = [
+        {"month_of_year": slot, "months": [lab for lab, s in zip(labels, slots, strict=True)
+                                           if int(s) == slot]}
+        for slot in sorted(peaks)
+    ]
     # The usual level is the median of the other months, the ones not far above.
     usual = float(np.median(y_all[~is_far])) if (~is_far).any() else usual
     far = [
@@ -212,7 +245,7 @@ def forecast(
     log.end("clean", "done", {
         "rows_read": len(rows), "full_months": len(labels), "first": labels[0],
         "last": labels[-1], "part_months": part_months, "days_known": days_known,
-        "far_months": far,
+        "far_months": far, "yearly_peaks": out["yearly_peaks"],
     })
 
     # 2. split
@@ -226,6 +259,11 @@ def forecast(
         "training_months": cut, "training_first": labels[0], "training_last": labels[cut - 1],
         "held_out_months": held_out, "held_out_first": labels[cut], "held_out_last": labels[-1],
     })
+    tested = [item for item in far if item["month"] in out["held_out"]["months"]]
+    if tested:
+        # A month far above the rest is one of the months the models are tested on: every
+        # miss, the pick and the range would be measured against it. No line.
+        return _refuse(out, log, "test", "far_month_tested", far=tested[0], far_count=len(far))
 
     # 3. fit each model on the training months, 4. test on the held-out months
     fits: dict[str, Any] = {}
@@ -296,7 +334,9 @@ def forecast(
         })
     out["forecast_call"] = call
     if far and check_far:
-        moved = _far_moves(out, rows, far, month, value, months_ahead, first_day, last_day)
+        moved = _far_moves(
+            out, rows, far, month, value, months_ahead, first_day, last_day, year
+        )
         if moved:
             out["forecast"] = []
             return _refuse(out, log, "forecast", "far_month", **moved)
@@ -316,6 +356,7 @@ def _far_moves(
     months_ahead: int,
     first_day: Any,
     last_day: Any,
+    year: str | None = None,
 ) -> dict[str, Any] | None:
     """Run every step again with each far month set to the usual level.
 
@@ -325,7 +366,7 @@ def _far_moves(
     named = {item["month"]: item["usual"] for item in far}
     again_rows = []
     for row in rows:
-        ym = year_month(row[month])
+        ym = month_of(row, month, year)
         label = _label(ym) if ym else ""
         again_rows.append({**row, value: named[label]} if label in named else dict(row))
     again = forecast(
@@ -336,6 +377,7 @@ def _far_moves(
         first_day=first_day,
         last_day=last_day,
         check_far=False,
+        year=year,
     )
     detail: dict[str, Any] = {"far": far[0], "far_count": len(far)}
     if again["status"] != "forecast" or again["winner"] != out["winner"]:
@@ -428,10 +470,24 @@ def _refuse(out: dict[str, Any], log: Any, step: str, reason: str, **detail: Any
 
 
 def year_month(raw: Any) -> tuple[int, int] | None:
-    """(year, month) of a date, a datetime, or text that starts ``YYYY-MM``; else None."""
+    """(year, month) of a month cell; else None.
+
+    A date or a datetime; text that starts ``YYYY-MM`` (or ``YYYY/MM``); or a whole
+    number, or text of six digits, written ``YYYYMM`` (``202507`` is July 2025).
+    """
     if isinstance(raw, datetime | date):
         return raw.year, raw.month
-    text = str(raw or "").strip()
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    text = str(raw if raw is not None else "").strip()
+    if isinstance(raw, int) or (len(text) == 6 and text.isdigit()):
+        if len(text) != 6 or not text.isdigit():
+            return None
+        year, mon = int(text[:4]), int(text[4:])
+        # A calendar year only: a count such as 100512 is not a month.
+        return (year, mon) if 1 <= mon <= 12 and 1900 <= year <= 2999 else None
     try:
         year, mon = int(text[0:4]), int(text[5:7])
     except ValueError:
@@ -439,6 +495,22 @@ def year_month(raw: Any) -> tuple[int, int] | None:
     if len(text) < 7 or text[4] not in "-/" or not 1 <= mon <= 12:
         return None
     return year, mon
+
+
+def month_of(row: dict[str, Any], month: str, year: str | None = None) -> tuple[int, int] | None:
+    """(year, month) of one history row.
+
+    ``year`` None: the ``month`` cell is a month (``year_month``). Else the month is in
+    two columns: ``year`` holds the year and ``month`` the month number, 1 to 12.
+    """
+    if year is None:
+        return year_month(row.get(month))
+    y, m = number(row.get(year)), number(row.get(month))
+    if y is None or m is None or not y.is_integer() or not m.is_integer():
+        return None
+    if not 1 <= int(m) <= 12 or not 1900 <= int(y) <= 2999:
+        return None
+    return int(y), int(m)
 
 
 def _day(raw: Any) -> date | None:
@@ -502,6 +574,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--months-ahead", type=int, required=True)
     parser.add_argument("--first-day", default=None)
     parser.add_argument("--last-day", default=None)
+    parser.add_argument("--year", default=None, help="the year column, when months are 1 to 12")
     args = parser.parse_args(argv)
     with open(args.rows, encoding="utf-8") as handle:
         rows = json.load(handle)
@@ -512,6 +585,7 @@ def main(argv: list[str]) -> int:
         months_ahead=args.months_ahead,
         first_day=args.first_day,
         last_day=args.last_day,
+        year=args.year,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

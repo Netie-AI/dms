@@ -84,6 +84,8 @@ class ForecastIn(BaseModel):
     month_column: str = Field(min_length=1, max_length=128, pattern=_IDENT)
     value_column: str = Field(min_length=1, max_length=128, pattern=_IDENT)
     months_ahead: int = Field(ge=1, le=12)
+    #: The month in two columns: this one holds the year, ``month_column`` 1 to 12.
+    year_column: str | None = Field(default=None, min_length=1, max_length=128, pattern=_IDENT)
 
 
 @router.post("/forecasts", status_code=202)
@@ -109,6 +111,7 @@ def start_forecast(
             month_column=body.month_column,
             value_column=body.value_column,
             months_ahead=body.months_ahead,
+            year_column=body.year_column,
             actor=str(settings.dms_actor_user_id or ""),
             event_id=getattr(decision, "event_id", None),
         )

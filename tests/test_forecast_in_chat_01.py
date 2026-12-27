@@ -189,17 +189,17 @@ class _Desk:
 
     def start(self, env: dict[str, Any], space: str | None = None) -> Any:
         request = env["forecast_request"]
-        return self.rig.client.post(
-            "/v1/studio/ml/forecasts",
-            json={
-                "question": Q,
-                "space_id": space or self.space,
-                "sql": env["sql_used"],
-                "month_column": request["month_column"],
-                "value_column": request["value_column"],
-                "months_ahead": request["months_ahead"],
-            },
-        )
+        body = {
+            "question": Q,
+            "space_id": space or self.space,
+            "sql": env["sql_used"],
+            "month_column": request["month_column"],
+            "value_column": request["value_column"],
+            "months_ahead": request["months_ahead"],
+        }
+        if request.get("year_column"):
+            body["year_column"] = request["year_column"]
+        return self.rig.client.post("/v1/studio/ml/forecasts", json=body)
 
     def finish(self, run_id: str) -> dict[str, Any]:
         doc: dict[str, Any] = {}
@@ -374,7 +374,8 @@ def test_too_short_history_refuses_and_names_the_numbers(
     assert doc["output"]["reason"] == "too_short"
     assert doc["sentence"] == (
         "There are 10 full months of history and this forecast needs at least 15, "
-        "so no forecast line is drawn."
+        "so no forecast line is drawn. With 27 or more, the model that knows the month "
+        "of the year could be tried as well."
     )
     assert doc["output"]["forecast"] == []
     assert [r for r in doc["rows"] if r["part"] == "forecast"] == []
@@ -579,7 +580,7 @@ def test_a_failed_step_shows_as_failed(
     monkeypatch.setattr(
         ml_studio,
         "read_dates",
-        lambda *_a: ({"column": "sold_on", "first_day": first, "last_day": last}, None),
+        lambda *_a, **_k: ({"column": "sold_on", "first_day": first, "last_day": last}, None),
     )
     real = ml_forecast_script._fit
 
@@ -895,6 +896,82 @@ def test_text_months_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     ]
 
 
+def _factory_csv(header: str, cell: Any, months: int = 30) -> bytes:
+    """Six records a month; ``cell(i)`` writes month ``i``'s month cells."""
+    lines = [header]
+    for i in range(months):
+        lines += [f"{cell(i)},{_amount(i) / 6:.6f}"] * 6
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_number_months_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review 2026-12-28. Months stored as numbers such as 202507."""
+    _flags(monkeypatch)
+    csv = _factory_csv("period,amount", lambda i: f"{2022 + i // 12:04d}{i % 12 + 1:02d}")
+    sql = (
+        "SELECT CAST(period AS INTEGER) AS period, SUM(CAST(amount AS DOUBLE)) AS sales "
+        "FROM bronze.factory GROUP BY 1 ORDER BY 1"
+    )
+    declare = {**DECLARED, "month_column": "period"}
+    desk = _Desk(tmp_path, monkeypatch, csv=csv, sql=sql, table="factory", declare=declare)
+    env = desk.ask()
+    assert env["text"] == "Monthly history, 30 rows. The forecast block is below.", (
+        env["text"],
+        env.get("assumptions"),
+    )
+    assert env["rows"][0] == {"period": 202201, "sales": pytest.approx(_amount(0))}
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert doc["output"]["months"] == {"first": "2022-01", "last": "2024-06", "count": 30}
+    assert [p["month"] for p in doc["output"]["forecast"]] == ["2024-07", "2024-08", "2024-09"]
+
+
+def test_year_and_month_in_two_columns_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 2026-12-28. The year in one column and the month number in another."""
+    _flags(monkeypatch)
+    csv = _factory_csv("yr,mon,amount", lambda i: f"{2022 + i // 12},{i % 12 + 1}")
+    sql = (
+        "SELECT CAST(yr AS INTEGER) AS yr, CAST(mon AS INTEGER) AS mon, "
+        "SUM(CAST(amount AS DOUBLE)) AS sales FROM bronze.factory GROUP BY 1, 2 ORDER BY 1, 2"
+    )
+    declare = {**DECLARED, "month_column": "mon", "year_column": "yr"}
+    desk = _Desk(tmp_path, monkeypatch, csv=csv, sql=sql, table="factory", declare=declare)
+    env = desk.ask()
+    assert env["text"] == "Monthly history, 30 rows. The forecast block is below.", (
+        env["text"],
+        env.get("assumptions"),
+    )
+    assert env["forecast_request"]["year_column"] == "yr"
+    assert env["rows"][0] == {"yr": 2022, "mon": 1, "sales": pytest.approx(_amount(0))}
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert doc["dates"]["first_month"] == "2022-01" and doc["dates"]["last_month"] == "2024-06"
+    assert doc["call"].endswith("year='yr')")
+    assert doc["output"]["months"] == {"first": "2022-01", "last": "2024-06", "count": 30}
+    assert [p["month"] for p in doc["output"]["forecast"]] == ["2024-07", "2024-08", "2024-09"]
+
+
+def test_months_that_cannot_be_read_say_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 2026-12-28. The reason is the months, not that the history is not real."""
+    _flags(monkeypatch)
+    csv = _factory_csv("label,amount", lambda i: f"M{i % 12 + 1}-{22 + i // 12}")
+    sql = (
+        "SELECT label AS month, SUM(CAST(amount AS DOUBLE)) AS sales "
+        "FROM bronze.factory GROUP BY 1 ORDER BY 1"
+    )
+    desk = _Desk(tmp_path, monkeypatch, csv=csv, sql=sql, table="factory")
+    env = desk.ask()
+    assert env["abstained"] is True
+    assert env["text"] == forecast_ask.MONTHS_TEXT
+    assert env["text"] != forecast_ask.REFUSED_TEXT
+    assert forecast_ask.MONTHS_REASON in env["assumptions"]
+    assert env["rows"] == [] and "forecast_request" not in env
+
+
 def test_date_span_follows_the_month_through_a_cte_and_a_subquery() -> None:
     sql = (
         "WITH s AS (SELECT CAST(sold_on AS DATE) AS d, amount FROM bronze.sales "
@@ -1075,26 +1152,52 @@ class _Unfilled(_Forecaster):
     ids=["en", "zh", "ms"],
 )
 @pytest.mark.parametrize("raw", [None, "text"], ids=["missing", "text"])
-def test_an_unfilled_field_runs_no_sql_and_shows_no_figure(
+def test_an_unfilled_field_with_months_after_the_table_shows_no_figure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: str, raw: Any
 ) -> None:
-    """Recheck 2. Told once to fill the field; the second time the ask is refused."""
+    """Recheck 2, review 2026-12-28. Told once; the second statement runs, and its rows hold
+    months after the table's last date: a guess at the future, refused in one sentence."""
     _flags(monkeypatch)
-    desk = _Desk(tmp_path, monkeypatch, sql=AVERAGE_TIMES_THREE)
-    model = _Unfilled(raw, AVERAGE_TIMES_THREE)
+    desk = _Desk(tmp_path, monkeypatch, sql=SHIFTED_SQL)
+    model = _Unfilled(raw, SHIFTED_SQL)
     monkeypatch.setattr(plain_path, "_guarded_ov", lambda: model)
     env = desk.ask(asked)
     assert env["abstained"] is True, (env["text"], env.get("assumptions"))
-    assert env["text"] == forecast_ask.UNFILLED_TEXT
+    assert env["text"] == forecast_ask.PROJECTED_TEXT
     assert env["rows"] == [] and env["values"] == []
-    assert not re.search(r"\d", env["text"])
+    assert not re.search(r"\d[\d,]*\.\d", env["text"])
     assert "forecast_request" not in env
+    assert forecast_ask.PROJECTED_REASON in env["assumptions"]
     assert forecast_ask.UNFILLED_REASON in env["assumptions"]
-    # Told once, then refused on the second call: the SQL never ran.
+    # Told once; the second call ran.
     assert model.run_sql_calls == 2
     assert model.replies == [forecast_ask.UNFILLED_REPLY]
-    assert not env.get("sql_used")
     assert model.answer_calls == 0
+
+
+@pytest.mark.parametrize(
+    "asked",
+    ["What are total sales?", "总销售额是多少？", "Berapa jumlah jualan?"],
+    ids=["en", "zh", "ms"],
+)
+def test_an_ordinary_question_is_answered_when_the_field_is_left_out_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """Review 2026-12-28. Leaving the field out twice is no reason to refuse a past question."""
+    _flags(monkeypatch)
+    sql = "SELECT SUM(CAST(amount AS DOUBLE)) AS total_sales FROM bronze.sales"
+    desk = _Desk(tmp_path, monkeypatch, sql=sql)
+    model = _Unfilled(None, sql)
+    monkeypatch.setattr(plain_path, "_guarded_ov", lambda: model)
+    env = desk.ask(asked)
+    total = sum(_amount(i) for i in range(37))
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert env["rows"] == [{"total_sales": pytest.approx(total)}]
+    assert f"{total:,.2f}" in env["text"]
+    assert "forecast_request" not in env
+    # The record keeps that the model never said whether it was a forecast.
+    assert forecast_ask.UNFILLED_REASON in env["assumptions"]
+    assert model.replies == [forecast_ask.UNFILLED_REPLY]
 
 
 MONTHS_NOTE = (
@@ -1240,7 +1343,8 @@ def test_one_very_large_month_is_named_and_draws_no_line(
         assert out["refused_detail"]["without_it"] == "moved"
         assert out["refused_detail"]["moved_by"] > out["refused_detail"]["range"]
         assert doc["sentence"].startswith(
-            f"{label} is far above the other months ({far['value']:,.0f} against a usual "
+            f"{ml_studio.say_month(label)} is far above the other months "
+            f"({far['value']:,.0f} against a usual "
             f"{far['usual']:,.0f}), and with it set to the usual level the forecast for "
         )
         assert doc["sentence"].endswith(

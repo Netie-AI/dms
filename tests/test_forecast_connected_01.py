@@ -237,22 +237,48 @@ def test_a_past_question_on_a_live_source_is_answered_as_always(
 # ---------------------------------------------------------------- the field left out
 
 
+def _shifted(table: str) -> str:
+    """Last year's months moved a year ahead: months the table does not hold."""
+    return (
+        "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) + INTERVAL 1 YEAR AS month, "
+        f"SUM(amount) AS sales FROM {table} GROUP BY 1 ORDER BY 1"
+    )
+
+
 @pytest.mark.parametrize("lang", LANGS)
-@pytest.mark.parametrize("mode", ["live", "daily"])
 @pytest.mark.parametrize("raw", [None, "text"], ids=["missing", "text"])
-def test_an_unfilled_field_is_told_once_then_one_sentence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, mode: str, raw: Any
+def test_an_unfilled_field_is_told_once_then_months_after_the_table_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, raw: Any
 ) -> None:
     _flags(monkeypatch)
-    model = _Unfilled(raw, AVERAGE_TIMES_THREE)
-    space = _Connected(tmp_path, monkeypatch, mode=mode, model=model)
-    model.sql = AVERAGE_TIMES_THREE.replace("bronze.sales", space.table)
+    model = _Unfilled(raw, "")
+    space = _Connected(tmp_path, monkeypatch, mode="daily", model=model)
+    model.sql = _shifted(space.table)
     env = space.ask(ASKED[lang])
-    _no_figure(env, forecast_ask.UNFILLED_TEXT, forecast_ask.UNFILLED_REASON)
+    _no_figure(env, forecast_ask.PROJECTED_TEXT, forecast_ask.PROJECTED_REASON)
     # Told once: the reply the model read is the one telling it to fill the field.
     assert model.replies == [forecast_ask.UNFILLED_REPLY]
+    assert model.run_sql_calls == 2
     assert model.answer_calls == 0
-    assert "4,358" not in env["text"]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("mode", ["live", "daily"])
+def test_an_ordinary_question_is_answered_when_the_field_is_left_out_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, mode: str
+) -> None:
+    _flags(monkeypatch)
+    model = _Unfilled(None, "")
+    space = _Connected(tmp_path, monkeypatch, mode=mode, model=model)
+    model.sql = f"SELECT SUM(amount) AS total_sales FROM {space.table}"
+    past = {"en": "What are total sales?", "zh": "总销售额是多少？", "ms": "Berapa jumlah jualan?"}
+    env = space.ask(past[lang])
+    total = sum(_amount(i) for i in range(37))
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert env["rows"] == [{"total_sales": pytest.approx(total)}]
+    assert f"{total:,.2f}" in env["text"]
+    assert forecast_ask.UNFILLED_REASON in env["assumptions"]
+    assert model.replies == [forecast_ask.UNFILLED_REPLY]
 
 
 # ---------------------------------------------------------------- flags off

@@ -321,6 +321,7 @@ def start_forecast(
     actor: str | None = None,
     event_id: str | None = None,
     inline: bool = False,
+    year_column: str | None = None,
 ) -> dict[str, Any]:
     """Start a chat forecast in a free slot. The record keeps the SQL, the script and each step."""
     if not enabled():
@@ -330,11 +331,13 @@ def start_forecast(
     from dms_executor.ml_fit import forecast_script
 
     run_id = uuid.uuid4().hex
-    declared = {
+    declared: dict[str, Any] = {
         "month": month_column,
         "value": value_column,
         "months_ahead": int(months_ahead),
     }
+    if year_column:
+        declared["year"] = year_column
     doc = {
         "run_id": run_id,
         "kind": FORECAST_KIND,
@@ -393,11 +396,12 @@ def start_forecast(
 
 def forecast_call(declared: dict[str, Any], first_day: str | None, last_day: str | None) -> str:
     """The exact call the run makes, with its real arguments."""
+    year = f", year={declared['year']!r}" if declared.get("year") else ""
     return (
         "forecast(rows, "
         f"month={declared['month']!r}, value={declared['value']!r}, "
         f"months_ahead={int(declared['months_ahead'])}, "
-        f"first_day={first_day!r}, last_day={last_day!r})"
+        f"first_day={first_day!r}, last_day={last_day!r}{year})"
     )
 
 
@@ -449,7 +453,8 @@ def execute_forecast(
     log.end("read_history", "done", {"rows_read": len(clean_rows), "columns": columns})
     _patch_open(run_id, input_rows=clean_rows)
     log.start("read_dates")
-    span, why = read_dates(space_id, sql, str(declared["month"]))
+    year = str(declared["year"]) if declared.get("year") else None
+    span, why = read_dates(space_id, sql, str(declared["month"]), year_column=year)
     if why:
         log.end("read_dates", "refused", {"reason": why})
         return _close_forecast(run_id, why)
@@ -464,6 +469,7 @@ def execute_forecast(
         first_day=first,
         last_day=last,
         log=log,
+        year=year,
     )
     return _settle_forecast(run_id, output)
 
@@ -521,30 +527,47 @@ def _space_scope(space_id: str) -> tuple[Any, str | None]:
     return (path, schema, known, pii), None
 
 
-def read_dates(space_id: str, sql: str, month_column: str) -> tuple[dict[str, Any], str | None]:
+def read_dates(
+    space_id: str,
+    sql: str,
+    month_column: str,
+    *,
+    year_column: str | None = None,
+    run: Any = None,
+) -> tuple[dict[str, Any], str | None]:
     """The first and last date in the table the history reads, read by the server.
 
     The date is the column under the history's month, read with the statement's own
     FROM, joins and filters on the date itself (``date_span_sql``), under the same
     grant and PII checks as the history. A column that holds months only (text such
-    as ``2026-12``, or one date per month on the 1st or on the last day) gives no
-    days: the span says so and each month is taken as given. Never a column the
-    model named as a last day.
+    as ``2026-12``, a number such as ``202612``, or one date per month on the 1st or
+    on the last day) gives no days: the span says so and each month is taken as
+    given. Never a column the model named as a last day.
+
+    ``run``: how a connected Space runs the span statement, with its own grant
+    checks (``inplace_query.execute_space_sql``). None: the Space's lake.
     """
     from dms_executor.sql_loop import run_readonly
 
-    built = date_span_sql(sql, month_column)
+    built = date_span_sql(sql, month_column, year_column)
     if built is None:
         return {}, "dates_unread"
     span_sql, column = built
-    scope, why = _space_scope(space_id)
-    if why:
-        return {}, why
-    path, _schema, known, pii = scope
-    checked = check_model_sql(span_sql, known, pii)
-    if checked:
-        return {}, checked
-    got, err = run_readonly(span_sql, path, grants=set(known))
+    if run is not None:
+        try:
+            got: Any = run(span_sql)
+        except Exception:  # noqa: BLE001 - an unread span reads as unread, never as dates
+            return {}, "dates_unread"
+        err = None
+    else:
+        scope, why = _space_scope(space_id)
+        if why:
+            return {}, why
+        path, _schema, known, pii = scope
+        checked = check_model_sql(span_sql, known, pii)
+        if checked:
+            return {}, checked
+        got, err = run_readonly(span_sql, path, grants=set(known))
     if err or not got:
         return {}, "dates_unread"
     row = got[0]
@@ -593,29 +616,15 @@ def _iso_day(value: Any) -> str | None:
     return str(stamp())[:10] if callable(stamp) else None
 
 
-def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
-    """``SELECT MIN, MAX`` of the date under ``month_column``, and that column's name.
+def _follow(root: Any, ctes: dict[str, Any], output: str) -> tuple[Any, Any] | None:
+    """The SELECT that reads ``output`` from a table, and the one column it is built from.
 
-    Follows the month's projection down through derived tables and CTEs to the
-    SELECT that reads the column from a table, and keeps that SELECT's FROM and
-    joins, and the parts of its WHERE that read the date column alone. None when
-    the month is not built from exactly one column. It also counts the distinct
-    dates and months, so a column of one date per month is read as months.
+    Follows the projection down through derived tables and CTEs. None when the
+    output is not built from exactly one column.
     """
-    import sqlglot
     from sqlglot import exp
 
-    from dms_executor.demo_warehouse import SERVING_DIALECT
-
-    try:
-        root = sqlglot.parse_one(sql, read=SERVING_DIALECT)
-    except Exception:  # noqa: BLE001
-        return None
-    if not isinstance(root, exp.Select):
-        return None
-    ctes = {cte.alias_or_name.lower(): cte.this for cte in root.ctes}
-    select: exp.Select = root
-    target = month_column.lower()
+    select, target = root, output.lower()
     for _ in range(8):
         projection = next(
             (p for p in select.expressions if p.alias_or_name.lower() == target), None
@@ -637,10 +646,57 @@ def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
                 found = ctes[node.name.lower()]
                 below = found if isinstance(found, exp.Select) else None
         if below is None:
-            break
+            return select, column
         select, target = below, column.name.lower()
-    else:
+    return None
+
+
+def date_span_sql(
+    sql: str, month_column: str, year_column: str | None = None
+) -> tuple[str, str] | None:
+    """``SELECT MIN, MAX`` of the date under ``month_column``, and that column's name.
+
+    Follows the month's projection down through derived tables and CTEs to the
+    SELECT that reads the column from a table, and keeps that SELECT's FROM and
+    joins, and the parts of its WHERE that read the date column alone. None when
+    the month is not built from exactly one column. It also counts the distinct
+    dates and months, so a column of one date per month is read as months.
+
+    ``year_column``: the month is in two output columns. Both built from one date
+    column (``EXTRACT(YEAR ...)``, ``EXTRACT(MONTH ...)``): that date is read. Built
+    from a year column and a month column of one table: the first and last cell are
+    read as ``YYYYMM`` (``year * 100 + month``).
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        root = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001
         return None
+    if not isinstance(root, exp.Select):
+        return None
+    ctes = {cte.alias_or_name.lower(): cte.this for cte in root.ctes}
+    found = _follow(root, ctes, month_column)
+    if found is None:
+        return None
+    select, column = found
+    names = {column.name.lower()}
+    cell: Any = column
+    if year_column:
+        other = _follow(root, ctes, year_column)
+        if other is None or other[0] is not select:
+            return None
+        year = other[1]
+        if year.name.lower() != column.name.lower():
+            names.add(year.name.lower())
+            cell = sqlglot.parse_one(
+                f"CAST({year.sql(dialect=SERVING_DIALECT)} AS BIGINT) * 100 + "
+                f"CAST({column.sql(dialect=SERVING_DIALECT)} AS BIGINT)",
+                read=SERVING_DIALECT,
+            )
     dated = exp.TryCast(this=column.copy(), to=exp.DataType.build("DATE"))
     d = dated.sql(dialect=SERVING_DIALECT)
     span = select.copy()
@@ -651,8 +707,8 @@ def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
             exp.alias_(exp.Max(this=dated.copy()), "last_day"),
             exp.alias_(exp.Count(this=dated.copy()), "dated_rows"),
             exp.alias_(exp.Count(this=column.copy()), "valued_rows"),
-            exp.alias_(exp.Min(this=column.copy()), "first_cell"),
-            exp.alias_(exp.Max(this=column.copy()), "last_cell"),
+            exp.alias_(exp.Min(this=cell.copy()), "first_cell"),
+            exp.alias_(exp.Max(this=cell.copy()), "last_cell"),
             *(
                 exp.alias_(sqlglot.parse_one(text, read=SERVING_DIALECT), name)
                 for text, name in (
@@ -668,12 +724,12 @@ def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
     # one product) is not the table's span. A filter on the date itself still counts.
     where = span.args.get("where")
     if where is not None:
-        name = column.name.lower()
         parts = list(where.this.flatten()) if isinstance(where.this, exp.And) else [where.this]
         kept = [
             part.copy()
             for part in parts
-            if {col.name.lower() for col in part.find_all(exp.Column)} == {name}
+            if {col.name.lower() for col in part.find_all(exp.Column)} <= names
+            and any(True for _ in part.find_all(exp.Column))
         ]
         span.set("where", exp.Where(this=exp.and_(*kept)) if kept else None)
     for key in ("group", "having", "order", "limit", "offset", "qualify", "distinct", "with"):
@@ -753,14 +809,15 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
         simple = "simple baselines" if len(bases) > 1 else "simple baseline"
         return (
             f"No model beat the {simple} on the held-out months {window} "
-            f"({missed} on average), so no forecast line is drawn."
+            f"({missed} on average), so no forecast line is drawn." + season_hint(output)
         )
     if reason == "too_short":
         full = int(detail.get("full_months") or 0)
         return (
             f"There {'is' if full == 1 else 'are'} {_months(full, 'full month')} of history "
             f"and this forecast needs at least {detail.get('needed')}, so no forecast line is "
-            "drawn."
+            f"drawn. With {output.get('season_needs')} or more, the model that knows the month "
+            "of the year could be tried as well."
         )
     if reason == "gaps":
         missing = ", ".join(str(m) for m in detail.get("missing") or [])
@@ -769,24 +826,60 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
             f"The history has {_months(count, 'missing month')} ({missing}), "
             "so no forecast line is drawn. Ask for history with every month present."
         )
-    if reason == "far_month":
+    if reason in {"far_month", "far_month_tested"}:
         item = detail.get("far") or {}
         head = (
-            f"{item.get('month')} is far above the other months "
+            f"{say_month(item.get('month'))} is far above the other months "
             f"({_whole(item.get('value'))} against a usual {_whole(item.get('usual'))})"
         )
+        if reason == "far_month_tested":
+            return (
+                f"{head}, and it is one of the months used to test the forecast, so the test "
+                "would be measured against it and no forecast line is drawn. Check that month "
+                "in the data, then ask again." + season_hint(output)
+            )
         if detail.get("without_it") == "moved":
             return (
                 f"{head}, and with it set to the usual level the forecast for "
                 f"{detail.get('moved_month')} moves by {_whole(detail.get('moved_by'))}, more "
                 f"than its range of {_whole(detail.get('range'))}, so no forecast line is drawn. "
-                "Check that month in the data, then ask again."
+                "Check that month in the data, then ask again." + season_hint(output)
             )
         return (
             f"{head}, and with it set to the usual level a different model wins or none "
             "does, so no forecast line is drawn. Check that month in the data, then ask again."
+            + season_hint(output)
         )
     return _FORECAST_SAY.get(reason, _FORECAST_SAY["step_failed"])
+
+
+def season_hint(output: dict[str, Any]) -> str:
+    """When no line is drawn and the seasonal model could not be tried: how many months would.
+
+    Empty when it was tried, or the history holds enough months for it.
+    """
+    needs = output.get("season_needs")
+    full = int(((output.get("months") or {}).get("count")) or 0)
+    if not needs or not full or full >= int(needs):
+        return ""
+    return (
+        f" The history has {_months(full, 'full month')}. With {int(needs)} or more, the model "
+        "that knows the month of the year could be tried as well."
+    )
+
+
+_MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def say_month(label: Any, *, year: bool = True) -> str:
+    """``2025-01`` as a person reads it: ``Jan 2025``, or ``Jan`` with ``year`` False."""
+    from dms_executor.ml_forecast_script import year_month
+
+    ym = year_month(label)
+    if ym is None:
+        return str(label or "")
+    name = _MONTH_NAMES[ym[1] - 1]
+    return f"{name} {ym[0]}" if year else name
 
 
 def value_label(column: str) -> str:
@@ -828,11 +921,17 @@ def part_month_notes(output: dict[str, Any]) -> list[str]:
             f"{item.get('month')} is far above the other months: {_whole(item.get('value'))} "
             f"against a usual {_whole(item.get('usual'))}."
         )
+    for peak in output.get("yearly_peaks") or []:
+        months = [say_month(m) for m in peak.get("months") or []]
+        notes.append(
+            f"{_join(months)} are high every year, so they are read as a yearly peak "
+            "and used as they are."
+        )
     below = [p for p in output.get("forecast") or [] if float(p.get("value") or 0) < 0]
     if output.get("status") == "forecast" and below:
-        months = _join([f"{p['month']} ({_fmt(p['value'])})" for p in below])
+        below_months = _join([f"{say_month(p['month'])} ({_fmt(p['value'])})" for p in below])
         notes.append(
-            f"The forecast is below zero for {months}. Check whether this measure can be "
+            f"The forecast is below zero for {below_months}. Check whether this measure can be "
             "negative before you use it."
         )
     return notes

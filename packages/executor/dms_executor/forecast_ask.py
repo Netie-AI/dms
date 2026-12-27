@@ -72,7 +72,18 @@ _SCHEMA: dict[str, Any] = {
         },
         "month_column": {
             "type": "string",
-            "description": "When future_months is true: the output column holding the month.",
+            "description": (
+                "When future_months is true: the output column holding the month (a "
+                "date, YYYY-MM text or a YYYYMM number). When the month is in two columns, "
+                "the one holding the month number 1 to 12."
+            ),
+        },
+        "year_column": {
+            "type": "string",
+            "description": (
+                "Only when the month is in two output columns: the one holding the year. "
+                "Leave it out otherwise."
+            ),
         },
         "value_column": {
             "type": "string",
@@ -164,9 +175,11 @@ def on_run_sql(state: Any, args: Mapping[str, Any]) -> tuple[str, bool, bool] | 
 
     The field is required while the flags are on. A ``run_sql`` call whose field is
     missing, or whose ``future_months`` cannot be read, does not run: the model is
-    told once to fill it. A second such call ends the loop and the ask is refused in
-    one plain sentence (``unfilled``). Returns the tool reply when the statement must
-    not run, else None.
+    told once to fill it. A second such call runs as an ordinary statement, and its
+    rows decide (``settle``): months after the table's last date are a guess at the
+    future, refused in one plain sentence; anything else is answered as always. An
+    ordinary question is never refused only because the field was left out. Returns
+    the tool reply when the statement must not run, else None.
     """
     if not enabled():
         return None
@@ -174,13 +187,18 @@ def on_run_sql(state: Any, args: Mapping[str, Any]) -> tuple[str, bool, bool] | 
     state.forecast_said = said
     state.forecast_declared = said if said and "month_column" in said else None
     _DECLARED.set(state.forecast_declared)
+    state.forecast_unknown = False
     if said is not None:
         state.forecast_unfilled = False
         return None
-    again = bool(getattr(state, "forecast_told", False))
+    if getattr(state, "forecast_told", False):
+        # Told once already: it runs, and the shape of its rows decides.
+        state.forecast_unfilled = False
+        state.forecast_unknown = True
+        return None
     state.forecast_told = True
     state.forecast_unfilled = True
-    return UNFILLED_REPLY, True, again
+    return UNFILLED_REPLY, True, False
 
 
 #: The tool reply to a ``run_sql`` call without a readable ``forecast`` field.
@@ -192,15 +210,28 @@ UNFILLED_REPLY = (
     'history."}'
 )
 UNFILLED_REASON = "forecast_field_missing"
-#: The one sentence an ask reads when the model twice left the field unfilled.
+#: The one sentence an ask reads when the model was told to fill the field and ran nothing.
 UNFILLED_TEXT = (
     "The query was not run because it did not say whether it asks about months that "
     "have not happened yet, so no figure is shown. Ask again."
 )
+#: The field left out twice, and the rows hold months after the table's last date.
+PROJECTED_TEXT = (
+    "The answer holds months after the last date in the table, so its figures would be "
+    "a guess and none is shown. Ask for a forecast of one total per month, for example: "
+    "forecast monthly sales for the next 3 months."
+)
+DATES_REASON = "forecast_dates_unread"
+#: The months read, but the table's own dates under them could not be read.
+DATES_TEXT = (
+    "The dates in the table behind these months could not be read, so it cannot be "
+    "checked that every month is whole and no forecast is shown. Ask for one total per "
+    "month of the table's own date column."
+)
 
 
 def unfilled(state: Any) -> bool:
-    """The model was told to fill the field and its last ``run_sql`` still left it out."""
+    """The model was told to fill the field, and no statement ran after that."""
     return (
         enabled()
         and bool(getattr(state, "forecast_unfilled", False))
@@ -245,6 +276,10 @@ def parse(raw: Any) -> dict[str, Any] | None:
         **names,
         "months_ahead": min(ahead, MAX_MONTHS_AHEAD),
     }
+    year = raw.get("year_column")
+    if isinstance(year, str) and _IDENT.fullmatch(year) and year != names["month_column"]:
+        # The month in two columns: this one holds the year, month_column 1 to 12.
+        out["year_column"] = year
     if ahead > MAX_MONTHS_AHEAD:
         # Asked for more than the forecast goes: it goes to the limit and says so.
         out["months_asked"] = ahead
@@ -262,20 +297,24 @@ def _flag(raw: Any) -> bool | None:
 def monthly_history(rows: Sequence[Mapping[str, Any]] | None, declared: Mapping[str, Any]) -> bool:
     """The rows are the declared monthly history: each a distinct month and a number.
 
-    At least ``MIN_HISTORY_ROWS`` rows, every row holds both declared columns, each
-    month reads as a calendar month (a date or ``YYYY-MM``) and appears once, and each
-    total is a number or empty. Cells only; the question is never read.
+    At least ``MIN_HISTORY_ROWS`` rows, every row holds the declared columns, each
+    month reads as a calendar month (a date, ``YYYY-MM``, ``YYYYMM``, or a year and a
+    month number in two columns) and appears once, and each total is a number or
+    empty. Cells only; the question is never read.
     """
-    from dms_executor.ml_forecast_script import number, year_month
+    from dms_executor.ml_forecast_script import month_of, number
 
     if not rows or len(rows) < MIN_HISTORY_ROWS:
         return False
     month, value = str(declared["month_column"]), str(declared["value_column"])
+    year = declared.get("year_column")
     seen: set[tuple[int, int]] = set()
     for row in rows:
         if not isinstance(row, Mapping) or month not in row or value not in row:
             return False
-        ym = year_month(row[month])
+        if year is not None and year not in row:
+            return False
+        ym = month_of(dict(row), month, year)
         if ym is None or ym in seen:
             return False
         seen.add(ym)
@@ -296,7 +335,10 @@ def serves_history(state: Any) -> bool:
 
 
 def months_in_table(
-    rows: Sequence[Mapping[str, Any]], month_column: str, span: Mapping[str, Any]
+    rows: Sequence[Mapping[str, Any]],
+    month_column: str,
+    span: Mapping[str, Any],
+    year_column: str | None = None,
 ) -> bool:
     """Every month in the rows lies between the table's own first and last month.
 
@@ -304,13 +346,13 @@ def months_in_table(
     table's last date is a projected row, not history (last year's months moved a
     year ahead, a month column shifted forward). No span read: not shown.
     """
-    from dms_executor.ml_forecast_script import year_month
+    from dms_executor.ml_forecast_script import month_of, year_month
 
     first, last = year_month(span.get("first_month")), year_month(span.get("last_month"))
     if first is None or last is None:
         return False
     for row in rows:
-        ym = year_month(row.get(month_column))
+        ym = month_of(dict(row), month_column, year_column)
         if ym is None or not first <= ym <= last:
             return False
     return True
@@ -322,8 +364,9 @@ def check_table_dates(state: Any) -> None:
     Runs once, after the model's last statement and before the answer is served. It
     reads the first and last date of the table under the declared month, with the
     same grant and PII checks as the forecast run. When the dates cannot be read, or
-    a month in the rows lies outside them, the declaration is dropped: ``refused``
-    then gives the one plain sentence and no rows are served.
+    a month in the rows lies outside them, the declaration is dropped: ``refusal``
+    then gives the one plain sentence, which says which of the two it was, and no
+    rows are served.
     """
     if not serves_history(state):
         return
@@ -331,10 +374,47 @@ def check_table_dates(state: Any) -> None:
 
     declared = state.forecast_declared
     month = str(declared["month_column"])
-    span, why = read_dates(str(getattr(state, "space_id", "") or ""), str(state.sql or ""), month)
-    if why or not months_in_table(state.rows or [], month, span):
-        state.forecast_declared = None
-        _DECLARED.set(None)
+    year = declared.get("year_column")
+    span, why = read_dates(
+        str(getattr(state, "space_id", "") or ""), str(state.sql or ""), month, year_column=year
+    )
+    if why:
+        state.forecast_dropped = DATES_REASON
+    elif not months_in_table(state.rows or [], month, span, year):
+        state.forecast_dropped = REFUSED_REASON
+    else:
+        return
+    state.forecast_declared = None
+    _DECLARED.set(None)
+
+
+def projects_months(state: Any) -> bool:
+    """The rows hold a month after the last date of the table they were read from.
+
+    For a statement whose model left the field out twice: its rows are judged by
+    their shape, never by words. Each output column whose cells all read as months
+    is checked against the table's own dates (``ml_studio.read_dates``, through the
+    path's own runner when it set one). A column whose dates cannot be read says
+    nothing either way.
+    """
+    from dms_executor.ml_forecast_script import year_month
+    from dms_executor.ml_studio import read_dates
+
+    rows = [r for r in getattr(state, "rows", None) or [] if isinstance(r, Mapping)]
+    if not rows:
+        return False
+    sql = str(getattr(state, "sql", "") or "")
+    space = str(getattr(state, "space_id", "") or "")
+    for column in rows[0]:
+        cells = [r.get(column) for r in rows if r.get(column) is not None]
+        months = [year_month(c) for c in cells]
+        if not cells or None in months:
+            continue
+        span, why = read_dates(space, sql, str(column), run=getattr(state, "forecast_run", None))
+        last = year_month(span.get("last_month")) if not why else None
+        if last is not None and any(m is not None and m > last for m in months):
+            return True
+    return False
 
 
 def refused(state: Any) -> bool:
@@ -363,6 +443,10 @@ def settle(state: Any) -> str:
     if serves_history(state):
         write_history_answer(state)
         return "history"
+    if getattr(state, "forecast_unknown", False):
+        # The field was left out twice: the rows' shape tells a guess at the future
+        # (months after the table's last date) from an ordinary answer.
+        state.forecast_projected = projects_months(state)
     return "refused" if refusal(state) else ""
 
 
@@ -379,7 +463,11 @@ def refusal(state: Any) -> tuple[str, str] | None:
             return LIVE_REASON, LIVE_TEXT
         if _months_unread(state):
             return MONTHS_REASON, MONTHS_TEXT
+        if getattr(state, "forecast_dropped", None) == DATES_REASON:
+            return DATES_REASON, DATES_TEXT
         return REFUSED_REASON, REFUSED_TEXT
+    if getattr(state, "forecast_projected", False) and getattr(state, "rows", None):
+        return PROJECTED_REASON, PROJECTED_TEXT
     if (
         unfilled(state)
         and not getattr(state, "asked", None)
@@ -391,14 +479,17 @@ def refusal(state: Any) -> tuple[str, str] | None:
 
 def _months_unread(state: Any) -> bool:
     """A whole declaration whose columns are in the rows, and a month cell that is no month."""
-    from dms_executor.ml_forecast_script import year_month
+    from dms_executor.ml_forecast_script import month_of
 
     said = getattr(state, "forecast_said", None) or {}
     rows = getattr(state, "rows", None) or []
-    month = said.get("month_column")
-    if not month or not rows or not all(isinstance(r, Mapping) and month in r for r in rows):
+    month, year = said.get("month_column"), said.get("year_column")
+    needed = [c for c in (month, year) if c]
+    if not month or not rows:
         return False
-    return any(year_month(r[month]) is None for r in rows)
+    if not all(isinstance(r, Mapping) and all(c in r for c in needed) for r in rows):
+        return False
+    return any(month_of(dict(r), month, year) is None for r in rows)
 
 
 def history_sentence(rows: Sequence[Any], asked: int | None = None) -> str:
@@ -433,6 +524,11 @@ def stamp(env: dict[str, Any], state: Any) -> dict[str, Any]:
     if not enabled():
         return env
     _DECLARED.set(None)
+    if getattr(state, "forecast_unknown", False):
+        # Served or not, the record says the model never said whether it was a forecast.
+        noted = env.get("assumptions")
+        if isinstance(noted, list) and UNFILLED_REASON not in noted:
+            noted.append(UNFILLED_REASON)
     declared = getattr(state, "forecast_declared", None)
     if not declared or env.get("abstained") is True:
         return env
@@ -451,4 +547,6 @@ def stamp(env: dict[str, Any], state: Any) -> dict[str, Any]:
         "months_ahead": declared["months_ahead"],
         "sql": sql,
     }
+    if declared.get("year_column"):
+        env["forecast_request"]["year_column"] = declared["year_column"]
     return env

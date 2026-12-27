@@ -102,6 +102,7 @@ def fit_monthly(
     first_day: str | None = None,
     last_day: str | None = None,
     log: Any = None,
+    year: str | None = None,
 ) -> dict[str, Any]:
     """One monthly forecast through ``ml_forecast_script.forecast``. Refused when the flag is off.
 
@@ -120,6 +121,7 @@ def fit_monthly(
         first_day=first_day,
         last_day=last_day,
         log=log,
+        year=year,
     )
 
 
