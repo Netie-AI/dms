@@ -12,7 +12,8 @@ place. Every change calls ``compliance_gate`` first.
 from __future__ import annotations
 
 import os
-from typing import Any
+from datetime import date
+from typing import Any, Literal
 
 from cortex_client import compliance_gate
 from dms_core.control_plane.onto_data import ontology_data_store
@@ -50,7 +51,11 @@ _SAY = {
     ),
     "rule_already_ended": "That rule is already withdrawn or replaced.",
     "quote_not_in_file": "That quote is not word for word in the file. Copy it from the file.",
-    "quote_length": "A quote must be between 3 and 600 characters.",
+    "quote_length": "A rule must be between 3 and 3,000 characters.",
+    "resolve_unknown": "Choose which rule counts, then approve again.",
+    "rule_conflict_same_rule": (
+        "These are two wordings of the same rule, so only one can count. Choose one."
+    ),
     "passage_not_found": "That part of the file was not found. Reload the file.",
     "document_not_found": "That file was not found in this Space. Upload it again.",
     "filename_required": "The file has no name. Choose the file again.",
@@ -66,8 +71,18 @@ def enabled() -> bool:
 class ReviseIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    quote: str = Field(min_length=3, max_length=600)
+    quote: str = Field(min_length=3, max_length=3000)
     passage: int | None = Field(default=None, ge=0)
+
+
+class ApproveIn(BaseModel):
+    """What the steward chose when an approved rule on the same subject says otherwise."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resolve: Literal["use_new", "keep_old", "keep_both"] | None = None
+    #: The day the new rule counts from. None: today.
+    starts: date | None = None
 
 
 STEWARD_ONLY = {
@@ -96,8 +111,24 @@ def _steward(settings: Any) -> str:
 
 
 def _http(exc: BaseException) -> HTTPException:
-    if type(exc).__name__ == "RulesDisabled":
+    kind = type(exc).__name__
+    if kind == "RulesDisabled":
         return HTTPException(status_code=404, detail="Not Found")
+    if kind == "RuleConflict":
+        # Both texts, so the steward sees what each says before choosing.
+        return HTTPException(status_code=409, detail=exc.detail())  # type: ignore[attr-defined]
+    if kind == "RuleCheckDown":
+        detail = {"code": exc.code, "message": exc.sentence}  # type: ignore[attr-defined]
+        return HTTPException(status_code=503, detail=detail)
+    if kind == "RuleDocPagesWithoutText":
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": exc.code,  # type: ignore[attr-defined]
+                "message": exc.sentence,  # type: ignore[attr-defined]
+                "pages": exc.pages,  # type: ignore[attr-defined]
+            },
+        )
     sentence = getattr(exc, "sentence", None)
     code = getattr(exc, "code", None)
     if isinstance(sentence, str) and isinstance(code, str):
@@ -120,8 +151,14 @@ async def upload_rule_document(
     settings: SettingsDep,
     space_id: str = Query(..., min_length=1, max_length=128),
     file: UploadFile = File(...),
+    replaces: str | None = Query(None, min_length=1, max_length=64),
+    pages_left_out: bool = Query(False),
 ) -> Any:
-    """Store one PDF or DOCX and propose its rules for a steward."""
+    """Store one PDF or DOCX and propose its rules for a steward.
+
+    ``replaces``: the earlier file in this Space this one is a newer version of.
+    ``pages_left_out``: the steward confirms that PDF pages with no text are left out.
+    """
     actor = _steward(settings)
     name = str(file.filename or "")
     decision = compliance_gate(
@@ -143,7 +180,13 @@ async def upload_rule_document(
         # Reading, the model and the store run off the event loop: one upload
         # never holds up another person's request.
         return await run_in_threadpool(
-            propose_company_rules, space_id=space_id, filename=name, data=raw, actor=actor
+            propose_company_rules,
+            space_id=space_id,
+            filename=name,
+            data=raw,
+            actor=actor,
+            replaces=replaces,
+            pages_left_out=pages_left_out,
         )
     except (ValueError, RuntimeError) as exc:
         raise _http(exc) from None
@@ -175,17 +218,22 @@ def list_rules(
 
 
 @router.post("/{rule_id}/approve")
-def approve_rule(rule_id: str, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
+def approve_rule(
+    rule_id: str, cortex: CortexDep, settings: SettingsDep, body: ApproveIn | None = None
+) -> dict[str, Any]:
     actor = _steward(settings)
+    chosen = body or ApproveIn()
     decision = compliance_gate(
         action="studio.rules_approve",
         actor=settings.dms_actor_user_id,
-        metadata=_meta("studio.rules_approve", rule_id=rule_id),
+        metadata=_meta("studio.rules_approve", rule_id=rule_id, resolve=chosen.resolve or ""),
         client=cortex,
     )
     enforce(decision, mutation=True)
     try:
-        return approve_company_rule(rule_id=rule_id, actor=actor)
+        return approve_company_rule(
+            rule_id=rule_id, actor=actor, resolve=chosen.resolve, starts=chosen.starts
+        )
     except (ValueError, RuntimeError) as exc:
         raise _http(exc) from None
 

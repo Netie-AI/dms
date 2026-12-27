@@ -339,10 +339,21 @@ def list_space_knowledge(*, space_id: str) -> list[dict[str, Any]]:
 
 # DMS_COMPANY_RULES: company rules read from Word and PDF files.
 def propose_company_rules(
-    *, space_id: str, filename: str, data: bytes, actor: str
+    *,
+    space_id: str,
+    filename: str,
+    data: bytes,
+    actor: str,
+    replaces: str | None = None,
+    pages_left_out: bool = False,
 ) -> dict[str, Any]:
     return dms_executor.company_rules.propose_from_document(
-        space_id=space_id, filename=filename, data=data, actor=actor
+        space_id=space_id,
+        filename=filename,
+        data=data,
+        actor=actor,
+        replaces=replaces,
+        pages_left_out=pages_left_out,
     )
 
 
@@ -358,8 +369,12 @@ def list_company_rules(
     )
 
 
-def approve_company_rule(*, rule_id: str, actor: str) -> dict[str, Any]:
-    return dms_executor.company_rules.approve_rule(rule_id=rule_id, actor=actor)
+def approve_company_rule(
+    *, rule_id: str, actor: str, resolve: str | None = None, starts: Any = None
+) -> dict[str, Any]:
+    return dms_executor.company_rules.approve_rule(
+        rule_id=rule_id, actor=actor, resolve=resolve, starts=starts
+    )
 
 
 def withdraw_company_rule(*, rule_id: str, actor: str) -> dict[str, Any]:
