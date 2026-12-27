@@ -70,6 +70,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    dates_line,
     onto_struct,
     parse_coverage,
     personal_output,
@@ -5436,12 +5437,21 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             state.mapped.get("period_end"),
         )
         lead = f"{lead} {as_of}".strip()
+        rows = _served_rows(state)
+        source, kind = state.mapped.get("path"), str(state.mapped.get("dialect") or "")
+        dated = dates_line.line(
+            state,
+            str(state.sql or ""),
+            kind,
+            rows,
+            dates_line.stored(source, kind),
+        )
+        lead = f"{lead} {dated}".strip()
         beside = " ".join(
             item.line() for item in [*state.lookalikes, *state.shared_names, *state.notices]
         )
         if state.left_out is not None:
             beside = f"{beside} {state.left_out.left_out_line()}".strip()
-        rows = _served_rows(state)
         said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
         said = say_one_total(said, state.question, rows, str(state.sql or ""))
         text = f"{lead}\n{said}\n{beside}".strip()

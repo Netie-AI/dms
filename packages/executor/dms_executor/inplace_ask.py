@@ -23,6 +23,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    dates_line,
     join_measured,
     parse_coverage,
     personal_output,
@@ -1179,7 +1180,14 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         served_rows = _served_rows(state)
         said = say_each_currency(_served_text(state).strip(), served_rows, str(res.sql_used or ""))
         said = say_one_total(said, state.question, served_rows, str(res.sql_used or ""))
-        served_text = personal_output.say_withheld(state, f"{said}\n{beside}".strip())
+        lead = dates_line.line(
+            state,
+            str(res.sql_used or ""),
+            SERVING_DIALECT,
+            served_rows,
+            dates_line.connected(state.catalog),
+        )
+        served_text = personal_output.say_withheld(state, f"{lead}\n{said}\n{beside}".strip())
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         chart = grouped_chart(served_rows, hint, result_id="", title="")
         grounded = [t for s in res.sources_touched for t in s.get("tables", [])]
@@ -1212,7 +1220,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
                 env,
                 space_id=state.space_id,
                 session_id=session_id,
-                lead="",
+                lead=lead,
                 beside=beside,
                 chart=chart,
                 trace_assumptions=[
