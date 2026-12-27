@@ -157,8 +157,8 @@ def test_a_viewer_gets_what_was_opened_to_viewers(suite: Any, monkeypatch: Any, 
         reset_for_tests()
 
 
-def test_a_guest_of_the_demo_gets_no_other_app(suite: Any) -> None:
-    """A guest comes in with one press and is a viewer. The addresses here are not for them."""
+def test_a_guest_of_the_demo_gets_no_address(suite: Any) -> None:
+    """A guest comes in with one press and is a viewer. No address of this install is for them."""
     from dms_api.auth_sso import issue_guest_demo, reset_for_tests
 
     space = "cccccccc-cccc-cccc-cccc-cccccccccccc"
@@ -169,9 +169,8 @@ def test_a_guest_of_the_demo_gets_no_other_app(suite: Any) -> None:
         )
         said = issue_guest_demo(space_id=space, tenant_id=str(get_settings().dms_tenant_id))
         got = client.get("/v1/suite", headers={"Authorization": f"Bearer {said['token']}"})
-        assert got.status_code == 200
-        assert [a["id"] for a in got.json()["apps"]] == ["dms"]
-        assert "8443" not in got.text and suite.asked == []
+        assert got.status_code == 200 and got.json() == {"here": "dms", "apps": []}
+        assert suite.asked == []
     finally:
         reset_for_tests()
 
