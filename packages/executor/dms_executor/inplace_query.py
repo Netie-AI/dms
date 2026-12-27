@@ -363,14 +363,31 @@ def _line_config(cfg: InplaceSourceConfig) -> Any | None:
         return None
     from dms_executor.db_connector import SourceConfig
 
+    kind = cfg.kind
+    if kind == "mariadb":
+        kind = "mysql"
+    if kind not in {"postgresql", "mysql", "sqlserver"}:
+        return None
     return SourceConfig(
-        kind="postgresql" if cfg.kind == "postgresql" else "mysql",
+        kind=kind,  # type: ignore[arg-type]
         host=cfg.host,
         database=cfg.database,
         user="",
         encrypt=chosen != "off",
         trust_server_certificate=chosen == "encrypted",
     )
+
+
+def _sqlserver_tls(cfg: InplaceSourceConfig) -> tuple[bool, bool]:
+    """Encrypt and TrustServerCertificate for a live SQL Server source.
+
+    Connect-page ``settings.tls`` wins when set. Older bool ``cfg.tls`` means
+    verified TLS; off means encrypt with an unchecked certificate (dev boxes).
+    """
+    chosen = _line_config(cfg)
+    if chosen is not None:
+        return chosen.encrypt, chosen.trust_server_certificate
+    return True, not cfg.tls
 
 
 def _pg_line(cfg: InplaceSourceConfig) -> dict[str, Any]:
@@ -470,6 +487,7 @@ def open_readonly_source(
 
                 from dms_executor.db_connector import SourceConfig, _sqlserver_connection_string
 
+                encrypt, trust = _sqlserver_tls(cfg)
                 scfg = SourceConfig(
                     kind="sqlserver",
                     host=cfg.host,
@@ -477,8 +495,8 @@ def open_readonly_source(
                     user=user,
                     password=password,
                     port=cfg.resolved_port,
-                    encrypt=True,
-                    trust_server_certificate=not cfg.tls,
+                    encrypt=encrypt,
+                    trust_server_certificate=trust,
                 )
                 raw_con = pyodbc.connect(
                     _sqlserver_connection_string(scfg),
@@ -3013,6 +3031,23 @@ def execute_space_sql(
 ) -> InplaceExecutionResult:
     """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
     return _run_validated(validate_space_sql(sql, catalog), catalog)
+
+
+def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecutionResult:
+    """Run the SQL that an answer showed once more, the way that answer ran.
+
+    ``sql_used`` is always in the serving dialect. In a MySQL Space the model wrote MySQL, so the
+    text goes back to MySQL first: read as it is, its "type" would be a text there, and read as
+    the serving dialect, a GROUP BY that only MySQL allows is refused.
+    """
+    if _read_dialect(catalog) != mysql_dialect.MYSQL:
+        return execute_space_sql(sql, catalog)
+    try:
+        back = sqlglot.transpile(sql, read=SERVING_DIALECT, write=mysql_dialect.MYSQL)
+        return execute_space_sql("; ".join(back), catalog)
+    except (InplaceQueryError, sqlglot.errors.SqlglotError):
+        plan = {**catalog["mysql_dialect"], "read": SERVING_DIALECT}
+        return execute_space_sql(sql, {**catalog, "mysql_dialect": plan})
 
 
 def _run_validated(

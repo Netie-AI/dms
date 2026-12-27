@@ -72,6 +72,7 @@ from dms_api.routes import (
     semantic_import,
     skill_runner,
     skills,
+    slides,
     sources,
     space_bench,
     space_members,
@@ -445,6 +446,8 @@ def create_app() -> FastAPI:
     if studio_workflows.enabled():
         app.include_router(studio_workflows.router)
         app.include_router(studio_workflows.deck_router)
+    if slides.enabled():
+        app.include_router(slides.router)
     if query_jobs.enabled():
         app.include_router(query_jobs.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when

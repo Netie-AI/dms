@@ -16,6 +16,8 @@ _FLAGS = (
     "DMS_SKILLS",
     "DMS_SKILL_RUNNER",
     "DMS_ESTATE_CATALOG",
+    "DMS_SLIDES",
+    "DMS_CREATE_DECK_ENGINE",
 )
 
 
@@ -52,6 +54,7 @@ def test_features_default_off(monkeypatch) -> None:
         "skills": False,
         "skill_runner": False,
         "estate_catalog": False,
+        "slides": False,
     }
 
 
@@ -86,6 +89,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "skills": False,
         "skill_runner": False,
         "estate_catalog": False,
+        "slides": False,
     }
 
 
@@ -129,4 +133,5 @@ def test_features_digit_one(monkeypatch) -> None:
         "skills": True,
         "skill_runner": True,
         "estate_catalog": True,
+        "slides": False,
     }
