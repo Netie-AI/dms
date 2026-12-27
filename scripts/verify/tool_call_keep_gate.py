@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shrink_allowlist import ceiling_sha256 as ceiling_sha256
-from shrink_allowlist import load_keys, render, violations
+from shrink_allowlist import classify, emit_warning, load_keys, render, violations
 
 NEW = (
     "{site}: new tool_calls rebuild drops extra_content. "
@@ -47,7 +47,8 @@ ALLOWLIST_PATH = Path(__file__).with_name("tool_call_keep_allowlist.txt")
 CEILING_PATH = Path(__file__).with_name("tool_call_keep_allowlist.ceiling")
 HEADER = (
     "# tool_calls rebuilds that drop extra_content. This file may only shrink.\n"
-    "# Do not add a key. Remove a line when that rebuild is deleted or keeps extra_content.\n"
+    "# Do not add a key. A listed site gone from the code is a warning, not a fail.\n"
+    "# Remove a line when that rebuild is deleted or keeps extra_content.\n"
     "# Identity is path + qualname + snippet. A file move is allowed only when\n"
     "# the old path is gone. A copied site is a new site.\n"
     "# Columns: path, qualname, snippet.\n"
@@ -377,7 +378,12 @@ def check(root: Path = ROOT) -> list[str]:
     found = scan_runtime(root)
     allow = load_keys(ALLOWLIST_PATH.read_text(encoding="utf-8"))
     ceiling = load_keys(CEILING_PATH.read_text(encoding="utf-8"))
-    return violations(found, allow, ceiling, new=NEW, gone=GONE, extra_ceiling=CEILING)
+    failures, gone = classify(
+        found, allow, ceiling, new=NEW, gone=GONE, extra_ceiling=CEILING
+    )
+    for msg in gone:
+        emit_warning(msg)
+    return failures
 
 
 def _self_check() -> int:

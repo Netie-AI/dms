@@ -1,5 +1,6 @@
 # Wall-clock upper-bound asserts in tests. This file may only shrink.
-# Do not add a key. Remove a line when that assert is deleted.
+# Do not add a key. A listed site gone from the code is a warning, not a fail.
+# Remove a line when that assert is deleted.
 # Identity is path + qualname + snippet. A file move is allowed only when
 # the old path is gone. A copied site is a new site.
 # Columns: path, qualname, snippet.

@@ -352,6 +352,23 @@ def test_two_sites_sharing_one_identity_fail() -> None:
     assert any("two sites share one identity" in item for item in messages)
 
 
+def test_a_gone_allowlist_line_is_a_warning_not_a_fail(
+    capsys, monkeypatch
+) -> None:
+    shrink = _verify("shrink_allowlist")
+    site = "tests/old.py\ttest_x\tassert elapsed < 1.0"
+    failures, gone = shrink.classify(set(), {site}, {site})
+    assert failures == []
+    assert any("gone from the code" in item and site in item for item in gone)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    for msg in gone:
+        shrink.emit_warning(msg)
+    err = capsys.readouterr().err
+    assert "gone from the code" in err
+    assert "::warning::" in err
+    assert site in err
+
+
 def test_ceilings_are_pinned() -> None:
     wall = _verify("wall_clock_assert_gate")
     weaken = _verify("test_weaken_gate")

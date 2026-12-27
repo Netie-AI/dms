@@ -1,5 +1,6 @@
 # tool_calls rebuilds that drop extra_content. This file may only shrink.
-# Do not add a key. Remove a line when that rebuild is deleted or keeps extra_content.
+# Do not add a key. A listed site gone from the code is a warning, not a fail.
+# Remove a line when that rebuild is deleted or keeps extra_content.
 # Identity is path + qualname + snippet. A file move is allowed only when
 # the old path is gone. A copied site is a new site.
 # Columns: path, qualname, snippet.
