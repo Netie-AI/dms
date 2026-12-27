@@ -267,6 +267,9 @@ from dms_executor.ml_studio import (
     read_run as ml_read_run,  # noqa: F401 - re-exported
 )
 from dms_executor.ml_studio import (
+    start_forecast as ml_start_forecast,  # noqa: F401 - re-exported
+)
+from dms_executor.ml_studio import (
     start_run as ml_start_run,  # noqa: F401 - re-exported
 )
 from dms_executor.name_echo import (
@@ -4094,6 +4097,7 @@ __all__ = [
     "create_app_read_run",
     "MlRunBusy",
     "ml_read_run",
+    "ml_start_forecast",
     "ml_start_run",
     "forecast_run",
     "QueryJobRefusedError",

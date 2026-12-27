@@ -52,6 +52,7 @@ __all__ = [
     "read_run",
     "RunBusy",
     "register_task",
+    "start_forecast",
     "start_run",
 ]
 
@@ -186,6 +187,7 @@ def read_run(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any]
     """The run, only for the actor and Space that started it. Otherwise None.
 
     A run still open past its deadline is closed as failed ``time_budget``.
+    A forecast run's open step is closed as failed with it.
     """
     doc = _load(run_id)
     if doc is None:
@@ -193,15 +195,464 @@ def read_run(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any]
     if str(doc.get("actor") or "") != str(actor or "") or doc.get("space_id") != space_id:
         return None
     if doc.get("status") in _OPEN and time.time() > float(doc.get("deadline_epoch") or 0):
-        _finish_if_open(
-            run_id,
-            status="failed",
-            error=None,
-            card=_failed("time_budget"),
-            finished=_now(),
-        )
+        if doc.get("kind") == FORECAST_KIND:
+            _close_forecast(run_id, "time_budget")
+        else:
+            _finish_if_open(
+                run_id,
+                status="failed",
+                error=None,
+                card=_failed("time_budget"),
+                finished=_now(),
+            )
         doc = _load(run_id) or doc
     return doc
+
+
+# ---------------------------------------------------------------- chat forecast
+#: A forecast run asked from a chat answer. The model wrote the SQL; Netie's
+#: script (``ml_forecast_script``) fits it. Steps are written as they happen.
+FORECAST_KIND = "forecast"
+FORECAST_STEPS = (
+    "read_history",
+    "clean",
+    "split",
+    "fit:same_month_last_year",
+    "fit:trend_line",
+    "fit:trend_and_season",
+    "test",
+    "pick",
+    "forecast",
+)
+#: What the person reads when a forecast is refused or fails: what happened, what to do.
+_FORECAST_SAY = {
+    "flag_off": "Forecasts are switched off here. Ask an administrator to turn them on.",
+    "warehouse_missing": "The data for this Space is not loaded. Load it and ask again.",
+    "grant_unread": "I could not read what this Space may see. Try again in a minute.",
+    "no_granted_table": "This Space has no table it may read. Ask a steward to grant one.",
+    "unknown_table": "The history reads a table this Space may not see. Ask about granted data.",
+    "pii_column": "The history reads personal data, so it is not fitted. Ask for totals only.",
+    "not_aggregated": "The history is not a monthly total. Ask again for totals per month.",
+    "row_level_grain": (
+        "Some months cover fewer than 5 records, so they are not fitted. "
+        "Ask for a wider total per month."
+    ),
+    "sql_not_analyzable": "The history query could not be checked. Ask the question again.",
+    "sql_failed": "The history query failed when it ran again. Ask the question again.",
+    "row_budget": "The history has more rows than one forecast reads. Ask for monthly totals.",
+    "column_missing": (
+        "The history rows do not hold the month, the value and the last day of each month. "
+        "Ask the question again."
+    ),
+    "month_unreadable": "A month in the history could not be read as a date. Ask again.",
+    "last_day_outside_month": "The last day given for a month falls outside it. Ask again.",
+    "value_empty": "A month in the history has no value, so no forecast is drawn.",
+    "month_repeated": "A month appears twice in the history. Ask for one total per month.",
+    "months_ahead": "A forecast here looks 1 to 12 months ahead. Ask for fewer months.",
+    "time_budget": "The forecast ran out of time and was stopped. Ask again.",
+    "step_failed": "A forecast step failed. Ask again, and if it fails again, report it.",
+}
+
+
+def start_forecast(
+    *,
+    question: str,
+    space_id: str,
+    sql: str,
+    month_column: str,
+    value_column: str,
+    last_day_column: str,
+    months_ahead: int,
+    actor: str | None = None,
+    event_id: str | None = None,
+    inline: bool = False,
+) -> dict[str, Any]:
+    """Start a chat forecast in a free slot. The record keeps the SQL, the script and each step."""
+    if not enabled():
+        raise PermissionError("flag_off")
+    if not _SLOTS.acquire(blocking=False):
+        raise RunBusy("ml_studio_busy")
+    from dms_executor.ml_fit import forecast_script
+
+    run_id = uuid.uuid4().hex
+    declared = {
+        "month": month_column,
+        "value": value_column,
+        "last_day": last_day_column,
+        "months_ahead": int(months_ahead),
+    }
+    doc = {
+        "run_id": run_id,
+        "kind": FORECAST_KIND,
+        "status": "queued",
+        "question": question,
+        "space_id": space_id,
+        "actor": actor or "",
+        "created": _now(),
+        "deadline_epoch": time.time() + RUN_SECONDS,
+        "gate_event_id": event_id,
+        # The statement the model wrote, kept whole: the run can be read again from it.
+        "sql": sql,
+        "sql_author": "model",
+        "declared": declared,
+        "script": forecast_script(),
+        "call": forecast_call(declared),
+        "steps": [],
+        "input_rows": [],
+        "output": None,
+        "sentence": None,
+        "rows": [],
+        "model_rows": [],
+        "notes": [],
+        "error": None,
+    }
+    try:
+        _write(run_id, doc)
+    except BaseException:
+        _SLOTS.release()
+        raise
+
+    def work() -> None:
+        try:
+            _patch_open(run_id, status="running")
+            execute_forecast(run_id, space_id=space_id, sql=sql, declared=declared)
+        except Exception as exc:  # noqa: BLE001 - store the class, never the text
+            _close_forecast(run_id, "step_failed", error=type(exc).__name__)
+        finally:
+            _SLOTS.release()
+
+    if inline:
+        work()
+    else:
+        try:
+            threading.Thread(
+                target=copy_context().run, args=(work,), name="dms-ml-forecast", daemon=True
+            ).start()
+        except BaseException:
+            _SLOTS.release()
+            raise
+    return _load(run_id) or doc
+
+
+def forecast_call(declared: dict[str, Any]) -> str:
+    """The exact call the run makes, with its real arguments."""
+    return (
+        "forecast(rows, "
+        f"month={declared['month']!r}, value={declared['value']!r}, "
+        f"last_day={declared['last_day']!r}, months_ahead={int(declared['months_ahead'])})"
+    )
+
+
+class _RunLog:
+    """Steps written to the run record when they start and when they end."""
+
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+        self.steps: list[dict[str, Any]] = []
+        self._clock: dict[str, float] = {}
+
+    def start(self, name: str) -> None:
+        self._clock[name] = time.perf_counter()
+        step = {"name": name, "status": "running", "started": _now(), "ended": None, "ms": None}
+        self.steps.append(step)
+        self._save()
+
+    def end(self, name: str, status: str, result: dict[str, Any]) -> None:
+        for step in reversed(self.steps):
+            if step["name"] == name and step["status"] == "running":
+                began = self._clock.pop(name, time.perf_counter())
+                step.update(
+                    status=status,
+                    ended=_now(),
+                    ms=round((time.perf_counter() - began) * 1000, 1),
+                    result=json.loads(json.dumps(result, default=str)),
+                )
+                break
+        self._save()
+
+    def _save(self) -> None:
+        _patch_open(self.run_id, steps=[dict(step) for step in self.steps])
+
+
+def execute_forecast(
+    run_id: str, *, space_id: str, sql: str, declared: dict[str, Any]
+) -> dict[str, Any]:
+    """Read the history with the model's SQL, then run Netie's script on those rows."""
+    from dms_executor.ml_fit import fit_monthly
+
+    log = _RunLog(run_id)
+    log.start("read_history")
+    rows, why = read_history(space_id, sql)
+    if why:
+        log.end("read_history", "refused", {"reason": why})
+        return _close_forecast(run_id, why)
+    clean_rows = [_json_row(row) for row in rows]
+    columns = list(clean_rows[0]) if clean_rows else []
+    log.end("read_history", "done", {"rows_read": len(clean_rows), "columns": columns})
+    _patch_open(run_id, input_rows=clean_rows)
+    output = fit_monthly(
+        clean_rows,
+        month=str(declared["month"]),
+        value=str(declared["value"]),
+        last_day=str(declared["last_day"]),
+        months_ahead=int(declared["months_ahead"]),
+        log=log,
+    )
+    return _settle_forecast(run_id, output)
+
+
+def read_history(space_id: str, sql: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Every row of the model's statement, checked as a planner statement is. Never cut."""
+    from dms_executor.demo_warehouse import warehouse_path
+    from dms_executor.sql_loop import run_readonly
+
+    path = warehouse_path()
+    if not path.is_file():
+        return [], "warehouse_missing"
+    try:
+        granted = granted_tables(space_id, path)
+    except Exception:  # noqa: BLE001 - an unread grant grants nothing
+        return [], "grant_unread"
+    if not granted:
+        return [], "no_granted_table"
+    schema, known, pii, err = describe_schema(path, granted)
+    if err:
+        return [], _safe_code(err)
+    if not schema:
+        return [], "no_granted_table"
+    checked = check_model_sql(sql, known, pii)
+    if checked:
+        return [], checked
+    counted = grain_sql(sql)
+    if counted is None:
+        return [], "row_level_grain"
+    fetched, sql_err = run_readonly(_cap_sql(counted), path, grants=set(known))
+    if sql_err:
+        return [], "sql_failed"
+    got = fetched or []
+    if len(got) > MAX_ROWS:
+        return [], "row_budget"
+    kept, grain_why = _drop_group_counts(got)
+    if grain_why:
+        return [], grain_why
+    if _pay_withheld(sql, schema, kept, path, known):
+        return [], "pii_column"
+    columns, frame = _frame(kept)
+    leaked = _result_pii(columns, frame)
+    if leaked:
+        return [], leaked
+    return kept, None
+
+
+def _pay_withheld(
+    sql: str,
+    schema: list[dict[str, str]],
+    rows: list[dict[str, Any]],
+    path: Path,
+    known: set[str],
+) -> bool:
+    """True when a pay figure in the rows is one person's: the ask's own pay rule."""
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.pay_totals import is_withheld, pay_withheld
+    from dms_executor.sql_loop import run_readonly
+
+    columns_of: dict[str, list[str]] = {}
+    for col in schema:
+        names = columns_of.setdefault(col["table_name"], [])
+        names.append(col["column_name"])
+        columns_of[f"{col['table_schema']}.{col['table_name']}"] = names
+
+    def probe(statement: str) -> list[list[Any]]:
+        got, _ = run_readonly(statement, path, grants=set(known))
+        return [list(row.values()) for row in got or []]
+
+    names = list(rows[0]) if rows else []
+    held = pay_withheld(sql, columns_of, names, probe, dialect=SERVING_DIALECT)
+    return any(
+        is_withheld(held[m.casefold()], row[m])
+        for row in rows
+        for m in names
+        if m.casefold() in held
+    )
+
+
+def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
+    """One sentence with the figures, written from the script output. No model writes it."""
+    status = output.get("status")
+    reason = str(output.get("reason") or "")
+    detail = output.get("refused_detail") or {}
+    held = output.get("held_out") or {}
+    months = list(held.get("months") or [])
+    window = f"{months[0]} to {months[-1]}" if months else ""
+    models = {m["name"]: m for m in output.get("models") or []}
+    base = models.get(str(output.get("baseline") or ""), {}).get("held_out_miss")
+    if status == "forecast":
+        points = output.get("forecast") or []
+        winner = models.get(str(output.get("winner")), {})
+        values = _join([_fmt(p["value"]) for p in points])
+        span = points[0]["month"]
+        if len(points) > 1:
+            span = f"{span} to {points[-1]['month']}"
+        return (
+            f"Forecast of {value_label} for {span}: {values}, from "
+            f"{str(winner.get('label') or '').lower()}, which missed "
+            f"{_fmt(winner.get('held_out_miss'))} on average on the held-out months {window} "
+            f"against {_fmt(base)} for the same month last year."
+        )
+    if status == "no_better_than_baseline":
+        return (
+            f"No model beat the simple baseline on the held-out months {window} "
+            f"(same month last year missed {_fmt(base)} on average), so no forecast line is drawn."
+        )
+    if reason == "too_short":
+        return (
+            f"There are {detail.get('full_months')} full months of history and this forecast "
+            f"needs at least {detail.get('needed')}, so no forecast line is drawn."
+        )
+    if reason == "gaps":
+        missing = ", ".join(str(m) for m in detail.get("missing") or [])
+        return (
+            f"The history has {detail.get('missing_count')} missing months ({missing}), "
+            "so no forecast line is drawn. Ask for history with every month present."
+        )
+    return _FORECAST_SAY.get(reason, _FORECAST_SAY["step_failed"])
+
+
+def forecast_rows(output: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The card's table: each month with its part, and each model with its held-out miss."""
+    held = output.get("held_out") or {}
+    held_months = list(held.get("months") or [])
+    winner = output.get("winner")
+    predicted: list[float] = []
+    for model in output.get("models") or []:
+        if model.get("name") == winner:
+            predicted = list(model.get("held_out_predicted") or [])
+    rows: list[dict[str, Any]] = []
+    for point in output.get("history") or []:
+        part = "held_out" if point["month"] in held_months else "history"
+        row: dict[str, Any] = {
+            "month": point["month"],
+            "part": part,
+            "actual": point["value"],
+            "forecast": None,
+            "low": None,
+            "high": None,
+        }
+        if part == "held_out" and predicted:
+            row["forecast"] = predicted[held_months.index(point["month"])]
+        rows.append(row)
+    for point in output.get("forecast") or []:
+        rows.append(
+            {
+                "month": point["month"],
+                "part": "forecast",
+                "actual": None,
+                "forecast": point["value"],
+                "low": point["low"],
+                "high": point["high"],
+            }
+        )
+    models = [
+        {
+            "model": m.get("label"),
+            "name": m.get("name"),
+            "role": m.get("role"),
+            "status": m.get("status"),
+            "held_out_miss": m.get("held_out_miss"),
+            "held_out_months": f"{held_months[0]} to {held_months[-1]}" if held_months else "",
+            "picked": m.get("name") == winner,
+            "skipped_because": m.get("skipped_because"),
+        }
+        for m in output.get("models") or []
+    ]
+    return rows, models
+
+
+def _settle_forecast(run_id: str, output: dict[str, Any]) -> dict[str, Any]:
+    with _LOCK:
+        doc = _load(run_id)
+    if doc is None:
+        return {}
+    declared = doc.get("declared") or {}
+    rows, model_rows = forecast_rows(output)
+    notes = []
+    part = (output.get("months") or {}).get("part_month_left_out") or (
+        (output.get("refused_detail") or {}).get("part_month")
+    )
+    if part:
+        notes.append(
+            f"{part['month']} is left out as a part month: its data ends on {part['last_day']}."
+        )
+    status = "succeeded" if output.get("status") in {"forecast", "no_better_than_baseline"} else (
+        "refused" if output.get("status") == "refused" else "failed"
+    )
+    _patch_open(
+        run_id,
+        status=status,
+        output=output,
+        sentence=forecast_sentence(output, str(declared.get("value") or "the value")),
+        rows=rows,
+        model_rows=model_rows,
+        notes=notes,
+        finished=_now(),
+    )
+    return _load(run_id) or {}
+
+
+def _close_forecast(run_id: str, reason: str, error: str | None = None) -> dict[str, Any]:
+    """Close an open forecast as refused or failed. The step still open is marked failed."""
+    with _LOCK:
+        doc = _load(run_id)
+        if doc is None or doc.get("status") not in _OPEN:
+            return doc or {}
+        steps = [dict(step) for step in doc.get("steps") or []]
+        for step in steps:
+            if step.get("status") == "running":
+                step.update(status="failed", ended=_now(), result={"reason": reason})
+        refused = reason not in {"time_budget", "step_failed", "sql_failed"}
+        doc.update(
+            status="refused" if refused else "failed",
+            steps=steps,
+            output={"status": "refused" if refused else "failed", "reason": reason},
+            sentence=_FORECAST_SAY.get(reason, _FORECAST_SAY["step_failed"]),
+            error=error,
+            finished=_now(),
+        )
+        _write_locked(run_id, doc)
+    return doc
+
+
+def _patch_open(run_id: str, **patch: Any) -> None:
+    """``_finish_if_open`` under its own name: a step write on a closed run is dropped."""
+    _finish_if_open(run_id, **patch)
+
+
+def _json_row(row: dict[str, Any]) -> dict[str, Any]:
+    """A row as JSON keeps it: dates as ISO text, decimals as floats. The script reads these."""
+    out: dict[str, Any] = {}
+    for key, value in row.items():
+        if hasattr(value, "isoformat"):
+            out[str(key)] = value.isoformat()
+        elif isinstance(value, bool) or value is None or isinstance(value, int | float | str):
+            out[str(key)] = value
+        else:
+            try:
+                out[str(key)] = float(value)
+            except (TypeError, ValueError):
+                out[str(key)] = str(value)
+    return out
+
+
+def _fmt(value: Any) -> str:
+    if value is None:
+        return "no figure"
+    return f"{float(value):,.2f}"
+
+
+def _join(items: list[str]) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _load(run_id: str) -> dict[str, Any] | None:
@@ -691,6 +1142,14 @@ def _write(run_id: str, doc: dict[str, Any]) -> None:
     with _LOCK:
         tmp.write_text(json.dumps(doc, default=str), encoding="utf-8")
         tmp.replace(path)
+
+
+def _write_locked(run_id: str, doc: dict[str, Any]) -> None:
+    """``_write`` for a caller that already holds ``_LOCK``."""
+    path = _path(run_id)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc, default=str), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _finish_if_open(run_id: str, **patch: Any) -> None:
