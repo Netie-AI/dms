@@ -43,28 +43,20 @@ def hint(sql: str, dialect: str, run: Run) -> str:
     try:
         root = parse_one(sql, read=dialect or SERVING_DIALECT)
         for select in root.find_all(exp.Select):
-            by_itself = _ranks_by_its_own_key(select)
-            if by_itself is None and not _counts_rows(select):
+            if not _counts_rows(select):
                 continue
             for joined, outer in _joined(select, root):
                 for other, key, own in _may_be_missing(joined):
                     if not _wrong(root, joined, outer, other, key, own, dialect, run):
                         continue
-                    if by_itself is not None:
-                        table = by_itself.this.expressions[0].table.casefold()
-                        if (
-                            select is joined
-                            and table not in ("", other.alias_or_name.casefold())
-                            and not _found(_above_one(select, by_itself), root, joined, dialect,
-                                           run)
-                        ):
-                            return _words(other, key, None, by_itself)
-                        continue
                     if not _same(root, select, joined, key, own, dialect, run):
                         # In a rank every record would count one of itself.
-                        offered = not _in_order_by(root, select) and _alone(
-                            root, joined, own, dialect, run
-                        )
+                        try:
+                            offered = not _in_order_by(root, select) and _alone(
+                                root, joined, own, dialect, run
+                            )
+                        except Exception:  # noqa: BLE001 - known to be wrong by now
+                            offered = False
                         return _words(other, key, own if offered else None)
     except Exception as exc:  # noqa: BLE001 - the other checks still stand
         log.warning(
@@ -106,14 +98,8 @@ def _words(
     other: exp.Expression,
     key: exp.Column,
     own: exp.Column | None,
-    by_itself: exp.Expression | None = None,
 ) -> str:
     name = other.name if isinstance(other, exp.Table) else other.alias_or_name
-    if by_itself is not None:
-        return (
-            f"{REASON}: {by_itself.sql()} is 1 for every row here, so ORDER BY it ranks nothing. "
-            f"Use COUNT({key.sql()}) to count {name}."
-        )
     distinct = f" To count the records themselves, use COUNT(DISTINCT {own.sql()})." if own else ""
     return (
         f"{REASON}: COUNT(*) over this LEFT JOIN counts a record with nothing in {name} as 1. "
@@ -162,27 +148,6 @@ def _in_order_by(root: exp.Expression, select: exp.Select) -> bool:
         if counts(meant) or any(c.name.casefold() in names for c in meant.find_all(exp.Column)):
             return True
     return False
-
-
-def _ranks_by_its_own_key(select: exp.Select) -> exp.Expression | None:
-    """``ORDER BY COUNT(DISTINCT m.id) LIMIT 3``: the count that such a cut ranks by."""
-    order = select.args.get("order")
-    if order is None or not select.args.get("limit") or not select.args.get("group"):
-        return None
-    first = _meant(select, order.expressions[0])
-    if not isinstance(first, exp.Count) or not isinstance(first.this, exp.Distinct):
-        return None
-    held = first.this.expressions
-    return first if len(held) == 1 and isinstance(held[0], exp.Column) else None
-
-
-def _above_one(select: exp.Select, count: exp.Expression) -> exp.Select:
-    """Is there a group where ``count`` is not 1?"""
-    probe = select.copy()
-    for part in ("order", "limit", "offset", "with", "with_"):
-        probe.set(part, None)
-    more = exp.GT(this=count.copy(), expression=exp.Literal.number(1))
-    return probe.having(more).limit(1)
 
 
 def _relations(select: exp.Select) -> tuple[exp.Expression | None, list[exp.Join]]:
@@ -429,8 +394,8 @@ def _same(
 ) -> bool:
     """Counting the key gives the same rows, so nothing wrong is shown.
 
-    If that cannot be asked, no: a record without a match is known to be counted by then,
-    and the advice, to count the key, is right for these questions too.
+    Out of time, nothing is said. If the data refuses the question, no: a record without a
+    match is known to be counted by then, and the advice is right for these questions too.
     """
     counted: exp.Expression = key
     if select is not joined:
@@ -471,6 +436,8 @@ def _same(
                                    own, one_record, dialect or SERVING_DIALECT, run)
         return same() if reached is None else not reached
     except Exception as exc:  # noqa: BLE001 - see above
+        if _late(exc):
+            raise  # a slow machine may not turn a right answer into a refusal
         log.info("none_counted_not_compared error=%s", type(exc).__name__)
         return False
 
@@ -543,7 +510,7 @@ def _same_rows(before: Sequence[Sequence[Any]], after: Sequence[Sequence[Any]]) 
     def parts(row: Sequence[Any]) -> tuple[str, list[float]]:
         # NaN is not close to itself, so it stays with the exact part.
         near = [v for v in row if isinstance(v, float) and not math.isnan(v)]
-        exact = [None if isinstance(v, float) and not math.isnan(v) else v for v in row]
+        exact = [float if isinstance(v, float) and not math.isnan(v) else v for v in row]
         return repr(exact), near
 
     one, two = sorted(map(parts, before)), sorted(map(parts, after))
@@ -577,5 +544,7 @@ def _alone(
     twice = exp.select("1").from_(table.copy()).group_by(own.copy()).having("COUNT(*) > 1")
     try:
         return not _found(twice.limit(1), root, joined, dialect, run)
-    except Exception:  # noqa: BLE001 - then the advice leaves it out
+    except Exception as exc:  # noqa: BLE001 - then the advice leaves it out
+        if _late(exc):
+            raise
         return False

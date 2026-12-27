@@ -171,9 +171,6 @@ def test_a_shared_first_place_is_not_taken_for_a_wrong_count() -> None:
     assert _hint(top.format("DESC", 1001), *facts) == ""
 
 
-COUNTED = "SELECT s.id FROM shop s LEFT JOIN sale o ON o.shop = s.id GROUP BY 1 ORDER BY {} LIMIT 1"
-
-
 @pytest.mark.parametrize("sql", [
     PER_SHOP.format("") + " ORDER BY COUNT(*) LIMIT 1",
     PER_SHOP.format("") + " ORDER BY n DESC LIMIT 3",
@@ -186,24 +183,60 @@ def test_a_rank_is_only_told_to_count_the_other_table(sql: str) -> None:
     assert "COUNT(o.shop)" in told and "DISTINCT" not in told, told
 
 
-def test_a_rank_by_the_records_own_key_is_not_served(lake: tuple[Path, set[str]]) -> None:
-    """Boron has no order, so it is the one with the fewest. By its own key all have one."""
-    rank = ("SELECT s.supplier_name FROM bronze.suppliers s LEFT JOIN bronze.orders o "
-            "ON o.supplier_id = s.supplier_id GROUP BY s.supplier_name ORDER BY {} LIMIT 1")
-    wrong = rank.format("COUNT(DISTINCT s.supplier_id)")
-    env, told = _ask(lake, wrong)
-    assert env["abstained"] is True and env["rows"] == [], env["text"]
-    assert any("COUNT(o.supplier_id)" in t for t in told), told[-1]
-    env, _told = _ask(lake, wrong, mend=rank.format("COUNT(o.supplier_id)"))
-    assert env["abstained"] is False, env["text"]
-    assert [tuple(r.values()) for r in env["rows"]] == [("Boron",)]
-    assert env["text"].startswith("Here are the rows."), env["text"]
+COUNTED = "FROM shop s LEFT JOIN sale o ON o.shop = s.id GROUP BY"
 
 
-def test_a_count_of_records_that_can_be_ranked_is_left_alone() -> None:
-    """Area 1 has two shops and area 2 one: here the shops themselves are counted."""
-    sql = COUNTED.replace("s.id FROM", "s.area FROM").format("COUNT(DISTINCT s.id) DESC")
-    assert _hint(sql, *SHOPS, SALES.format("('A','open'), ('A','open')")) == ""
+@pytest.mark.parametrize("sql", [
+    f"SELECT s.id, COUNT(*) AS n, COUNT(DISTINCT o.state) AS k {COUNTED} 1 ORDER BY k LIMIT 2",
+    f"SELECT s.id, COUNT(*) AS n, COUNT(DISTINCT o.state) AS k {COUNTED} 1 ORDER BY 3 LIMIT 1",
+    f"SELECT s.id, COUNT(1) AS n {COUNTED} 1 ORDER BY COUNT(DISTINCT o.state), s.id LIMIT 2",
+    f"SELECT s.id, COUNT(*) AS n, COUNT(DISTINCT s.id) AS k {COUNTED} 1 ORDER BY k LIMIT 3",
+    f"SELECT s.area, COUNT(*) AS n, COUNT(DISTINCT s.id) AS k {COUNTED} 1 ORDER BY k DESC LIMIT 2",
+    f"SELECT s.area, COUNT(*) AS n {COUNTED} 1 ORDER BY COUNT(DISTINCT s.id) LIMIT 2",
+], ids=["states", "by_place", "count_of_one", "own_key", "own_key_per_area", "own_key_hidden"])
+def test_a_rank_by_another_count_does_not_hide_a_wrong_one(sql: str) -> None:
+    """Shop C has no sale. The rank is by COUNT(DISTINCT ...), the count beside it is wrong."""
+    sales = SALES.format("('A','open'), ('A','shut'), ('B','open')")
+    assert "COUNT(o.shop)" in _hint(sql, *SHOPS, sales)
+
+
+@pytest.mark.parametrize("error", [TimeoutError("x"), RuntimeError("statement_timeout")],
+                         ids=["budget", "statement"])
+@pytest.mark.parametrize("at", range(6))
+@pytest.mark.parametrize("sql", [
+    f"SELECT s.id, SUM(o.eur) AS total {COUNTED} 1 HAVING COUNT(*) > 1 ORDER BY 2 DESC LIMIT 5",
+    f"SELECT s.id {COUNTED} s.id ORDER BY COUNT(*) DESC, s.id LIMIT 2",
+], ids=["having", "rank"])
+def test_out_of_time_a_right_answer_is_left_alone(sql: str, at: int, error: Exception) -> None:
+    """Whichever of the questions to the data is the one that takes too long."""
+    con = duckdb.connect()
+    con.execute(SHOPS[0])
+    con.execute("CREATE TABLE sale AS SELECT * FROM "
+                "(VALUES ('A', 5), ('A', 6), ('B', 7)) t(shop, eur)")
+    asked: list[str] = []
+
+    def run(question: str) -> Any:
+        asked.append(question)
+        if len(asked) > at:
+            raise error
+        return con.execute(question).fetchall()
+
+    assert none_counted.hint(sql, "duckdb", run) == ""
+    con.close()
+
+
+@pytest.mark.parametrize("name", [c["name"] for c in CASES])
+def test_with_no_time_at_all_nothing_is_sent_back(
+    lake: tuple[Path, set[str]], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(none_counted, "BUDGET_S", 0.0)
+    _env, told = _ask(lake, next(c["sql"] for c in CASES if c["name"] == name))
+    assert "none_counted" not in " ".join(told)
+
+
+def test_a_number_and_an_empty_cell_are_not_the_same() -> None:
+    assert not none_counted._same_rows([(None, 5.0)], [(5.0, None)])
+    assert none_counted._same_rows([(None, 5.0)], [(None, 5.0)])
 
 
 @pytest.mark.parametrize("group", ["s.id, s.area", "s.area, s.id", "s.id"])
