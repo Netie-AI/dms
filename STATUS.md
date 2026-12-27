@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-27, forecast in the chat (`DMS_ML_STUDIO=1` and `DMS_STUDIO_WORKFLOWS=1`, both default off)
+**Tip:** On, `run_sql` has an optional `forecast` field the model fills; no word rule decides. The answer stays the history (badge `AI_SQL_RAN`) and carries `forecast_request`. The chat Forecast block posts `/v1/studio/ml/forecasts` (gated `studio.ml_run`); the run re-reads the history with that SQL and runs `ml_forecast_script.py` (Netie's code, shown byte for byte with sha256 and the exact call). Steps are written by the server with real times. Part month at the end left out, gaps and short history refused, no line unless a model beats same-month-last-year on the held-out months. Live model unmeasured. Not PASS.
 **Last updated:** 2026-12-27, SQL Server driver in the API image
 **Tip:** API image installs `msodbcsql18` (`ACCEPT_EULA=Y`) + `unixodbc` and `pyodbc` (also a `dms-executor` dep) via Microsoft's config `.deb` (Debian 13 uses the 2025 signing key). Live / guest trial can connect to external SQL Server beside MySQL and PostgreSQL. Live Azure SQL unmeasured. Not PASS.
 **Last updated:** 2026-12-26, unlinked EXISTS join gate (JOIN-HOLE-01 remainder)
