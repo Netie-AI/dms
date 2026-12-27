@@ -36,6 +36,9 @@ def test_image_has_the_driver_for_the_sqlserver_kind() -> None:
     assert "msodbcsql18" in DOCKERFILE
     assert "ACCEPT_EULA=Y" in DOCKERFILE
     assert "unixodbc" in DOCKERFILE
+    assert "libgssapi-krb5-2" in DOCKERFILE
+    assert "ldd" in DOCKERFILE
+    assert "not found" in DOCKERFILE
     # Debian 13 (python:3.11-slim) signs the Microsoft repo with the 2025
     # key; microsoft.asc is the pre-May-2025 key and apt then refuses the
     # repo. Microsoft's config .deb installs the matching key for the OS.

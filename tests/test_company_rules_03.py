@@ -577,3 +577,21 @@ def test_disagree_question_never_offers_two_identical_choices(tmp_path: Path) ->
     assert readings[0].startswith(f"Use “{one}”") and readings[1].startswith(f"Use “{two}”")
     assert QUESTION  # the same question as every other test here
     assert _answer  # keeps the shared helper import honest
+
+
+def test_same_question_same_approved_rule_gives_the_same_figure(tmp_path: Path) -> None:
+    db = _sales_db(tmp_path)
+    _upload("handbook.docx", _handbook())
+    _approve(RULE_LINE)
+    first = _ask(db, _model(PAID_SQL, "Sales were {f1}.", 170.0, ["R1"]))["envelope"]
+    second = _ask(db, _model(PAID_SQL, "Sales were {f1}.", 170.0, ["R1"]))["envelope"]
+    assert first["abstained"] is False
+    assert first["text"] == second["text"]
+    assert first["text"].startswith("Sales were 170")
+    assert [row["sales"] for row in first["rows"]] == [170.0]
+    assert first["rows"] == second["rows"]
+    assert first["sql_used"] == second["sql_used"] == PAID_SQL
+    assert first["rules"] == second["rules"]
+    assert first["rules"][0]["quote"] == RULE_LINE
+    assert_envelope_valid(first)
+    assert_envelope_valid(second)

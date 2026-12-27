@@ -99,3 +99,10 @@ a test, a CI gate, or a RULES line).
 - Fix folded in: people-map lineage skips PII direct abstain; CTE aliases excluded from
   `_sql_cited_labels`; ISO dates yield a year token. Label the shim backend honestly
   (Gemini vs Grok vs deterministic-test). Space names need a unique suffix or 409 on rerun.
+
+## 2026-12-27 - ruff format on an existing file is a large unrelated diff
+
+- What went wrong: `ruff format` on `stated_values.py`, `plain_reasons.py` and
+  `verified_queries.py` rewrapped lines this change did not touch.
+- Root cause: CLAUDE.md says run ruff format only on files you wrote.
+- Fix folded in: format new test files only; restore wrap-only hunks on existing files.
