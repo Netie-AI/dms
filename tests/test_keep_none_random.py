@@ -73,3 +73,5 @@ def test_no_wrong_count_gets_through() -> None:
     wrong = sum(n for (_kind, ok, _told), n in seen.items() if not ok)
     served = sum(n for (_kind, ok, told), n in seen.items() if ok and not told)
     assert wrong > 60 and served > 100, seen  # it met many of both
+    # The shop's own id settles every tie, so no right rank of that kind is sent back.
+    assert seen["top_by_id", True, False] > 10 and not seen["top_by_id", True, True], seen

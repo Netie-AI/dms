@@ -171,6 +171,91 @@ def test_a_shared_first_place_is_not_taken_for_a_wrong_count() -> None:
     assert _hint(top.format("DESC", 1001), *facts) == ""
 
 
+COUNTED = "SELECT s.id FROM shop s LEFT JOIN sale o ON o.shop = s.id GROUP BY 1 ORDER BY {} LIMIT 1"
+
+
+@pytest.mark.parametrize("sql", [
+    PER_SHOP.format("") + " ORDER BY COUNT(*) LIMIT 1",
+    PER_SHOP.format("") + " ORDER BY n DESC LIMIT 3",
+    PER_SHOP.format("") + " ORDER BY 2 LIMIT 1",
+    f"WITH k AS ({PER_SHOP.format('')}) SELECT id, n FROM k ORDER BY n DESC LIMIT 3",
+], ids=["count", "alias", "place", "later_step"])
+def test_a_rank_is_only_told_to_count_the_other_table(sql: str) -> None:
+    """COUNT(DISTINCT s.id) is 1 for every shop, so a rank by it is a rank by nothing."""
+    told = _hint(sql, *SHOPS, SALES.format("('A','open'), ('A','open')"))
+    assert "COUNT(o.shop)" in told and "DISTINCT" not in told, told
+
+
+def test_a_rank_by_the_records_own_key_is_not_served(lake: tuple[Path, set[str]]) -> None:
+    """Boron has no order, so it is the one with the fewest. By its own key all have one."""
+    rank = ("SELECT s.supplier_name FROM bronze.suppliers s LEFT JOIN bronze.orders o "
+            "ON o.supplier_id = s.supplier_id GROUP BY s.supplier_name ORDER BY {} LIMIT 1")
+    wrong = rank.format("COUNT(DISTINCT s.supplier_id)")
+    env, told = _ask(lake, wrong)
+    assert env["abstained"] is True and env["rows"] == [], env["text"]
+    assert any("COUNT(o.supplier_id)" in t for t in told), told[-1]
+    env, _told = _ask(lake, wrong, mend=rank.format("COUNT(o.supplier_id)"))
+    assert env["abstained"] is False, env["text"]
+    assert [tuple(r.values()) for r in env["rows"]] == [("Boron",)]
+    assert env["text"].startswith("Here are the rows."), env["text"]
+
+
+def test_a_count_of_records_that_can_be_ranked_is_left_alone() -> None:
+    """Area 1 has two shops and area 2 one: here the shops themselves are counted."""
+    sql = COUNTED.replace("s.id FROM", "s.area FROM").format("COUNT(DISTINCT s.id) DESC")
+    assert _hint(sql, *SHOPS, SALES.format("('A','open'), ('A','open')")) == ""
+
+
+@pytest.mark.parametrize("group", ["s.id, s.area", "s.area, s.id", "s.id"])
+def test_the_records_own_key_settles_a_shared_place(group: str) -> None:
+    """A has two sales, B one, C none. The first two are right, and B stands before C."""
+    sales = SALES.format("('A','open'), ('A','open'), ('B','open')")
+    rank = f"SELECT s.id FROM shop s LEFT JOIN sale o ON o.shop = s.id GROUP BY {group} ORDER BY "
+    assert _hint(rank + "COUNT(*) DESC, s.id LIMIT 2", *SHOPS, sales) == ""
+    # From the other end C comes before B, and that is wrong.
+    assert "COUNT(o.shop)" in _hint(rank + "COUNT(*) DESC, s.id DESC LIMIT 2", *SHOPS, sales)
+
+
+def test_the_key_settles_nothing_when_a_record_has_several_rows() -> None:
+    sales = SALES.format("('A','open'), ('A','open'), ('B','open'), ('B','shut')")
+    rank = ("SELECT s.id, o.state FROM shop s LEFT JOIN sale o ON o.shop = s.id "
+            "GROUP BY s.id, o.state ORDER BY COUNT(*) DESC, s.id LIMIT 2")
+    assert "COUNT(o.shop)" in _hint(rank, *SHOPS, sales)
+
+
+def test_a_count_hidden_in_a_large_sum_is_seen() -> None:
+    """40,000,000,015 is served for 40,000,000,010 when only nine digits are compared."""
+    facts = ("CREATE TABLE shop AS SELECT * FROM (VALUES ('A'), ('B')) t(id)",
+             "CREATE TABLE sale AS SELECT * FROM (VALUES ('A', 2e10), ('A', 2e10)) t(shop, eur)")
+    sql = "SELECT SUM(o.eur) + 5 * COUNT(*) AS total FROM shop s LEFT JOIN sale o ON o.shop = s.id"
+    assert "COUNT(o.shop)" in _hint(sql, *facts)
+
+
+def test_a_double_sum_added_up_in_another_order_is_the_same() -> None:
+    """300,000 sales of 1,000 shops, and one shop without a sale, which HAVING leaves out."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE shop AS SELECT range AS id FROM range(1001)")
+    con.execute("CREATE TABLE sale AS SELECT range % 1000 AS shop, "
+                "(hash(range) % 10000000) / 97.0 AS eur FROM range(300000)")
+    turn, sums = [0], []
+
+    def run(sql: str) -> list[tuple[Any, ...]]:
+        turn[0] += 1
+        con.execute("CREATE OR REPLACE TABLE sale AS SELECT * FROM sale "
+                    f"ORDER BY hash(eur + {turn[0]})")
+        rows = con.execute(sql).fetchall()
+        if "SUM" in sql and "HAVING" in sql and len(rows) == 1000:
+            sums.append(sorted(rows))
+        return rows
+
+    told = none_counted.hint(
+        "SELECT s.id, SUM(o.eur) AS eur FROM shop s LEFT JOIN sale o ON o.shop = s.id "
+        "GROUP BY s.id HAVING COUNT(*) > 1", "duckdb", run)
+    con.close()
+    assert len(sums) == 2 and sums[0] != sums[1], "the two sums must differ in their last digits"
+    assert told == ""
+
+
 @pytest.mark.parametrize("remembered", [False, True])
 def test_a_remembered_statement_does_not_use_up_the_advice(
     lake: tuple[Path, set[str]], monkeypatch: pytest.MonkeyPatch, remembered: bool

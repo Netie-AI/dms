@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -42,15 +43,29 @@ def hint(sql: str, dialect: str, run: Run) -> str:
     try:
         root = parse_one(sql, read=dialect or SERVING_DIALECT)
         for select in root.find_all(exp.Select):
-            if not _counts_rows(select):
+            by_itself = _ranks_by_its_own_key(select)
+            if by_itself is None and not _counts_rows(select):
                 continue
             for joined, outer in _joined(select, root):
                 for other, key, own in _may_be_missing(joined):
-                    if _wrong(root, joined, outer, other, key, own, dialect, run) and not _same(
-                        root, select, joined, key, dialect, run
-                    ):
-                        alone = own if _alone(root, joined, own, dialect, run) else None
-                        return _words(other, key, alone)
+                    if not _wrong(root, joined, outer, other, key, own, dialect, run):
+                        continue
+                    if by_itself is not None:
+                        table = by_itself.this.expressions[0].table.casefold()
+                        if (
+                            select is joined
+                            and table not in ("", other.alias_or_name.casefold())
+                            and not _found(_above_one(select, by_itself), root, joined, dialect,
+                                           run)
+                        ):
+                            return _words(other, key, None, by_itself)
+                        continue
+                    if not _same(root, select, joined, key, own, dialect, run):
+                        # In a rank every record would count one of itself.
+                        offered = not _in_order_by(root, select) and _alone(
+                            root, joined, own, dialect, run
+                        )
+                        return _words(other, key, own if offered else None)
     except Exception as exc:  # noqa: BLE001 - the other checks still stand
         log.warning(
             "%s error=%s", "none_counted_timeout" if _late(exc) else "none_counted_unchecked",
@@ -87,8 +102,18 @@ def _within(run: Run, until: float) -> Run:
     return asked
 
 
-def _words(other: exp.Expression, key: exp.Column, own: exp.Column | None) -> str:
+def _words(
+    other: exp.Expression,
+    key: exp.Column,
+    own: exp.Column | None,
+    by_itself: exp.Expression | None = None,
+) -> str:
     name = other.name if isinstance(other, exp.Table) else other.alias_or_name
+    if by_itself is not None:
+        return (
+            f"{REASON}: {by_itself.sql()} is 1 for every row here, so ORDER BY it ranks nothing. "
+            f"Use COUNT({key.sql()}) to count {name}."
+        )
     distinct = f" To count the records themselves, use COUNT(DISTINCT {own.sql()})." if own else ""
     return (
         f"{REASON}: COUNT(*) over this LEFT JOIN counts a record with nothing in {name} as 1. "
@@ -111,6 +136,53 @@ def _counts_rows(select: exp.Select) -> bool:
         and not isinstance(node.parent, exp.Filter)
         for node in _own(select)
     )
+
+
+def _meant(select: exp.Select, term: exp.Expression) -> exp.Expression:
+    """What a term of ORDER BY or GROUP BY stands for: an alias or a place is looked up."""
+    what = term.this if isinstance(term, exp.Ordered) else term
+    if isinstance(what, exp.Column) and not what.table:
+        given = {e.alias.casefold(): e.unalias() for e in select.expressions if e.alias}
+        return given.get(what.name.casefold(), what)
+    if isinstance(what, exp.Literal) and not what.is_string:
+        return select.expressions[int(what.this) - 1].unalias()
+    return what
+
+
+def _in_order_by(root: exp.Expression, select: exp.Select) -> bool:
+    """The rows counted by ``select`` are used in an ORDER BY, here or in a later step."""
+
+    def counts(node: exp.Expression) -> bool:
+        return any(isinstance(c.this, (exp.Star, exp.Literal)) for c in node.find_all(exp.Count))
+
+    names = {e.alias.casefold() for e in select.expressions if e.alias and counts(e)}
+    for term in root.find_all(exp.Ordered):
+        at = term.find_ancestor(exp.Select)
+        meant = _meant(at, term) if at is not None else term.this
+        if counts(meant) or any(c.name.casefold() in names for c in meant.find_all(exp.Column)):
+            return True
+    return False
+
+
+def _ranks_by_its_own_key(select: exp.Select) -> exp.Expression | None:
+    """``ORDER BY COUNT(DISTINCT m.id) LIMIT 3``: the count that such a cut ranks by."""
+    order = select.args.get("order")
+    if order is None or not select.args.get("limit") or not select.args.get("group"):
+        return None
+    first = _meant(select, order.expressions[0])
+    if not isinstance(first, exp.Count) or not isinstance(first.this, exp.Distinct):
+        return None
+    held = first.this.expressions
+    return first if len(held) == 1 and isinstance(held[0], exp.Column) else None
+
+
+def _above_one(select: exp.Select, count: exp.Expression) -> exp.Select:
+    """Is there a group where ``count`` is not 1?"""
+    probe = select.copy()
+    for part in ("order", "limit", "offset", "with", "with_"):
+        probe.set(part, None)
+    more = exp.GT(this=count.copy(), expression=exp.Literal.number(1))
+    return probe.having(more).limit(1)
 
 
 def _relations(select: exp.Select) -> tuple[exp.Expression | None, list[exp.Join]]:
@@ -351,6 +423,7 @@ def _same(
     select: exp.Select,
     joined: exp.Select,
     key: exp.Column,
+    own: exp.Column | None,
     dialect: str,
     run: Run,
 ) -> bool:
@@ -388,11 +461,14 @@ def _same(
         after = root.sql(dialect=dialect or SERVING_DIALECT)
         for node, was in marked:
             node.set("this", was)
-        return _plain(run(before)) == _plain(run(after))
+        return _same_rows(run(before), run(after))
+
+    def one_record() -> bool:
+        return select is joined and _alone(root, joined, own, dialect, run)
 
     try:
         reached = _reaches_the_cut(root, select, [node for node, _was in marked], counted,
-                                   dialect or SERVING_DIALECT, run)
+                                   own, one_record, dialect or SERVING_DIALECT, run)
         return same() if reached is None else not reached
     except Exception as exc:  # noqa: BLE001 - see above
         log.info("none_counted_not_compared error=%s", type(exc).__name__)
@@ -404,6 +480,8 @@ def _reaches_the_cut(
     select: exp.Select,
     stars: Sequence[exp.Expression],
     counted: exp.Expression,
+    own: exp.Column | None,
+    one_record: Callable[[], bool],
     dialect: str,
     run: Run,
 ) -> bool | None:
@@ -416,25 +494,21 @@ def _reaches_the_cut(
     order, limit = select.args.get("order"), select.args.get("limit")
     if order is None or limit is None or not isinstance(limit.expression, exp.Literal):
         return None
-    given = {e.alias.casefold(): e.unalias() for e in select.expressions if e.alias}
-
-    def meant(term: exp.Expression) -> exp.Expression:
-        what = term.this if isinstance(term, exp.Ordered) else term
-        if isinstance(what, exp.Column) and not what.table:
-            return given.get(what.name.casefold(), what)
-        if isinstance(what, exp.Literal) and not what.is_string:
-            return select.expressions[int(what.this) - 1].unalias()
-        return what
-
     first, *then = order.expressions
-    if not any(meant(first) is star for star in stars):
+    if not any(_meant(select, first) is star for star in stars):
         return None
     group = select.args.get("group")
-    settled = {meant(term).sql() for term in then}
-    if group is not None and group.expressions and (
-        {meant(term).sql() for term in group.expressions} <= settled
-    ):
-        return None
+    settled = {_meant(select, term).sql() for term in then}
+    if group is not None and group.expressions:
+        parts = [_meant(select, term) for term in group.expressions]
+        if {part.sql() for part in parts} <= settled:
+            return None
+        # The record's own key settles them too, when each group is of one record.
+        if own is not None and own.sql() in settled and all(
+            isinstance(part, exp.Column) and part.table.casefold() == own.table.casefold()
+            for part in parts
+        ) and one_record():
+            return None
 
     def asked(*extra: exp.Expression) -> exp.Select:
         probe = select.copy()
@@ -459,10 +533,24 @@ def _reaches_the_cut(
     return bool(run(more.limit(1).sql(dialect=dialect)))
 
 
-def _plain(rows: Sequence[Sequence[Any]]) -> list[str]:
-    """Rows to compare. A sum of decimals may differ in its last digits from run to run."""
-    return sorted(
-        repr([float(f"{v:.9g}") if isinstance(v, float) else v for v in row]) for row in rows
+def _same_rows(before: Sequence[Sequence[Any]], after: Sequence[Sequence[Any]]) -> bool:
+    """The same rows in any order. Counts, whole numbers and DECIMAL are compared exactly.
+
+    A DOUBLE sum added up in another order differs in its last digits, so a float may be off
+    by one part in 10**12. Nine digits hid a count added to a large sum.
+    """
+
+    def parts(row: Sequence[Any]) -> tuple[str, list[float]]:
+        # NaN is not close to itself, so it stays with the exact part.
+        near = [v for v in row if isinstance(v, float) and not math.isnan(v)]
+        exact = [None if isinstance(v, float) and not math.isnan(v) else v for v in row]
+        return repr(exact), near
+
+    one, two = sorted(map(parts, before)), sorted(map(parts, after))
+    return len(one) == len(two) and all(
+        a[0] == b[0] and all(math.isclose(x, y, rel_tol=1e-12)
+                             for x, y in zip(a[1], b[1], strict=True))
+        for a, b in zip(one, two, strict=True)
     )
 
 
