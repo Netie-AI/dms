@@ -1,5 +1,6 @@
 # Wall-clock upper-bound asserts in tests. This file may only shrink.
 # Do not add a key. Remove a line when that assert is deleted.
+# Identity is qualname + snippet (path is display only; a file move is not a new site).
 # Columns: path, qualname, snippet.
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert time.perf_counter() - benign < 2.0
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert took < 3.0, f"a {len(q)}-char question took {took:.1f}s"

@@ -5,7 +5,7 @@ test that fails in CI, or `not enforced yet`.
 
 | # | Enforced by |
 |---|---|
-| 1 | `scripts/bug_log.py check` (`[fixed: path]` must be a file) |
+| 1 | `scripts/bug_log.py check` (`[fixed: path]` or `[fixed: path::node]`; missing file or missing node fails) |
 | 2 | `scripts/bug_log.py check` (malformed line fails; three open of one cause warn, never exit 1) |
 | 3 | runtime `tests/invariants/test_envelope.py` E1; `tests/test_shared_status_labels_01.py`. TypedDict not yet |
 | 4 | runtime E2/E3/E9 in `tests/invariants/test_envelope.py`. except-return-empty AST: not enforced yet |

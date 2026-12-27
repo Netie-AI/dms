@@ -19,6 +19,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shrink_allowlist import load_keys, render, violations
 
+NEW = (
+    "{site}: new tool_calls rebuild drops extra_content. "
+    "Keep extra_content or spread **original (SHARED_RULES 5). "
+    "Do not add a line to scripts/verify/tool_call_keep_allowlist.txt."
+)
+GONE = (
+    "this listed rebuild is gone from the code; "
+    "delete this line from scripts/verify/tool_call_keep_allowlist.txt: {site}"
+)
+CEILING = (
+    "do not add keys to scripts/verify/tool_call_keep_allowlist.txt "
+    "(the ceiling may only shrink). Remove: {site}"
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST_PATH = Path(__file__).with_name("tool_call_keep_allowlist.txt")
 CEILING_PATH = Path(__file__).with_name("tool_call_keep_allowlist.ceiling")
@@ -118,7 +132,7 @@ def check(root: Path = ROOT) -> list[str]:
     found = scan_runtime(root)
     allow = load_keys(ALLOWLIST_PATH.read_text(encoding="utf-8"))
     ceiling = load_keys(CEILING_PATH.read_text(encoding="utf-8"))
-    return violations(found, allow, ceiling)
+    return violations(found, allow, ceiling, new=NEW, gone=GONE, extra_ceiling=CEILING)
 
 
 def _self_check() -> int:
@@ -157,8 +171,12 @@ def _schema():
         print("self-check: a keep or schema dict was flagged", file=sys.stderr)
         return 1
     planted = hits_in_source(bad, "planted.py")
-    if not violations(planted, set(), set()):
+    if not violations(planted, set(), set(), new=NEW, gone=GONE, extra_ceiling=CEILING):
         print("self-check: a new rebuild was accepted", file=sys.stderr)
+        return 1
+    moved = {item.replace("planted.py", "moved.py", 1) for item in planted}
+    if violations(moved, planted, planted, new=NEW, gone=GONE, extra_ceiling=CEILING):
+        print("self-check: a file move was treated as a new site", file=sys.stderr)
         return 1
     print("tool_call_keep_gate self-check ok")
     return 0

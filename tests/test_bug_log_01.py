@@ -13,6 +13,8 @@ def _mod():
     path = str(ROOT / "scripts")
     if path not in sys.path:
         sys.path.insert(0, path)
+    if "bug_log" in sys.modules:
+        return importlib.reload(sys.modules["bug_log"])
     return importlib.import_module("bug_log")
 
 
@@ -34,16 +36,36 @@ def test_a_missing_guard_file_fails_check(tmp_path: Path) -> None:
     assert bugs.main(["--repo", str(tmp_path), "check"]) == 1
 
 
-def test_a_nodeid_is_not_a_file(tmp_path: Path) -> None:
-    """Old DMS form `[fixed: path::node]` is not a file. The shared checker fails it."""
+def test_a_path_and_node_guard_passes(tmp_path: Path) -> None:
     bugs = _mod()
     (tmp_path / "tests").mkdir()
-    (tmp_path / "tests" / "test_conn_pool_01.py").write_text("def test_x():\n    return\n")
-    (tmp_path / "BUGS.md").write_text(
-        "- [fixed: tests/test_conn_pool_01.py::_other_tests_do_not_pause_the_clock] "
-        "2026-12-27 tests/test_conn_pool_01.py:1 | gc-pause-in-timed-test | x\n",
+    (tmp_path / "tests" / "test_export.py").write_text(
+        "def test_empty():\n    return\n",
         encoding="utf-8",
     )
+    (tmp_path / "BUGS.md").write_text(
+        "- [fixed: tests/test_export.py::test_empty] 2026-12-27 src/export.py:88 "
+        "| empty-input | done\n",
+        encoding="utf-8",
+    )
+    assert bugs.main(["--repo", str(tmp_path), "check"]) == 0
+
+
+def test_a_missing_node_fails_check(tmp_path: Path) -> None:
+    bugs = _mod()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_export.py").write_text(
+        "def test_empty():\n    return\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "BUGS.md").write_text(
+        "- [fixed: tests/test_export.py::test_missing] 2026-12-27 src/export.py:88 "
+        "| empty-input | done\n",
+        encoding="utf-8",
+    )
+    parsed, problems = bugs.parse((tmp_path / "BUGS.md").read_text(encoding="utf-8"))
+    bad = bugs.check(tmp_path, parsed, problems)
+    assert bad and "has no test_missing" in bad[0]
     assert bugs.main(["--repo", str(tmp_path), "check"]) == 1
 
 
@@ -77,3 +99,8 @@ def test_three_open_of_one_cause_is_due_not_an_error() -> None:
     assert problems == []
     assert bugs.check(ROOT, parsed, problems) == []
     assert "same-cause" in bugs.due(parsed)
+
+
+def test_live_bugs_md_check_is_green() -> None:
+    bugs = _mod()
+    assert bugs.main(["--repo", str(ROOT), "check"]) == 0

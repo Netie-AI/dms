@@ -17,6 +17,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shrink_allowlist import load_keys, render, violations
 
+NEW = (
+    "{site}: new unconditional pytest.mark.skip or xfail without strict=True. "
+    "For skip, use skipif with a named reason or delete the skip. "
+    "For xfail, add strict=True. SHARED_RULES 8. "
+    "Do not add a line to scripts/verify/test_weaken_allowlist.txt."
+)
+GONE = (
+    "this listed skip/xfail is gone from the tests; "
+    "delete this line from scripts/verify/test_weaken_allowlist.txt: {site}"
+)
+CEILING = (
+    "do not add keys to scripts/verify/test_weaken_allowlist.txt "
+    "(the ceiling may only shrink). Remove: {site}"
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST_PATH = Path(__file__).with_name("test_weaken_allowlist.txt")
 CEILING_PATH = Path(__file__).with_name("test_weaken_allowlist.ceiling")
@@ -119,7 +134,7 @@ def check(root: Path = ROOT) -> list[str]:
     found = scan_tests(root)
     allow = load_keys(ALLOWLIST_PATH.read_text(encoding="utf-8"))
     ceiling = load_keys(CEILING_PATH.read_text(encoding="utf-8"))
-    return violations(found, allow, ceiling)
+    return violations(found, allow, ceiling, new=NEW, gone=GONE, extra_ceiling=CEILING)
 
 
 def _self_check() -> int:
@@ -166,8 +181,13 @@ def test_runtime_skip():
     if any("test_runtime_skip" in key for key in hits):
         print("self-check: pytest.skip() was flagged", file=sys.stderr)
         return 1
-    if not violations(hits, set(), set()):
+    if not violations(hits, set(), set(), new=NEW, gone=GONE, extra_ceiling=CEILING):
         print("self-check: new weaken sites were accepted", file=sys.stderr)
+        return 1
+    moved = {"tests/new/foo.py\ttest_bare_skip\tskip\t@pytest.mark.skip"}
+    listed = {"tests/old/foo.py\ttest_bare_skip\tskip\t@pytest.mark.skip"}
+    if violations(moved, listed, listed, new=NEW, gone=GONE, extra_ceiling=CEILING):
+        print("self-check: a file move was treated as a new site", file=sys.stderr)
         return 1
     print("test_weaken_gate self-check ok")
     return 0

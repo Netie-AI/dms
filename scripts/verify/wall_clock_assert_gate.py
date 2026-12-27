@@ -17,6 +17,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shrink_allowlist import load_keys, render, violations
 
+NEW = (
+    "{site}: new wall-clock upper-bound assert. "
+    "Remove the assert (do not time the CI machine; SHARED_RULES 6). "
+    "Do not add a line to scripts/verify/wall_clock_allowlist.txt."
+)
+GONE = (
+    "this listed assert is gone from the tests; "
+    "delete this line from scripts/verify/wall_clock_allowlist.txt: {site}"
+)
+CEILING = (
+    "do not add keys to scripts/verify/wall_clock_allowlist.txt "
+    "(the ceiling may only shrink). Remove: {site}"
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST_PATH = Path(__file__).with_name("wall_clock_allowlist.txt")
 CEILING_PATH = Path(__file__).with_name("wall_clock_allowlist.ceiling")
@@ -225,7 +239,7 @@ def check(root: Path = ROOT) -> list[str]:
     found = scan_tests(root)
     allow = load_keys(ALLOWLIST_PATH.read_text(encoding="utf-8"))
     ceiling = load_keys(CEILING_PATH.read_text(encoding="utf-8"))
-    return violations(found, allow, ceiling)
+    return violations(found, allow, ceiling, new=NEW, gone=GONE, extra_ceiling=CEILING)
 
 
 def _self_check() -> int:
@@ -270,11 +284,16 @@ def test_imported():
         print(f"self-check: hits {hits} != {wanted}", file=sys.stderr)
         return 1
     fake = {"tests/planted.py\ttest_flagged\tassert elapsed < 5.0"}
-    if not violations(fake, set(), set()):
+    if not violations(fake, set(), set(), new=NEW, gone=GONE, extra_ceiling=CEILING):
         print("self-check: a new wall-clock assert was accepted", file=sys.stderr)
         return 1
-    if violations(fake, fake, fake):
+    if violations(fake, fake, fake, new=NEW, gone=GONE, extra_ceiling=CEILING):
         print("self-check: a listed site was rejected", file=sys.stderr)
+        return 1
+    moved = {"tests/new/foo.py\ttest_flagged\tassert elapsed < 5.0"}
+    listed = {"tests/old/foo.py\ttest_flagged\tassert elapsed < 5.0"}
+    if violations(moved, listed, listed, new=NEW, gone=GONE, extra_ceiling=CEILING):
+        print("self-check: a file move was treated as a new site", file=sys.stderr)
         return 1
     print("wall_clock_assert_gate self-check ok")
     return 0

@@ -1,3 +1,4 @@
 # Unconditional pytest.mark.skip and xfail without strict=True.
 # This file may only shrink. skipif and pytest.skip(reason) are not listed.
+# Identity is qualname + kind + snippet (path is display only).
 # Columns: path, qualname, kind, snippet.

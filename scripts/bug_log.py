@@ -9,7 +9,8 @@ A line in BUGS.md:
 
     - [open] 2026-12-27 src/export.py:88 | empty-input | empty list exports no header, should export it
     - [#412] ...                              one ticket for the whole cause
-    - [fixed: tests/test_export.py] ...       the file that stops the cause coming back
+    - [fixed: tests/test_export.py] ...                    the file that stops the cause coming back
+    - [fixed: tests/test_export.py::test_empty] ...        that file, and the named test or function in it
 """
 
 from __future__ import annotations
@@ -69,14 +70,28 @@ def due(bugs: list[dict[str, str]]) -> dict[str, str]:
     return out
 
 
+def _has_node(text: str, name: str) -> bool:
+    return bool(
+        re.search(
+            rf"(?:^|\n)[ \t]*(?:async[ \t]+)?(?:def|class|function)[ \t]+{re.escape(name)}\b",
+            text,
+        )
+    )
+
+
 def check(repo: Path, bugs: list[dict[str, str]], problems: list[str]) -> list[str]:
     """A cause that is due is work, not an error: it never blocks someone else's merge."""
     out = list(problems)
     for bug in bugs:
         if bug["state"].startswith("fixed: "):
             guard = bug["state"].removeprefix("fixed: ").replace("\\", "/")
-            if not (repo / guard).is_file():
-                out.append(f"{bug['place']} says fixed, but its guard {guard} does not exist")
+            rel, _, node = guard.partition("::")
+            path = repo / rel
+            if not path.is_file():
+                out.append(f"{bug['place']} says fixed, but its guard {rel} does not exist")
+                continue
+            if node and not all(_has_node(path.read_text(encoding="utf-8"), n) for n in node.split("::") if n):
+                out.append(f"{bug['place']} says fixed, but its guard {rel} has no {node}")
     return out
 
 
