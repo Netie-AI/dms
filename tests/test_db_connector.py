@@ -162,12 +162,57 @@ def test_odbc_string_braces_values_containing_delimiters() -> None:
     # A bare PWD=p;w}d would terminate the value at the semicolon.
     assert "PWD={p;w}}d}" in conn_str
     assert "Encrypt=yes" in conn_str
+    assert "TrustServerCertificate=no" in conn_str
     assert "SERVER={db.example.net,1433}" in conn_str
+    assert "DRIVER={ODBC Driver 18 for SQL Server}" in conn_str
+
+
+def test_odbc_string_honours_tls_modes() -> None:
+    trusted = dbc._sqlserver_connection_string(
+        dbc.SourceConfig(
+            kind="sqlserver",
+            host="db.example.net",
+            database="sales",
+            user="reader",
+            password="x",
+            trust_server_certificate=True,
+        )
+    )
+    assert "Encrypt=yes" in trusted
+    assert "TrustServerCertificate=yes" in trusted
+    plain = dbc._sqlserver_connection_string(
+        dbc.SourceConfig(
+            kind="sqlserver",
+            host="db.example.net",
+            database="sales",
+            user="reader",
+            password="x",
+            encrypt=False,
+        )
+    )
+    assert "Encrypt=no" in plain
+    assert "TrustServerCertificate=no" in plain
 
 
 def test_azure_requires_encryption_by_default() -> None:
     assert _cfg().encrypt is True
     assert _cfg().trust_server_certificate is False
+
+
+def test_sqlserver_connect_names_missing_pyodbc(monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _no_pyodbc(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "pyodbc" or name.startswith("pyodbc."):
+            raise ImportError("no pyodbc")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_pyodbc)
+    with pytest.raises(dbc.SourceConnectionError, match="pyodbc is not installed"):
+        with dbc.connect(_cfg("sqlserver")):
+            pass
 
 
 # --- identifier safety -------------------------------------------------------
