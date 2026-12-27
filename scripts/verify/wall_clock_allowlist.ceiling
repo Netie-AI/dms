@@ -1,10 +1,27 @@
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert time.perf_counter() - benign < 2.0
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert took < 3.0, f"a {len(q)}-char question took {took:.1f}s"
 tests/test_bank_02_audit_export.py	test_an_adversarial_question_does_not_stall_the_ask	assert took <= 3 * control + 0.5, ( f"a {len(q)}-char question took {took:.2f}s, its control {control:.2f}s" )
+tests/test_bank_02_audit_export.py	test_exporting_many_rows_of_the_worst_input_stays_cheap	assert _timed(to_csv, rows, meta) < 2.0
+tests/test_bank_02_audit_export.py	test_exporting_many_rows_of_the_worst_input_stays_cheap	assert _timed(to_jsonl, rows, meta) < 2.0
 tests/test_bank_02_audit_export.py	test_tables_read_does_not_parse_unbounded_sql	assert took < 0.5, f"{len(sql)} chars of SQL took {took:.2f}s"
+tests/test_bank_02_audit_export.py	test_the_audit_record_path_is_linear_on_the_masker_repros	assert big < 0.5, f"{family}: _clean({window}, sql={is_sql}) took {big:.2f}s"
+tests/test_bank_02_audit_export.py	test_the_audit_record_path_is_linear_on_the_masker_repros	assert big < 8 * small + 0.05, ( f"{family}: {window // 4}: {small:.3f}s, {window}: {big:.3f}s" )
+tests/test_bank_02_audit_export.py	test_the_audit_record_path_is_linear_on_the_masker_repros	assert took < 0.5, f"{family}: mask_pii_counted({MAX_SCRUB_CHARS}) took {took:.2f}s"
+tests/test_bank_02_audit_export.py	test_the_audit_record_path_is_linear_on_the_masker_repros	assert took < 1.0, f"{family}: one row written and exported took {took:.2f}s"
+tests/test_bank_02_scrub_redos.py	test_no_pattern_is_super_linear_on_adversarial_input	assert t[big] < GROWTH * t[small] + FLOOR, ( f"{name} on {family}: {small} chars {t[small]:.4f}s, {big} chars {t[big]:.4f}s" )
+tests/test_bank_02_scrub_redos.py	test_no_pattern_is_super_linear_on_adversarial_input	assert t[n] < CEILING, f"{name} on {family} at {n} chars took {t[n]:.3f}s"
+tests/test_bank_02_scrub_redos.py	test_no_pattern_is_super_linear_on_adversarial_input	assert t[n] < SMALL_CEILING, f"{name} on {family} at {n} chars took {t[n]:.3f}s"
+tests/test_bank_02_scrub_redos.py	test_scrub_counted_is_linear_on_every_family	assert big < ENTRY_CEILING, f"{family}: {window} chars took {big:.3f}s (sql={sql})"
+tests/test_bank_02_scrub_redos.py	test_scrub_counted_is_linear_on_every_family	assert big < GROWTH * small + FLOOR, ( f"{family}: {window // 4} chars {small:.4f}s, {window} chars {big:.4f}s (sql={sql})" )
 tests/test_bank_02_scrub_redos.py	test_the_bounded_table_scan_is_linear_on_adversarial_sql	assert took < 1.0, f"_TABLE_SCAN on {family} at {n} chars took {took:.2f}s"
 tests/test_bank_02_scrub_redos.py	test_the_bounded_table_scan_is_linear_on_adversarial_sql	assert took < 1.0, f"_scan_tables on {family} at {n} chars took {took:.2f}s"
 tests/test_bank_02_scrub_redos.py	test_the_exact_backslash_repro_returns_at_once	assert took < CEILING, f'{n} backslashes after password=" took {took:.2f}s'
+tests/test_bank_02_scrub_redos.py	test_the_masker_path_is_linear_on_case_fold_letters	assert t[12_000] < CEILING, f"{family}: 12,000 chars took {t[12_000]:.3f}s"
+tests/test_bank_02_scrub_redos.py	test_the_masker_path_is_linear_on_case_fold_letters	assert t[12_000] < GROWTH * t[3_000] + FLOOR, ( f"{family}: 3k {t[3_000]:.3f}s, 12k {t[12_000]:.3f}s" )
+tests/test_bank_02_scrub_redos.py	test_the_masker_path_is_linear_on_case_fold_letters	assert t[52_000] < CEILING, f"{family}: 52,000 chars took {t[52_000]:.3f}s"
+tests/test_bank_02_scrub_redos.py	test_the_masker_path_is_linear_on_case_fold_letters	assert t[52_000] < GROWTH * t[12_000] + FLOOR, ( f"{family}: 12k {t[12_000]:.3f}s, 52k {t[52_000]:.3f}s" )
+tests/test_bank_02_scrub_redos.py	test_the_masker_path_is_linear_on_case_fold_letters	assert t[64_000] < CEILING, f"{family}: 64,000 chars took {t[64_000]:.3f}s"
+tests/test_bank_02_scrub_redos.py	test_the_masker_path_is_linear_on_case_fold_letters	assert took < MEGABYTE_CEILING, f"{family}: 1 MB took {took:.2f}s"
 tests/test_bank_02_scrub_redos.py	test_the_quadratic_repros_stay_flat_at_the_production_windows	assert took < 0.5, f"{family} as {QUESTION_WINDOW} chars of question took {took:.2f}s"
 tests/test_bank_02_scrub_redos.py	test_the_quadratic_repros_stay_flat_at_the_production_windows	assert took < 1.0, f"{family} as {SQL_WINDOW} chars of SQL took {took:.2f}s"
 tests/test_cli_shim_agent_01.py	test_invented_next_turns_are_cut_at_once	assert time.monotonic() - began < 10
@@ -39,9 +56,11 @@ tests/test_plain_path_lease_01.py	test_execute_and_build_map_close_on_ok_error_a
 tests/test_plain_path_lease_01.py	test_join_check_runs_while_a_serving_lease_is_held	assert elapsed < 2.0, elapsed
 tests/test_query_jobs_01.py	test_cancel_stops_a_running_job	assert time.monotonic() - t0 < 10
 tests/test_rank_window_01.py	test_ungroundable_rank_window_is_fast_named_abstain	assert time.monotonic() - started < 5.0
+tests/test_scale_01.py	test_leg_stops_at_the_budget_and_the_suggestion_does_not_start	assert 0.8 < elapsed < 2.2
 tests/test_scale_01.py	test_leg_stops_at_the_budget_and_the_suggestion_does_not_start	assert early < 0.5
 tests/test_shared_wh_lock_976.py	test_upload_while_cortex_holds_the_file_too_long_is_a_named_refusal	assert elapsed < bound + 2.0, elapsed
 tests/test_skills_quarantine_01.py	test_result_hash_timeout_excludes_row	assert elapsed < 8
 tests/test_sources_live.py	test_a_cancelled_export_stops_at_once	assert time.perf_counter() - started < 30
 tests/test_strict_pin_01.py	test_live_case_pin_unavailable_stays_in_n	assert elapsed < 5.0
 tests/test_strict_pin_01.py	test_live_preflight_pin_unavailable_is_invalid_n0	assert elapsed < 3.0
+tests/test_value_index_01.py	test_a_scan_past_its_budget_is_interrupted_and_the_build_goes_on	assert time.monotonic() - started < sc.INDEX_BUILD_BUDGET_S

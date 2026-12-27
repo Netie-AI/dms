@@ -101,6 +101,55 @@ def test_three_open_of_one_cause_is_due_not_an_error() -> None:
     assert "same-cause" in bugs.due(parsed)
 
 
+def test_a_noncanonical_list_line_fails_check(tmp_path: Path) -> None:
+    bugs = _mod()
+    (tmp_path / "BUGS.md").write_text(
+        "# BUGS\n\n- not the form, just a bullet\n",
+        encoding="utf-8",
+    )
+    assert bugs.main(["--repo", str(tmp_path), "check"]) == 1
+
+
+def test_an_empty_guard_file_fails_check(tmp_path: Path) -> None:
+    bugs = _mod()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "empty.py").write_text("   \n", encoding="utf-8")
+    (tmp_path / "BUGS.md").write_text(
+        "- [fixed: tests/empty.py] 2026-12-27 a.py:1 | gone | x\n",
+        encoding="utf-8",
+    )
+    parsed, problems = bugs.parse((tmp_path / "BUGS.md").read_text(encoding="utf-8"))
+    bad = bugs.check(tmp_path, parsed, problems)
+    assert bad and "is empty" in bad[0]
+    assert bugs.main(["--repo", str(tmp_path), "check"]) == 1
+
+
+def test_a_markdown_guard_fails_check(tmp_path: Path) -> None:
+    bugs = _mod()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "note.md").write_text("# note\n\nfixed it\n", encoding="utf-8")
+    (tmp_path / "BUGS.md").write_text(
+        "- [fixed: docs/note.md] 2026-12-27 a.py:1 | gone | x\n",
+        encoding="utf-8",
+    )
+    parsed, problems = bugs.parse((tmp_path / "BUGS.md").read_text(encoding="utf-8"))
+    bad = bugs.check(tmp_path, parsed, problems)
+    assert bad and "documentation" in bad[0]
+    assert bugs.main(["--repo", str(tmp_path), "check"]) == 1
+
+
+def test_a_guard_outside_the_repo_fails_check(tmp_path: Path) -> None:
+    bugs = _mod()
+    (tmp_path / "BUGS.md").write_text(
+        "- [fixed: ../secret.py] 2026-12-27 a.py:1 | gone | x\n",
+        encoding="utf-8",
+    )
+    parsed, problems = bugs.parse((tmp_path / "BUGS.md").read_text(encoding="utf-8"))
+    bad = bugs.check(tmp_path, parsed, problems)
+    assert bad and "inside the repo" in bad[0]
+    assert bugs.main(["--repo", str(tmp_path), "check"]) == 1
+
+
 def test_live_bugs_md_check_is_green() -> None:
     bugs = _mod()
     assert bugs.main(["--repo", str(ROOT), "check"]) == 0

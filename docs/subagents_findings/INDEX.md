@@ -11,7 +11,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
-| 2026-12-27 | shared-rules-ci | SHARED_RULES, bug_log, DMS_CHECKS, wall-clock, join corpus, date encoding, masking | Per-repo index plus shrink-only AST gates. bug_log.py accepts path::node. Live BUGS.md check green. No AGENTS/CLAUDE edit. | `2026-12-27_shared-rules-ci.md` |
+| 2026-12-27 | shared-rules-ci | SHARED_RULES, bug_log, DMS_CHECKS, wall-clock, join corpus, date encoding, masking | Per-repo index plus shrink-only AST gates. bug_log.py is Netie#92. No strict xfails for #1131 #1141 #1139 #1143. No AGENTS/CLAUDE edit. | `2026-12-27_shared-rules-ci.md` |
 | 2026-12-27 | oidc-guest-demo | OIDC, PKCE, DMS_SSO, Google, Entra, Okta, guest demo, HttpOnly, trycloudflare | Providers discovery, PKCE S256, env or OpenVault secrets, session cookies, opt-in guest demo pinned to one Space. Not PASS. | `2026-12-27_oidc-guest-demo.md` |
 | 2026-12-27 | studio-onboarding-tour | studio, onboarding, pipeline intro, spotlight tour, localStorage, prefers-reduced-motion | Studio first-run walkthrough preview (connect -> schema -> ask -> export) plus spotlight tour on real anchors. Live Space line only. Replay from Guide. UI only. | `2026-12-27_studio-onboarding-tour.md` |
 | 2026-12-27 | sqlserver-odbc-image | sqlserver, pyodbc, msodbcsql18, ACCEPT_EULA, Dockerfile, inplace TLS, guest trial | API image installs msodbcsql18 + unixodbc + pyodbc; dms-executor pins pyodbc like PyMySQL; live TLS follows settings.tls. Not PASS. | `2026-12-27_sqlserver-odbc-image.md` |

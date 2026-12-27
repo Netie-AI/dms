@@ -1,4 +1,5 @@
 # Unconditional pytest.mark.skip and xfail without strict=True.
-# This file may only shrink. skipif and pytest.skip(reason) are not listed.
-# Identity is qualname + kind + snippet (path is display only).
+# This file may only shrink. skipif(env) and pytest.skip(reason) are not listed.
+# Identity is path + qualname + kind + snippet. A file move is allowed only
+# when the old path is gone. A copied site is a new site.
 # Columns: path, qualname, kind, snippet.

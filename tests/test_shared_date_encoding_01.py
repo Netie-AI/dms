@@ -1,7 +1,8 @@
 """Property: encodings of one date or number are backed; a changed one is not.
 
 ISO and month-name writings of a July cell with the row figure are backed.
-A wrong month with the same figure still passes on main (#1141).
+A wrong ISO month or a wrong figure is not. The month-name false pass is
+#1141, not in this table.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ _CELL = dt.date(2026, 7, 1)
 _AMOUNT = 7003.50
 _ROWS = [{"month": _CELL, "amount": _AMOUNT}]
 _Q = "What was July 2026 revenue?"
-_OPEN = pytest.mark.xfail(strict=True, reason="open PR #1141 MONTH-REFUSED-01")
 
 
 # text, backed. A new encoding is another row.
@@ -32,7 +32,6 @@ _FALSE: list[object] = [
     ("2026-08 had 7,003.50.", False),
     ("2026-07 had 8,003.50.", False),
     ("July 2025: RM 7,003.50.", False),
-    pytest.param("August 2026: RM 7,003.50.", False, marks=_OPEN),
 ]
 
 

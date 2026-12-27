@@ -7,12 +7,23 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+WALL_CLOCK_CEILING_SHA256 = (
+    "a9bfcd1b8b3c63956c586ac9e91c109a92f9493a492526f5fce195899e6018b7"
+)
+WEAKEN_CEILING_SHA256 = (
+    "2745f97b34c9823043eacee02680ab42774a663f2711347982e1da28f629055e"
+)
+TOOL_CALL_CEILING_SHA256 = (
+    "a6e5cb477bec27d2da676430221203a26bacf9f2687a6e57630852771bf967db"
+)
 
 
 def _verify(name: str):
     path = str(ROOT / "scripts" / "verify")
     if path not in sys.path:
         sys.path.insert(0, path)
+    if name in sys.modules:
+        return importlib.reload(sys.modules[name])
     return importlib.import_module(name)
 
 
@@ -32,6 +43,48 @@ def test_wall_clock_self_check_and_a_new_assert_fails() -> None:
     assert any("Do not add a line" in item for item in messages)
 
 
+def test_wall_clock_helper_chained_subscript_attr_and_reversed() -> None:
+    gate = _verify("wall_clock_assert_gate")
+    source = """
+import time
+
+def _timed(fn):
+    t0 = time.perf_counter()
+    fn()
+    return time.perf_counter() - t0
+
+def test_helper():
+    took = _timed(lambda: None)
+    assert took < 1.0
+
+def test_chained():
+    t0 = time.monotonic()
+    elapsed = time.monotonic() - t0
+    assert 0.8 < elapsed < 2.2
+
+def test_subscript():
+    t = {}
+    t0 = time.perf_counter()
+    t[3] = time.perf_counter() - t0
+    assert t[3] < CEILING
+
+def test_attr_bound():
+    started = time.monotonic()
+    assert time.monotonic() - started < sc.INDEX_BUILD_BUDGET_S
+
+def test_reversed():
+    t0 = time.monotonic()
+    elapsed = time.monotonic() - t0
+    assert 5 > elapsed
+"""
+    snippets = {snippet for _line, snippet in gate.hits_in_source(source)}
+    assert "assert took < 1.0" in snippets
+    assert "assert 0.8 < elapsed < 2.2" in snippets
+    assert "assert t[3] < CEILING" in snippets
+    assert "assert time.monotonic() - started < sc.INDEX_BUILD_BUDGET_S" in snippets
+    assert "assert 5 > elapsed" in snippets
+
+
 def test_weaken_self_check_and_a_new_skip_fails() -> None:
     gate = _verify("test_weaken_gate")
     assert gate.main(["--self-check"]) == 0
@@ -44,6 +97,38 @@ def test_weaken_self_check_and_a_new_skip_fails() -> None:
     )
     assert any("strict=True" in item or "skipif" in item for item in messages)
     assert any("Do not add a line" in item for item in messages)
+
+
+def test_weaken_pytestmark_skipif_true_and_alias() -> None:
+    gate = _verify("test_weaken_gate")
+    source = """
+import pytest
+import sys
+
+skip = pytest.mark.skip
+pytestmark = pytest.mark.skip
+
+@pytest.mark.skipif(True, reason="always")
+def test_always():
+    return
+
+@skip
+def test_alias():
+    return
+
+@pytest.mark.skipif(sys.platform == "win32", reason="env")
+def test_env():
+    return
+
+def test_runtime():
+    pytest.skip("postgres down")
+"""
+    hits = "\n".join(gate.hits_in_source(source))
+    assert "pytest.mark.skip" in hits
+    assert "test_always" in hits
+    assert "test_alias" in hits
+    assert "test_env" not in hits
+    assert "test_runtime" not in hits
 
 
 def test_tool_call_keep_self_check_and_a_drop_fails() -> None:
@@ -61,8 +146,91 @@ def test_tool_call_keep_self_check_and_a_drop_fails() -> None:
     assert any("Do not add a line" in item for item in messages)
 
 
-def test_a_file_move_is_not_a_new_site() -> None:
+def test_tool_call_parse_shape_local_fn_and_none_extra() -> None:
+    gate = _verify("tool_call_keep_gate")
+    bad = """
+def _tool_calls(reply):
+    return {"id": call.get("id"), "name": fn.get("name"), "args": args}
+
+def _local_fn(call):
+    fn = {"name": call["name"], "arguments": "{}"}
+    return {"id": call["id"], "function": fn}
+
+def _none_extra(call):
+    return {
+        "id": call["id"],
+        "extra_content": None,
+        "function": {"name": call["name"], "arguments": "{}"},
+    }
+"""
+    good = """
+def _kept(call):
+    return {
+        "id": call["id"],
+        "extra_content": call.get("extra_content"),
+        "function": {"name": call["name"], "arguments": "{}"},
+    }
+
+def _star(call):
+    return {**call, "id": call["id"], "function": {"name": "run_sql", "arguments": "{}"}}
+
+def _space():
+    return {"id": "space-finance", "name": "Finance"}
+"""
+    hits = "\n".join(gate.hits_in_source(bad))
+    assert "_tool_calls" in hits
+    assert "_local_fn" in hits
+    assert "_none_extra" in hits
+    assert gate.hits_in_source(good) == []
+
+
+def test_a_path_only_move_is_not_a_new_site() -> None:
     shrink = _verify("shrink_allowlist")
     found = {"tests/new/foo.py\ttest_flagged\tassert elapsed < 5.0"}
     allow = {"tests/old/foo.py\ttest_flagged\tassert elapsed < 5.0"}
     assert shrink.violations(found, allow, allow) == []
+
+
+def test_a_copied_site_is_a_new_site() -> None:
+    shrink = _verify("shrink_allowlist")
+    found = {
+        "tests/old/foo.py\ttest_flagged\tassert elapsed < 5.0",
+        "tests/new/foo.py\ttest_flagged\tassert elapsed < 5.0",
+    }
+    allow = {"tests/old/foo.py\ttest_flagged\tassert elapsed < 5.0"}
+    messages = shrink.violations(found, allow, allow)
+    assert any("tests/new/foo.py" in item and "new site" in item for item in messages)
+
+
+def test_two_sites_sharing_one_identity_fail() -> None:
+    shrink = _verify("shrink_allowlist")
+    key = "tests/a.py\ttest_x\tassert elapsed < 1.0"
+    messages = shrink.violations([key, key], {key}, {key})
+    assert any("two sites share one identity" in item for item in messages)
+
+
+def test_ceilings_are_pinned() -> None:
+    wall = _verify("wall_clock_assert_gate")
+    weaken = _verify("test_weaken_gate")
+    tool = _verify("tool_call_keep_gate")
+    assert wall.ceiling_sha256(wall.CEILING_PATH.read_text(encoding="utf-8")) == (
+        WALL_CLOCK_CEILING_SHA256
+    )
+    assert weaken.ceiling_sha256(weaken.CEILING_PATH.read_text(encoding="utf-8")) == (
+        WEAKEN_CEILING_SHA256
+    )
+    assert tool.ceiling_sha256(tool.CEILING_PATH.read_text(encoding="utf-8")) == (
+        TOOL_CALL_CEILING_SHA256
+    )
+
+
+def test_dump_does_not_rewrite_the_ceiling(tmp_path: Path, monkeypatch) -> None:
+    gate = _verify("wall_clock_assert_gate")
+    monkeypatch.setattr(gate, "ALLOWLIST_PATH", tmp_path / "allow.txt")
+    ceiling = tmp_path / "ceiling"
+    ceiling.write_text("PINNED\n", encoding="utf-8")
+    monkeypatch.setattr(gate, "CEILING_PATH", ceiling)
+    monkeypatch.setattr(gate, "scan_tests", lambda root=None: [])
+    assert gate.main(["--dump"]) == 0
+    assert ceiling.read_text(encoding="utf-8") == "PINNED\n"
+    assert (tmp_path / "allow.txt").is_file()

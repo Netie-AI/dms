@@ -1,7 +1,7 @@
 """One join-shape corpus. A new SQL shape is a new row, not a new test file.
 
-Shapes from JOIN-HOLE, unlinked EXISTS, optional-key, UNNEST, and the open
-holes #1131 (column list alias) and #1113 (CAST that hides a key).
+Shapes from JOIN-HOLE, unlinked EXISTS, optional-key, UNNEST, and CAST
+that hides a key. The column-list alias hole is #1131, not in this table.
 """
 
 from __future__ import annotations
@@ -18,8 +18,6 @@ _COLUMNS = {
 }
 _KEY = "credit_note.inv_ref = invoice.invoice_no"
 _SUM = "SELECT SUM(credit_note.amount) AS total FROM credit_note JOIN invoice ON {on}"
-
-_OPEN = pytest.mark.xfail(strict=True)
 
 
 def _onto() -> Ontology:
@@ -90,14 +88,6 @@ _SHAPES: list[Any] = [
         "SELECT credit_note.cn_no, UNNEST([1, 2]) AS u FROM credit_note "
         f"JOIN invoice ON {_KEY}",
         True,
-    ),
-    pytest.param(
-        "alias_column_list",
-        "SELECT SUM(credit_note.amount) AS total "
-        "FROM credit_note AS credit_note(amount, cn_no, inv_ref) "
-        f"JOIN invoice ON {_KEY}",
-        True,
-        marks=_OPEN(reason="open PR #1131 JOIN-ALIAS-LIST-01"),
     ),
     (
         "cast_key",

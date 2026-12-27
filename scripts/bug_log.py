@@ -25,26 +25,32 @@ from pathlib import Path
 
 #: Three open bugs with one cause are one job, not three.
 LIMIT = 3
+FORM = "- [state] YYYY-MM-DD place | cause | text"
+LIST = re.compile(r"^[ \t]*[-*+][ \t]+")
 LINE = re.compile(
-    r"^- \[(?P<state>open|#\d+|fixed: [^\]]+)\] (?P<day>\d{4}-\d{2}-\d{2}) "
+    r"^[ \t]*- \[(?P<state>open|#\d+|fixed: [^\]]+)\] (?P<day>\d{4}-\d{2}-\d{2}) "
     r"(?P<place>[^|]+?) \| (?P<cause>[a-z0-9]+(?:-[a-z0-9]+)*) \| (?P<text>\S.*)$"
 )
 
 
 def parse(text: str) -> tuple[list[dict[str, str]], list[str]]:
-    """Return (bugs, problems). Every line that starts like an entry must be one."""
+    """Return (bugs, problems). Every list entry outside a fence must be FORM."""
     bugs: list[dict[str, str]] = []
     problems: list[str] = []
     seen: dict[tuple[str, str, str, str], int] = {}
     fenced = False
     for n, line in enumerate(text.splitlines(), 1):
-        if line.startswith("```"):
+        if line.lstrip().startswith("```"):
             fenced = not fenced
-        if fenced or not line.startswith("- ["):
+            continue
+        if fenced or not LIST.match(line):
             continue
         hit = LINE.match(line)
         if not hit:
-            problems.append(f"BUGS.md:{n} not `- [state] YYYY-MM-DD place | cause | text`")
+            problems.append(
+                f"BUGS.md:{n} is a list entry that is not `{FORM}`. "
+                f"Change it to that form, or write it as prose"
+            )
             continue
         bug = hit.groupdict()
         key = (bug["day"], bug["place"], bug["cause"], bug["text"])
@@ -79,6 +85,81 @@ def _has_node(text: str, name: str) -> bool:
     )
 
 
+CODE_EXT = frozenset(
+    {
+        ".py",
+        ".pyi",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".sh",
+        ".ps1",
+        ".go",
+        ".rs",
+        ".toml",
+        ".yml",
+        ".yaml",
+        ".ini",
+        ".cfg",
+        ".json",
+    }
+)
+PROSE_EXT = frozenset({".md", ".txt"})
+
+
+def _is_code_or_config(name: str) -> bool:
+    if name in {"Makefile", "makefile", "GNUmakefile", ".importlinter"} or name.startswith(".eslintrc"):
+        return True
+    return Path(name).suffix.lower() in CODE_EXT
+
+
+def _guard_file(repo: Path, rel: str) -> tuple[Path | None, str | None]:
+    posix = rel.replace("\\", "/").strip()
+    if (
+        not posix
+        or posix.startswith(("/", "~"))
+        or re.match(r"^[A-Za-z]:/", posix)
+        or any(part == ".." for part in posix.split("/"))
+    ):
+        return None, (
+            "must stay inside the repo (no absolute path, no ..). "
+            "Change [fixed:] to a relative path like tests/test_foo.py"
+        )
+    root = repo.resolve()
+    path = (root / posix).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return None, (
+            "resolves outside the repo (symlink or path escape). "
+            "Point [fixed:] at a real file inside the repo"
+        )
+    if not path.is_file():
+        return None, (
+            "does not exist. Add that file, or point [fixed:] at the test or check that exists"
+        )
+    if not path.read_bytes().strip():
+        return None, (
+            "is empty. Put the test or check in that file, or point [fixed:] at a file that has one"
+        )
+    name = posix.rsplit("/", 1)[-1]
+    suffix = Path(name).suffix.lower()
+    if suffix in PROSE_EXT:
+        return None, (
+            "is documentation, not a code or config check. "
+            "Point [fixed:] at a .py, .yml, Makefile or lint config, not a .md or .txt file"
+        )
+    if not _is_code_or_config(name):
+        return None, (
+            "is not a code or config file. "
+            "Point [fixed:] at a .py, .yml, Makefile or lint config, not documentation"
+        )
+    return path, None
+
+
 def check(repo: Path, bugs: list[dict[str, str]], problems: list[str]) -> list[str]:
     """A cause that is due is work, not an error: it never blocks someone else's merge."""
     out = list(problems)
@@ -86,12 +167,16 @@ def check(repo: Path, bugs: list[dict[str, str]], problems: list[str]) -> list[s
         if bug["state"].startswith("fixed: "):
             guard = bug["state"].removeprefix("fixed: ").replace("\\", "/")
             rel, _, node = guard.partition("::")
-            path = repo / rel
-            if not path.is_file():
-                out.append(f"{bug['place']} says fixed, but its guard {rel} does not exist")
+            path, err = _guard_file(repo, rel)
+            if err:
+                out.append(f"{bug['place']} says fixed, but its guard {rel} {err}")
                 continue
+            assert path is not None
             if node and not all(_has_node(path.read_text(encoding="utf-8"), n) for n in node.split("::") if n):
-                out.append(f"{bug['place']} says fixed, but its guard {rel} has no {node}")
+                out.append(
+                    f"{bug['place']} says fixed, but its guard {rel} has no {node}. "
+                    f"Define that test or function, or drop ::{node}"
+                )
     return out
 
 
