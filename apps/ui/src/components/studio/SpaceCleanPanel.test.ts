@@ -116,7 +116,7 @@ describe("the look, while it reads", () => {
       }),
     );
     expect(html).toContain("transition-[width]");
-    expect(html).toContain("motion-reduce:transition-none");
+    expect(html).toContain("motion-reduce:transition-none motion-reduce:duration-0");
     expect(html).not.toMatch(/animate-/);
   });
 

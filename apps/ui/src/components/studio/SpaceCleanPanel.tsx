@@ -81,7 +81,7 @@ export function TableProgressRow({ t }: { t: TableProgress }) {
         className="mt-1 h-1 w-full bg-[var(--color-line)]"
       >
         <div
-          className={`h-1 ${t.state === "failed" ? "bg-[var(--color-danger)]" : "bg-[var(--color-accent)]"} transition-[width] duration-700 ease-out motion-reduce:transition-none`}
+          className={`h-1 ${t.state === "failed" ? "bg-[var(--color-danger)]" : "bg-[var(--color-accent)]"} transition-[width] duration-700 ease-out motion-reduce:transition-none motion-reduce:duration-0`}
           style={{ width: `${share}%` }}
         />
       </div>
