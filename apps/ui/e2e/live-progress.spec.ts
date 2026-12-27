@@ -186,6 +186,11 @@ async function mockApi(
   });
 }
 
+async function submitAsk(page: Page): Promise<void> {
+  await page.getByPlaceholder(/Ask about your data/).fill("How many rows are there?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+}
+
 async function shot(target: Locator, name: string): Promise<void> {
   try {
     mkdirSync(SHOTS, { recursive: true });
@@ -200,7 +205,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await mockApi(page, { events: "delay" });
     await page.goto("/");
     await expect(page.getByText("Connected")).toBeVisible();
-    await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
+    await submitAsk(page);
     await expect(page.getByTestId("ask-stages")).toBeVisible();
     await expect(page.getByText("Understanding your question")).toBeVisible();
     await expect(page.getByTestId("ask-breath")).toBeVisible();
@@ -212,7 +217,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await mockApi(page, { events: "404" });
     await page.goto("/");
     await expect(page.getByText("Connected")).toBeVisible();
-    await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
+    await submitAsk(page);
     await expect(page.getByTestId("ask-stages")).toBeVisible();
     await expect(page.getByText("Understanding your question")).toBeVisible();
     await expect(page.getByTestId("ask-breath")).toBeVisible();
@@ -262,7 +267,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await mockApi(page, { events: "404" });
     await page.goto("/");
     await expect(page.getByText("Connected")).toBeVisible();
-    await page.getByRole("button", { name: "Top 5 selling SKUs by revenue" }).click();
+    await submitAsk(page);
     await expect(page.getByTestId("ask-stages")).toBeVisible();
     await expect(page.getByTestId("ask-breath")).toBeVisible();
     await shot(page.getByTestId("ask-stages"), "ask-reduced-motion");
