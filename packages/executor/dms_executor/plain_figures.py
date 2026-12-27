@@ -25,12 +25,14 @@ the served text opens with the ``figure_check_unavailable`` sentence (#996).
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import math
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
@@ -264,7 +266,8 @@ def unread_digit(text: str, rows: Sequence[Mapping[str, Any]]) -> str | None:
     """
     from dms_core.pii import NUMBER_LITERAL
 
-    left = NUMBER_LITERAL.sub(" ", _space_currency(_strip_cell_strings(text, rows), rows))
+    dated, _mentions = _blank_backed_dates(text or "", rows)
+    left = NUMBER_LITERAL.sub(" ", _space_currency(_strip_cell_strings(dated, rows), rows))
     return next((ch for ch in left if ch.isdigit()), None)
 
 
@@ -485,6 +488,391 @@ def _day_cell_writings(cell: str) -> list[str]:
         return []
     month, number = day.groups()
     return [f"{month}-{number}", month] if number == "01" else [f"{month}-{number}"]
+
+
+# DATE-WRITINGS-01. A date that stands in the rows backs the usual ways to write
+# that date: the ISO forms with a blank or a T and the cell's own clock, the day
+# with a month name, the month and year, the month alone, the quarter and year,
+# a range of two months of the rows, and the Chinese 年/月/日 forms. Before this,
+# "July 2026" over a month cell was refused for 2026, and "2026-07-01 00:00:00"
+# over a T-form cell was refused for 00. Everything here is read from the cells;
+# nothing reads the question.
+#
+# English month names are the repo's list in ``cortex_client.qualifiers``.
+# Malay and Chinese names are from the Unicode CLDR Gregorian calendar
+# (locales ``ms`` and ``zh``, months, format context, wide and abbreviated).
+_MS_MONTHS = (
+    ("januari", "jan"),
+    ("februari", "feb"),
+    ("mac", "mac"),
+    ("april", "apr"),
+    ("mei", "mei"),
+    ("jun", "jun"),
+    ("julai", "jul"),
+    ("ogos", "ogo"),
+    ("september", "sep"),
+    ("oktober", "okt"),
+    ("november", "nov"),
+    ("disember", "dis"),
+)
+_ZH_MONTHS = (
+    "一月",
+    "二月",
+    "三月",
+    "四月",
+    "五月",
+    "六月",
+    "七月",
+    "八月",
+    "九月",
+    "十月",
+    "十一月",
+    "十二月",
+)
+_ZH_QUARTERS = {"一": 1, "二": 2, "三": 3, "四": 4}
+#: Cell text forms: an ISO day with an optional clock, or an ISO month.
+_ISO_CELL = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})"
+    r"(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?"
+)
+_ISO_MONTH_CELL = re.compile(r"(\d{4})-(\d{2})")
+
+# Row-date keys: ("d", date), ("t", date, time), ("m", year, month),
+# ("q", year, quarter), ("n", month). A mention in the text resolves to keys too.
+_DateKey = tuple[Any, ...]
+
+
+def _month_name_numbers() -> dict[str, int]:
+    from cortex_client.qualifiers import _MONTH_NAMES, _month_number
+
+    names: dict[str, int] = {}
+    for name in _MONTH_NAMES:
+        number = _month_number(name)
+        if number is not None:
+            names[name.casefold()] = number
+    for number, (wide, short) in enumerate(_MS_MONTHS, start=1):
+        names.setdefault(wide, number)
+        names.setdefault(short, number)
+    return names
+
+
+_MONTH_NUMBERS = _month_name_numbers()
+_ZH_MONTH_NUMBERS = {name: number for number, name in enumerate(_ZH_MONTHS, start=1)}
+_MON = "|".join(re.escape(name) for name in sorted(_MONTH_NUMBERS, key=len, reverse=True))
+_ZH_MON = "|".join(sorted(_ZH_MONTH_NUMBERS, key=len, reverse=True))
+_NAME = rf"(?<![A-Za-z])({_MON})\.?(?![A-Za-z])"
+#: Two months that share one year: "Jul to Dec 2026", "Julai hingga Disember 2026".
+_LINK = r"\s*(?:to|until|till|through|thru|and|&|hingga|sehingga|sampai|dan|[-–—~])\s*"
+_CLOCK = r"(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?"
+_YEAR = r"(\d{4})(?![\w])"
+#: (kind, pattern). Earlier patterns claim their span first.
+_MENTIONS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("iso_day", re.compile(rf"(?<![\w.:-])(\d{{4}})-(\d{{2}})-(\d{{2}}){_CLOCK}(?![\w]|:\d|-\d)")),
+    (
+        "zh_range",
+        re.compile(r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月\s*(?:至|到|-|–|~)\s*(\d{1,2})\s*月"),
+    ),
+    ("zh_day", re.compile(r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")),
+    (
+        "zh_quarter",
+        re.compile(r"(?<!\d)(\d{4})\s*年\s*(?:第\s*([1-4一二三四])\s*季度?|Q([1-4]))", re.I),
+    ),
+    ("zh_month", re.compile(rf"(?<!\d)(\d{{4}})\s*年\s*(?:(\d{{1,2}})\s*月|({_ZH_MON}))")),
+    ("range", re.compile(rf"{_NAME}{_LINK}{_NAME},?\s+{_YEAR}", re.I)),
+    (
+        "day_dmy",
+        re.compile(rf"(?<![\w.])(\d{{1,2}})(?:st|nd|rd|th)?\s+{_NAME},?\s+{_YEAR}", re.I),
+    ),
+    (
+        "day_mdy",
+        re.compile(rf"{_NAME}\s+(\d{{1,2}})(?:st|nd|rd|th)?(?![\w]),?\s+{_YEAR}", re.I),
+    ),
+    ("month_year", re.compile(rf"{_NAME}(?:,?\s+|-){_YEAR}", re.I)),
+    ("iso_month", re.compile(r"(?<![\w.:-])(\d{4})-(\d{2})(?![\w]|-\d)")),
+    ("quarter", re.compile(r"(?<![A-Za-z0-9])Q([1-4])(?:\s*|-)(\d{4})(?![\w])", re.I)),
+    ("year_quarter", re.compile(r"(?<![\w.])(\d{4})(?:\s*|-)Q([1-4])(?![A-Za-z0-9])", re.I)),
+    ("zh_month_alone", re.compile(rf"(?<![\d年])(?:(\d{{1,2}})\s*月(?![日号])|({_ZH_MON}))")),
+    ("month_alone", re.compile(_NAME, re.I)),
+)
+
+
+def _cell_moment(value: Any) -> tuple[dt.date, dt.time | None] | tuple[int, int] | None:
+    """The date (and clock) a cell holds, or (year, month) for an ISO month cell."""
+    if isinstance(value, dt.datetime):
+        return value.date(), value.time().replace(tzinfo=None)
+    if isinstance(value, dt.date):
+        return value, None
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    day = _ISO_CELL.fullmatch(cleaned)
+    if day is not None:
+        try:
+            date = dt.date(int(day[1]), int(day[2]), int(day[3]))
+            if day[4] is None:
+                return date, None
+            micro = int((day[7] or "0")[:6].ljust(6, "0"))
+            clock = dt.time(int(day[4]), int(day[5]), int(day[6] or 0), micro)
+        except ValueError:
+            return None
+        return date, clock
+    month = _ISO_MONTH_CELL.fullmatch(cleaned)
+    if month is not None and 1 <= int(month[2]) <= 12:
+        return int(month[1]), int(month[2])
+    return None
+
+
+def _cell_date_keys(value: Any) -> set[_DateKey]:
+    """Keys a cell backs. Month, quarter and month-alone need a whole month in the cell.
+
+    A whole month is an ISO month cell, or the first day at a zero clock (what
+    ``date_trunc('month', d)`` returns). A mid-month day or a clock time backs
+    its own day only (MONTH-CELL-01).
+    """
+    moment = _cell_moment(value)
+    if moment is None:
+        return set()
+    if isinstance(moment[0], int):
+        year, month = int(moment[0]), int(moment[1])
+        return {("m", year, month), ("q", year, (month - 1) // 3 + 1), ("n", month)}
+    date, clock = moment
+    assert isinstance(date, dt.date)
+    keys: set[_DateKey] = {("d", date), ("t", date, clock or dt.time())}
+    if date.day == 1 and (clock is None or clock == dt.time()):
+        keys |= {
+            ("m", date.year, date.month),
+            ("q", date.year, (date.month - 1) // 3 + 1),
+            ("n", date.month),
+        }
+    return keys
+
+
+def _row_date_keys(
+    rows: Sequence[Mapping[str, Any]],
+    masked_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> list[set[_DateKey]]:
+    """Per row, every date key its cells back. Masked rows add keys at the same index."""
+    out: list[set[_DateKey]] = []
+    for row in rows:
+        keys: set[_DateKey] = set()
+        if isinstance(row, Mapping):
+            for value in row.values():
+                keys |= _cell_date_keys(value)
+        out.append(keys)
+    if masked_rows is not None and len(masked_rows) == len(rows):
+        for keys, row in zip(out, masked_rows):
+            if isinstance(row, Mapping):
+                for value in row.values():
+                    keys |= _cell_date_keys(value)
+    return out
+
+
+def _safe_date(year: int, month: int, day: int) -> dt.date | None:
+    try:
+        return dt.date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _mention_keys(kind: str, groups: Sequence[str | None]) -> tuple[list[_DateKey], list[int]]:
+    """Keys one text mention needs, and the years it names. No key: not a real date."""
+
+    def num(text: str | None) -> int:
+        return int(text) if text else 0
+
+    def month_of(name: str | None) -> int:
+        return _MONTH_NUMBERS.get((name or "").casefold(), 0)
+
+    keys: list[_DateKey] = []
+    years: list[int] = []
+    if kind == "iso_day" or kind == "zh_day":
+        year, month, day = num(groups[0]), num(groups[1]), num(groups[2])
+        date = _safe_date(year, month, day)
+        if date is None:
+            return [], []
+        years = [year]
+        if kind == "iso_day" and groups[3] is not None:
+            clock = dt.time(num(groups[3]), num(groups[4]), num(groups[5]))
+            keys = [("t", date, clock)]
+        else:
+            keys = [("d", date)]
+    elif kind in ("day_dmy", "day_mdy"):
+        day_text, name = (groups[0], groups[1]) if kind == "day_dmy" else (groups[1], groups[0])
+        date = _safe_date(num(groups[2]), month_of(name), num(day_text))
+        if date is None:
+            return [], []
+        keys, years = [("d", date)], [date.year]
+    elif kind == "range":
+        year = num(groups[2])
+        first, last = month_of(groups[0]), month_of(groups[1])
+        keys, years = [("m", year, first), ("m", year, last)], [year]
+    elif kind == "zh_range":
+        year = num(groups[0])
+        keys, years = [("m", year, num(groups[1])), ("m", year, num(groups[2]))], [year]
+    elif kind == "month_year":
+        keys, years = [("m", num(groups[1]), month_of(groups[0]))], [num(groups[1])]
+    elif kind == "zh_month":
+        month = num(groups[1]) if groups[1] else _ZH_MONTH_NUMBERS.get(groups[2] or "", 0)
+        keys, years = [("m", num(groups[0]), month)], [num(groups[0])]
+    elif kind == "iso_month":
+        keys, years = [("m", num(groups[0]), num(groups[1]))], [num(groups[0])]
+    elif kind in ("quarter", "year_quarter"):
+        q_text, y_text = (groups[0], groups[1]) if kind == "quarter" else (groups[1], groups[0])
+        keys, years = [("q", num(y_text), num(q_text))], [num(y_text)]
+    elif kind == "zh_quarter":
+        raw = groups[1] or groups[2] or ""
+        zh_quarter = _ZH_QUARTERS.get(raw) or num(raw if raw.isdigit() else None)
+        keys, years = [("q", num(groups[0]), zh_quarter)], [num(groups[0])]
+    elif kind == "zh_month_alone":
+        month = num(groups[0]) if groups[0] else _ZH_MONTH_NUMBERS.get(groups[1] or "", 0)
+        keys = [("n", month)]
+    elif kind == "month_alone":
+        keys = [("n", month_of(groups[0]))]
+    if any(
+        (key[0] in ("m", "n") and not 1 <= int(key[-1]) <= 12)
+        or (key[0] == "q" and not 1 <= int(key[-1]) <= 4)
+        for key in keys
+    ):
+        return [], []
+    return keys, years
+
+
+@dataclass(frozen=True, slots=True)
+class _DateMention:
+    start: int
+    end: int
+    #: Rows whose cells hold the writing's date or dates.
+    rows: frozenset[int]
+    #: Every date the writing names is held by a cell, at the writing's own grain.
+    backed: bool
+    #: A year of the rows' dates, named with a period that no cell falls in.
+    unheld_year: int | None
+
+
+def _periods_touched(held: Mapping[_DateKey, set[int]]) -> set[_DateKey]:
+    """Every key a cell falls inside, whole month or not: a mid-month day touches its month."""
+    touched = set(held)
+    for key in held:
+        if key[0] == "d":
+            date = key[1]
+            touched.add(("m", date.year, date.month))
+            touched.add(("q", date.year, (date.month - 1) // 3 + 1))
+    return touched
+
+
+def date_mentions(
+    text: str,
+    rows: Sequence[Mapping[str, Any]],
+    masked_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> list[_DateMention]:
+    """Date writings in ``text`` and the rows whose cells back each one.
+
+    ``backed`` means every key of the writing is held by a cell. ``unheld_year``
+    is set when the writing names a year of the rows' dates but a period no
+    cell falls in ("June 2026" over July to December 2026, or a clock that is
+    not the cell's). No date cell in the rows: no mentions.
+    """
+    row_keys = _row_date_keys(rows, masked_rows)
+    if not text or not any(row_keys):
+        return []
+    held: dict[_DateKey, set[int]] = {}
+    for index, keys in enumerate(row_keys):
+        for key in keys:
+            held.setdefault(key, set()).add(index)
+    touched = _periods_touched(held)
+    row_years = {key[1] for key in touched if key[0] in ("m", "q")}
+    taken = [False] * (len(text) + 1)
+    found: list[_DateMention] = []
+    for kind, pattern in _MENTIONS:
+        for match in pattern.finditer(text):
+            if any(taken[match.start() : match.end()]):
+                continue
+            if kind == "month_alone" and not match.group(0)[:1].isupper():
+                continue  # "sales may rise": a month written alone starts with a capital
+            need, years = _mention_keys(kind, match.groups())
+            if not need:
+                continue
+            for i in range(match.start(), match.end()):
+                taken[i] = True
+            unheld = next(
+                (y for y in years if y in row_years and not all(k in touched for k in need)),
+                None,
+            )
+            found.append(
+                _DateMention(
+                    start=match.start(),
+                    end=match.end(),
+                    rows=frozenset(i for key in need for i in held.get(key, ())),
+                    backed=all(key in held for key in need),
+                    unheld_year=unheld,
+                )
+            )
+    found.sort(key=lambda m: m.start)
+    return found
+
+
+def _blank_spans(text: str, spans: Sequence[tuple[int, int]]) -> str:
+    """Replace each span with as many blanks, so positions in the text do not move."""
+    chars = list(text)
+    for start, end in spans:
+        for i in range(start, end):
+            chars[i] = " "
+    return "".join(chars)
+
+
+def _blank_backed_dates(
+    text: str,
+    rows: Sequence[Mapping[str, Any]],
+    masked_rows: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[str, list[_DateMention]]:
+    mentions = date_mentions(text, rows, masked_rows)
+    spans = [(m.start, m.end) for m in mentions if m.backed]
+    return _blank_spans(text, spans), mentions
+
+
+def _row_paired_miss(
+    text: str,
+    mentions: Sequence[_DateMention],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    loose: Sequence[Decimal],
+) -> str | None:
+    """First amount that only another date's row holds, next to a date of the rows.
+
+    ``text`` has its backed dates blanked, positions kept. An amount belongs to
+    the date writing before it or the one after it in the same sentence
+    ("July 2026: 7,003.50", "7,003.50 in July"). A figure that is no single
+    row's (a column total, a count, a figure in the question) is ``loose``.
+    """
+    from dms_core.pii import NUMBER_LITERAL
+
+    paired = [m for m in mentions if m.backed and m.rows]
+    if not paired or len(rows) < 2:
+        return None
+    per_row = [
+        sorted(row_figures([row]) + derived_row_figures([row])) if isinstance(row, Mapping) else []
+        for row in rows
+    ]
+    for match in NUMBER_LITERAL.finditer(text):
+        raw = match.group(0)
+        if text[match.end() : match.end() + 2].lstrip().startswith("%"):
+            continue
+        value = _number(raw)
+        if value is None or figure_supported(value, loose):
+            continue
+        holders = {i for i, figs in enumerate(per_row) if figure_supported(value, figs)}
+        if not holders:
+            continue
+        left, right = _sentence_bounds(text, match.start(), match.end())
+        near = [m for m in paired if left <= m.start < right]
+        if not near:
+            continue
+        before = [m for m in near if m.start <= match.start()]
+        after = [m for m in near if m.start > match.start()]
+        sides = ([before[-1]] if before else []) + ([after[0]] if after else [])
+        if not any(holders & m.rows for m in sides):
+            return raw
+    return None
 
 
 def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -1427,7 +1815,8 @@ def first_unbacked_literal(
     pct_figs = derived_percent_figures(rows)
     figures = sorted(row_figures(rows) + derived_row_figures(rows) + question_literals(question))
     date_years = _date_cell_years(string_source)
-    stripped = _strip_cell_strings(text or "", string_source)
+    dated, mentions = _blank_backed_dates(text or "", rows, masked_rows)
+    stripped = _strip_cell_strings(dated, string_source)
     scanned = _space_currency(stripped, string_source)
     pending: list[tuple[str, Decimal, int, int]] = []
     seen_spans: set[int] = set()
@@ -1469,7 +1858,49 @@ def first_unbacked_literal(
             continue
         if not figure_supported(parsed, figures):
             return raw
-    return None
+    return _date_mismatch(dated, mentions, rows, question=question, stat_figs=stat_figs)
+
+
+def _date_mismatch(
+    dated: str,
+    mentions: Sequence[_DateMention],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    question: str,
+    stat_figs: set[Decimal],
+) -> str | None:
+    """DATE-WRITINGS-01: a period of the rows' years that no cell holds, or a figure
+    that sits next to a date of the rows but is only another date's row.
+
+    Runs after every digit is backed, so a date writing the rows back cannot
+    carry a wrong month or a figure from the wrong row. A year the person wrote
+    is theirs to name, as in the digit scan.
+    """
+    asked = set(question_literals(question))
+    for mention in mentions:
+        if mention.unheld_year is not None and Decimal(mention.unheld_year) not in asked:
+            return str(mention.unheld_year)
+    sums: list[Decimal] = []
+    numeric = build_summary_stats(rows).get("numeric_columns")
+    if isinstance(numeric, Mapping):
+        for info in numeric.values():
+            total = _number(info.get("sum")) if isinstance(info, Mapping) else None
+            if total is not None:
+                sums.append(total)
+    loose = sorted([*asked, *stat_figs, *sums])
+    return _row_paired_miss(_blank_codes(dated, rows), mentions, rows, loose=loose)
+
+
+def _blank_codes(text: str, rows: Sequence[Mapping[str, Any]]) -> str:
+    """Blank cell codes with digits and attached currency letters, positions kept."""
+    spans = [(m.start(1), m.end(1)) for m in _ATTACHED_CURRENCY.finditer(text)]
+    for tok in _non_numeric_cell_strings(rows):
+        if any(ch.isdigit() for ch in tok):
+            pattern = re.compile(
+                r"(?<![A-Za-z0-9])" + re.escape(tok) + r"(?![A-Za-z0-9])", re.I
+            )
+            spans.extend((m.start(), m.end()) for m in pattern.finditer(text))
+    return _blank_spans(text, spans)
 
 
 def numbers_backed(
