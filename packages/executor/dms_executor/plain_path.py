@@ -70,6 +70,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    forecast_ask,
     onto_struct,
     parse_coverage,
     personal_output,
@@ -445,6 +446,7 @@ def run_plain(
         _note_plain_stage("find", "done")
     cost += state.judge_cost
     env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
+    forecast_ask.stamp(env, state)
     _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -1416,6 +1418,7 @@ def _say_why(env: dict[str, Any], state: _Loop) -> None:
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
+    tools = forecast_ask.with_field(tools)
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1483,6 +1486,7 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
     if name == "run_sql":
+        forecast_ask.on_run_sql(state, args)
         declined = answer_declared.on_run_sql(state, args)
         if declined:
             return declined
