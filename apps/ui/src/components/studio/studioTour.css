@@ -86,6 +86,19 @@
   margin-top: 0.85rem;
 }
 
+.studio-tour__back {
+  order: 1;
+}
+
+.studio-tour__next {
+  order: 2;
+}
+
+.studio-tour__skip {
+  order: 3;
+  margin-left: auto;
+}
+
 .studio-tour__nav button {
   border: 1px solid var(--color-line);
   background: var(--color-surface);
@@ -108,10 +121,6 @@
   background: var(--color-accent);
   color: var(--color-on-accent);
   font-weight: 600;
-}
-
-.studio-tour__skip {
-  margin-left: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

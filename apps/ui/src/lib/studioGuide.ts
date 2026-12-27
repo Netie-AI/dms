@@ -1,7 +1,6 @@
 /** Studio onboarding: pipeline intro + spotlight tour. UI only. No ask-path. */
 
 export const INTRO_KEY = "dms-studio-intro-dismissed";
-export const TOUR_KEY = "dms-studio-tour-done";
 
 export type GuideAction = "intro" | "tour" | "dismiss";
 
@@ -69,23 +68,30 @@ export const PIPELINE_STAGES = [
   {
     id: "connect",
     n: 1,
-    title: "Connect",
+    title: "Connect source",
     kicker: "Sources",
     body: "Excel, CSV, or a database land in a Space. Chat only sees what that Space is granted.",
   },
   {
-    id: "ask",
+    id: "schema",
     n: 2,
-    title: "Ask and verify",
-    kicker: "SQL",
-    body: "The model writes SQL from the ontology. DMS executes it and refuses a figure that is not in the rows.",
+    title: "Inspect schema",
+    kicker: "Schema",
+    body: "The granted tables, columns, and links in this Space are the only context a question may use.",
+  },
+  {
+    id: "ask",
+    n: 3,
+    title: "Ask with verified SQL",
+    kicker: "Ask",
+    body: "The model writes SQL. DMS runs it read-only and refuses a figure that is not in the rows.",
   },
   {
     id: "create",
-    n: 3,
-    title: "Reports and slides",
-    kicker: "Create",
-    body: "A deck or a document is built from those verified answers, not from a guessed number.",
+    n: 4,
+    title: "Export deck or app",
+    kicker: "Export",
+    body: "A deck, document, or app is built from those checked answers, not from a guessed number.",
   },
 ] as const;
 
@@ -157,6 +163,22 @@ export function nextTourIndex(index: number, total = TOUR_STEPS.length): number 
 
 export function prevTourIndex(index: number): number {
   return Math.max(index - 1, 0);
+}
+
+/** Pure key map for the tour. Tests and the overlay share this. */
+export function applyTourKey(
+  key: string,
+  index: number,
+  total = TOUR_STEPS.length,
+): { index: number; done: boolean } {
+  const action = tourKeyAction(key);
+  if (action === "skip") return { index, done: true };
+  if (action === "next") {
+    if (index >= total - 1) return { index, done: true };
+    return { index: nextTourIndex(index, total), done: false };
+  }
+  if (action === "back") return { index: prevTourIndex(index), done: false };
+  return { index, done: false };
 }
 
 export function wrapPipelineStage(index: number, total = PIPELINE_STAGES.length): number {

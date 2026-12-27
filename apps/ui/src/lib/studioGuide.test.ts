@@ -6,6 +6,7 @@ import {
   INTRO_KEY,
   PIPELINE_STAGES,
   TOUR_STEPS,
+  applyTourKey,
   emitGuide,
   nextTourIndex,
   onGuide,
@@ -73,12 +74,14 @@ describe("studio guide indexes", () => {
     expect(nextTourIndex(4, 5)).toBe(4);
     expect(prevTourIndex(0)).toBe(0);
     expect(prevTourIndex(2)).toBe(1);
-    expect(wrapPipelineStage(3, 3)).toBe(0);
-    expect(wrapPipelineStage(-1, 3)).toBe(2);
+    expect(wrapPipelineStage(4, 4)).toBe(0);
+    expect(wrapPipelineStage(-1, 4)).toBe(3);
+    expect(applyTourKey("ArrowRight", 0)).toEqual({ index: 1, done: false });
+    expect(applyTourKey("Escape", 0)).toEqual({ index: 0, done: true });
   });
 
-  it("walks connect then ask then create", () => {
-    expect(PIPELINE_STAGES.map((s) => s.id)).toEqual(["connect", "ask", "create"]);
+  it("walks connect, schema, ask, then export", () => {
+    expect(PIPELINE_STAGES.map((s) => s.id)).toEqual(["connect", "schema", "ask", "create"]);
     expect(TOUR_STEPS.map((s) => s.id)).toEqual(["space", "connect", "ask", "sql", "create"]);
   });
 });
@@ -152,6 +155,10 @@ describe("Studio guide wiring", () => {
     const bar = readFileSync(join(here, "../components/TopBar.tsx"), "utf8");
     expect(bar).toMatch(/data-testid="studio-guide-replay"/);
     expect(bar).toMatch(/data-tour="space"/);
+    expect(bar).toMatch(/productMode === "graphite" \|\| pathname === "\/studio"/);
+    const guide = bar.slice(bar.indexOf("studio-guide-replay"), bar.indexOf("Replay the Studio intro"));
+    expect(guide).toMatch(/flex h-11/);
+    expect(guide).not.toMatch(/hidden lg:flex/);
     const shell = readFileSync(join(here, "../components/AppShell.tsx"), "utf8");
     expect(shell).toMatch(/StudioGuideHost/);
     const css = readFileSync(join(here, "../components/studio/pipelineIntro.css"), "utf8");

@@ -6,6 +6,7 @@ import {
   wrapPipelineStage,
   type PipelineStageId,
 } from "@/lib/studioGuide";
+import { scopeChipLabel } from "@/lib/scopeChipLabel";
 import "./pipelineIntro.css";
 
 const TICK_MS = 2800;
@@ -16,9 +17,20 @@ type Props = {
   stage?: number;
   onDismiss?: () => void;
   onStartTour?: () => void;
+  /** Live Space name from Studio. Never a demo label. */
+  spaceName?: string | null;
+  /** Live source count from Studio. Null means not loaded yet, not zero. */
+  sourceCount?: number | null;
 };
 
-export function PipelineIntro({ open = true, stage, onDismiss, onStartTour }: Props) {
+export function PipelineIntro({
+  open = true,
+  stage,
+  onDismiss,
+  onStartTour,
+  spaceName = null,
+  sourceCount = null,
+}: Props) {
   const [tick, setTick] = useState(0);
   const reduced = prefersReducedMotion(reducedMotionQuery());
   const active = stage ?? wrapPipelineStage(tick);
@@ -37,15 +49,18 @@ export function PipelineIntro({ open = true, stage, onDismiss, onStartTour }: Pr
       data-testid="pipeline-intro"
       className="pipeline-intro"
       data-stage={current.id}
-      aria-label="What happens in Studio"
+      aria-label="Interactive walkthrough preview"
     >
       <div className="pipeline-intro__head">
         <div>
-          <p className="pipeline-intro__kicker">What is happening</p>
-          <h2 className="pipeline-intro__title">The live path through Studio</h2>
+          <p className="pipeline-intro__kicker">Interactive walkthrough preview</p>
+          <h2 className="pipeline-intro__title">How Studio works</h2>
           <p className="pipeline-intro__lede">
-            Connect a source, ask, then make a report. SQL runs read-only. A figure that is not in
-            the rows is not served.
+            Connect a source, inspect the granted schema, ask with SQL that DMS checks, then export
+            a deck or app. This card is a preview of those stages, not a live query.
+          </p>
+          <p className="pipeline-intro__space" data-testid="pipeline-intro-space">
+            {scopeChipLabel(spaceName, sourceCount)}
           </p>
         </div>
         <button
@@ -79,6 +94,7 @@ export function PipelineIntro({ open = true, stage, onDismiss, onStartTour }: Pr
 
       <div className="pipeline-intro__scene" aria-live="polite">
         <StagePanel id="connect" on={current.id === "connect"} />
+        <StagePanel id="schema" on={current.id === "schema"} />
         <StagePanel id="ask" on={current.id === "ask"} />
         <StagePanel id="create" on={current.id === "create"} />
       </div>
@@ -122,6 +138,7 @@ function StagePanel({ id, on }: { id: PipelineStageId; on: boolean }) {
       </div>
       <div className="pipeline-intro__live">
         {id === "connect" ? <ConnectScene /> : null}
+        {id === "schema" ? <SchemaScene /> : null}
         {id === "ask" ? <AskScene /> : null}
         {id === "create" ? <CreateScene /> : null}
       </div>
@@ -142,34 +159,23 @@ function ConnectScene() {
   );
 }
 
+function SchemaScene() {
+  return (
+    <ul className="pipe-schema" data-testid="pipeline-intro-schema">
+      <li>Tables</li>
+      <li>Columns</li>
+      <li>Links</li>
+    </ul>
+  );
+}
+
 function AskScene() {
   return (
-    <>
-      <pre className="pipe-sql" data-testid="pipeline-intro-sql">
-        SELECT category, SUM(value) FROM granted_tables GROUP BY category
-      </pre>
-      <span className="pipe-badge" data-testid="pipeline-intro-verified">
-        <span className="pipe-dot" /> Verified
-      </span>
-      <table className="pipe-rows">
-        <thead>
-          <tr>
-            <th>category</th>
-            <th>value</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>Packing</td>
-            <td>42</td>
-          </tr>
-          <tr>
-            <td>Cold</td>
-            <td>18</td>
-          </tr>
-        </tbody>
-      </table>
-    </>
+    <ol className="pipe-flow" data-testid="pipeline-intro-ask">
+      <li>Question</li>
+      <li>SQL</li>
+      <li>Figure check</li>
+    </ol>
   );
 }
 
@@ -186,8 +192,8 @@ function CreateScene() {
         <div className="pipe-slide" />
         <div className="pipe-slide" />
         <div className="pipe-slide">
-          <strong>Board pack</strong>
-          <span>From verified rows</span>
+          <strong>Deck</strong>
+          <span>or app</span>
         </div>
       </div>
     </>

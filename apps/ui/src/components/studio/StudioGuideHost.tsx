@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { PipelineIntro } from "@/components/studio/PipelineIntro";
 import { StudioTour } from "@/components/studio/StudioTour";
+import { useApp } from "@/context/AppContext";
 import {
   INTRO_KEY,
-  TOUR_KEY,
   browserStorage,
   onGuide,
   readGuideFlag,
@@ -18,6 +18,7 @@ import {
  */
 export function StudioGuideHost() {
   const { pathname } = useLocation();
+  const { activeSpace, scopedSourceCount } = useApp();
   const onStudio = pathname === "/studio";
   const [intro, setIntro] = useState(
     () => pathname === "/studio" && !readGuideFlag(INTRO_KEY, browserStorage()),
@@ -56,7 +57,6 @@ export function StudioGuideHost() {
   };
 
   const closeTour = () => {
-    writeGuideFlag(TOUR_KEY, true, browserStorage());
     writeGuideFlag(INTRO_KEY, true, browserStorage());
     setTour(false);
   };
@@ -65,6 +65,8 @@ export function StudioGuideHost() {
     onStudio && intro && !tour ? (
       <PipelineIntro
         open
+        spaceName={activeSpace?.name ?? null}
+        sourceCount={scopedSourceCount}
         onDismiss={dismissIntro}
         onStartTour={() => {
           writeGuideFlag(INTRO_KEY, true, browserStorage());

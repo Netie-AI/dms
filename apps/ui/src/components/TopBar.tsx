@@ -219,11 +219,11 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         <span className="hidden sm:inline">Library</span>
       </Link>
 
-      {productMode === "graphite" ? (
+      {productMode === "graphite" || pathname === "/studio" ? (
         <button
           type="button"
           data-testid="studio-guide-replay"
-          className="hidden h-8 shrink-0 items-center border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] lg:flex"
+          className="flex h-11 shrink-0 items-center border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] lg:h-8"
           aria-label="Replay Studio guide"
           title="Replay the Studio intro and tour"
           onClick={() => {
