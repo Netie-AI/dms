@@ -11,6 +11,7 @@ Every expected date below is worked out by hand from the rows in ``ORDERS`` and 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -42,6 +43,13 @@ BOTH = (
     "Dates counted (order date): 10 January 2025 to 1 August 2026. "
     f"Dates counted (paid date): {PAID}. Some of the rows counted have no paid date."
 )
+
+
+def _in(line: str, table: str) -> str:
+    """The same line for a statement that reads several tables: whose date it is."""
+    return re.sub(r"( date| month)(?=[).])", rf"\1 in {table}", line)
+
+
 FROM_BOTH = (
     "Picked from records dated 10 January 2025 to 1 August 2026 (order date). "
     f"Picked from records dated {PAID} (paid date). "
@@ -192,7 +200,7 @@ def test_a_table_joined_for_a_name_does_not_lend_its_dates(lake: Path) -> None:
         "GROUP BY c.label ORDER BY c.label",
     )
     assert [(r["label"], int(r["total"])) for r in env["rows"]] == [("Acme", 450), ("Borg", 600)]
-    assert env["text"].startswith(BOTH), env["text"]
+    assert env["text"].startswith(_in(BOTH, "orders")), env["text"]
     assert "2019" not in env["text"] and "since" not in env["text"]
 
 
@@ -212,9 +220,113 @@ def test_a_join_that_drops_the_old_rows_gives_the_dates_that_are_left(lake: Path
     assert env["abstained"] is False, env["text"]
     assert int(env["rows"][0]["total"]) == 700
     assert env["text"].startswith(
-        "Dates counted (order date): 10 April 2026 to 20 July 2026. "
-        "Dates counted (paid date): 2 May 2026 to 2 September 2026.\n"
+        "Dates counted (order date in orders): 10 April 2026 to 20 July 2026. "
+        "Dates counted (paid date in orders): 2 May 2026 to 2 September 2026.\n"
     )
+
+
+BILLS = "bronze.bills b JOIN bronze.trips t ON t.trip = b.trip"
+#: bill date, shipped, eur per trip. By hand: shipped from 2026 are trips 2, 3 and 4.
+TRIPS = [("1", "2025-03-01", "2025-03-05", 10), ("2", "2025-04-01", "2026-01-10", 20),
+         ("3", "2026-02-02", "2026-01-31", 30), ("4", "2026-03-03", "2026-03-09", 40)]
+LIMITS = {
+    "and": (
+        "b.bill_date >= DATE '2025-04-01' AND t.shipped >= DATE '2026-01-01'", 90,
+        "Dates counted (bill date in bills): 1 April 2025 to 3 March 2026. "
+        "Dates counted (shipped in trips): 10 January 2026 to 9 March 2026.",
+    ),
+    "or": (
+        "b.bill_date < DATE '2025-03-15' OR t.shipped >= DATE '2026-02-01'", 50,
+        "Dates counted (bill date in bills): 1 March 2025 to 3 March 2026. "
+        "Dates counted (shipped in trips): 5 March 2025 to 9 March 2026.",
+    ),
+    "one_of_both": (
+        "COALESCE(t.shipped, b.bill_date) >= DATE '2026-01-01'", 90,
+        "Dates counted (bill date in bills): 1 April 2025 to 3 March 2026. "
+        "Dates counted (shipped in trips): 10 January 2026 to 9 March 2026.",
+    ),
+    "the_later_one": (
+        "GREATEST(t.shipped, b.bill_date) >= DATE '2026-01-01'", 90,
+        "Dates counted (bill date in bills): 1 April 2025 to 3 March 2026. "
+        "Dates counted (shipped in trips): 10 January 2026 to 9 March 2026.",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_every_date_that_the_query_limits_is_named(lake: Path, name: str) -> None:
+    where, total, line = LIMITS[name]
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE TABLE bronze.trips (trip VARCHAR PRIMARY KEY, shipped DATE)")
+    con.execute("CREATE TABLE bronze.bills (trip VARCHAR REFERENCES "
+                "bronze.trips(trip), bill_date DATE, eur INTEGER)")
+    con.executemany("INSERT INTO bronze.trips VALUES (?, ?)", [(t, s) for t, _b, s, _e in TRIPS])
+    con.executemany(
+        "INSERT INTO bronze.bills VALUES (?, ?, ?)", [(t, b, e) for t, b, _s, e in TRIPS]
+    )
+    con.close()
+    reset_cache()
+    env = _ask(
+        lake, f"SELECT SUM(b.eur) AS total FROM {BILLS} WHERE {where}",
+        grants={"bronze.trips", "bronze.bills"},
+    )
+    assert env["abstained"] is False, env["text"]
+    assert [int(r["total"]) for r in env["rows"]] == [total]
+    assert env["text"].split("\n")[0] == line, env["text"]
+
+
+def test_an_order_date_beside_late_suppliers_names_its_table(lake: Path) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE TABLE bronze.suppliers (sup VARCHAR PRIMARY KEY, days INTEGER)")
+    con.execute("INSERT INTO bronze.suppliers VALUES ('S', 12), ('T', 4)")
+    con.execute(
+        "CREATE TABLE bronze.sales_orders (sup VARCHAR REFERENCES bronze.suppliers(sup), "
+        "order_date DATE, promised_date DATE)"
+    )
+    con.execute(
+        "INSERT INTO bronze.sales_orders VALUES ('S', '2026-12-28', '2027-01-31'), "
+        "('S', '2026-12-30', NULL)"
+    )
+    con.close()
+    reset_cache()
+    env = _ask(
+        lake,
+        "SELECT s.sup, s.days, COUNT(*) AS open_orders FROM bronze.suppliers s JOIN "
+        "bronze.sales_orders o ON o.sup = s.sup WHERE s.days > 10 GROUP BY s.sup, s.days",
+        grants={"bronze.suppliers", "bronze.sales_orders"},
+    )
+    assert [(r["sup"], r["days"], r["open_orders"]) for r in env["rows"]] == [("S", 12, 2)]
+    assert env["text"].split("\n")[0] == (
+        "Dates counted (order date in sales orders): 28 December 2026 to 30 December 2026. "
+        "Dates counted (promised date in sales orders): 31 January 2027. "
+        "Some of the rows counted have no promised date in sales orders."
+    ), env["text"]
+
+
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [("bronze.sales_20251231", "bronze.sales_20261231"), ("bronze.till", "other.till")],
+    ids=["an_eight_digit_end", "one_name_in_two_schemas"],
+)
+def test_two_tables_that_look_alike_keep_their_full_names(lake: Path, one: str, two: str) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("CREATE SCHEMA other")
+    for table, day, eur in ((one, "2025-12-31", 5), (two, "2026-12-30", 7)):
+        con.execute(f"CREATE TABLE {table} (day DATE, eur INTEGER)")
+        con.execute(f"INSERT INTO {table} VALUES ('{day}', {eur})")
+    con.close()
+    reset_cache()
+    env = _ask(
+        lake,
+        f"SELECT (SELECT SUM(eur) FROM {one}) AS before, (SELECT SUM(eur) FROM {two}) AS total",
+        grants={one, two},
+    )
+    assert env["abstained"] is False, env["text"]
+    assert [(int(r["before"]), int(r["total"])) for r in env["rows"]] == [(5, 7)]
+    assert env["text"].split("\n")[0] == (
+        f"Dates counted (day in {one}): 31 December 2025, all dates in the data. "
+        f"Dates counted (day in {two}): 30 December 2026, all dates in the data."
+    ), env["text"]
 
 
 SUM_BOTH = (
@@ -225,7 +337,8 @@ SUM_BOTH = (
 
 def test_two_figures_from_two_tables_have_two_lines(lake: Path) -> None:
     env = _ask(lake, SUM_BOTH)
-    assert BOOKED in env["text"] and BOTH.split(" Some")[0] in env["text"], env["text"]
+    assert _in(BOOKED, "book") in env["text"], env["text"]
+    assert _in(BOTH, "orders") in env["text"], env["text"]
     assert env["text"].count("Dates counted") == 3
     assert int(env["rows"][0]["total"]) == 1050
 
@@ -555,7 +668,7 @@ NAMED = {
         f"SELECT c.label, COALESCE(SUM(i.amount), 0) AS total FROM {C} c LEFT JOIN {INV} i "
         "ON i.client = c.client GROUP BY 1 ORDER BY 1",
         [450, 600, 0],
-        f"{DUE}. {ISSUED}. Dates counted (paid date): 1 February 2025 to 2 May 2026.",
+        _in(f"{DUE}. {ISSUED}. Dates counted (paid date): 1 February 2025 to 2 May 2026.", "inv"),
     ),
 }
 
@@ -750,12 +863,12 @@ CONNECTED = {
     "join": (
         f"SELECT SUM(j.amount) AS total FROM {ACME} WHERE c.label = 'Borg'",
         [600],
-        "Dates counted (order date): 15 June 2025 to 20 July 2026.",
+        "Dates counted (order date in jobs): 15 June 2025 to 20 July 2026.",
     ),
     "join_in_groups": (
         f"SELECT c.label, SUM(j.amount) AS total FROM {ACME} GROUP BY c.label ORDER BY c.label",
         [450, 600],
-        ALL,
+        _in(ALL, "jobs"),
     ),
     "join_personal": (
         f"SELECT SUM(j.amount) AS total FROM {ACME} WHERE c.label = 'Borg'",

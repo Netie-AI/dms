@@ -24,6 +24,7 @@ from sqlglot import exp, parse_one
 
 from dms_executor import personal_output
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.join_measured import _shown
 from dms_executor.period_used import (
     MAX_NAMED,
     SAMPLE_ROWS,
@@ -36,11 +37,11 @@ from dms_executor.period_used import (
 )
 
 FLAG = "DMS_DATES_LINE"
-#: All reading for one answer. Longer than this, and DMS says that it cannot tell.
+#: All reading for one answer. Longer than this, and DMS says that it could not check them.
 BUDGET_S = 2.0
-UNKNOWN = "DMS cannot tell which dates this covers."
+UNKNOWN = "DMS could not check the dates of the rows behind this answer."
 NO_DATES = "DMS found no date it can read in this data."
-NO_TIME = "DMS did not have time to read which dates this covers."
+NO_TIME = "DMS did not have time to check the dates of the rows behind this answer."
 EITHER_WAY = (
     "Some dates in this data can be read day first or month first, so DMS cannot say which "
     "dates this covers."
@@ -106,9 +107,22 @@ def line(
     return NO_TIME if late and said == UNKNOWN else said
 
 
-def _held(judge: personal_output.Judge, table: str, column: str) -> bool:
-    """A steward's mark or the name says that this may be somebody's own date."""
-    return judge.kind(table, column, read=False) in ("dob", personal_output.UNKNOWN)
+def _personal(judge: personal_output.Judge, table: str, column: str, step: str) -> bool:
+    """Is this somebody's own date? The one place here that decides it.
+
+    ``before`` any reading: a steward's mark or the name says so. ``read``: in a table about
+    people every date is theirs, unless its name is a plain date name. ``one day``: a single
+    day left of a table about people is one person's day.
+    """
+    if step == "before":
+        return judge.kind(table, column, read=False) in ("dob", personal_output.UNKNOWN)
+    if step == "one day":
+        return pii._table_points_to_birth(table)
+    return (
+        not judge.cleared(table, column)
+        and pii.date_may_be_birth(column, table)
+        and not pii._typed_date_column(column)
+    )
 
 
 def _said(
@@ -125,17 +139,16 @@ def _said(
         if not isinstance(info, Mapping):
             continue
         name = str(info.get("name") or key)
-        kept = [c for c in info.get("columns") or [] if not _held(judge, name, str(c["name"]))]
+        kept = [
+            c
+            for c in info.get("columns") or []
+            if not _personal(judge, name, str(c["name"]), "before")
+        ]
         shown[key] = {**info, "columns": kept}
         held |= {str(c["name"]).casefold() for c in info.get("columns") or [] if c not in kept}
 
     def private(table: str, column: str) -> bool:
-        """In a table about people every date is theirs, unless its name is a plain date name."""
-        return (
-            not judge.cleared(table, column)
-            and pii.date_may_be_birth(column, table)
-            and not pii._typed_date_column(column)
-        )
+        return _personal(judge, table, column, "read")
 
     root = parse_one(sql, read=dialect or SERVING_DIALECT)
     named = {column.name.casefold() for column in root.find_all(exp.Column)}
@@ -157,11 +170,17 @@ def _said(
         return UNKNOWN
     if len({(s.table, s.column) for s in spans if s.loose}) > MAX_NAMED:
         return UNKNOWN
-    if any(pii._table_points_to_birth(s.table) and _one_day(s) for s in spans):
-        return UNKNOWN  # one day in a table about people is one person's day
+    if any(_one_day(s) and _personal(judge, s.table, s.column, "one day") for s in spans):
+        return UNKNOWN
     picked = _picks(root, found)
-    said = [_picked(span) if picked else _counted(span) for span in spans]
-    said += [_blank(span, picked) for span in spans if span.blank and not span.unsure]
+    named_in = _tables_named(root)
+    said = []
+    for span in spans:
+        label = span.label + named_in(span.table)
+        said.append(_picked(span, label) if picked else _counted(span, label))
+    for span in spans:
+        if span.blank and not span.unsure:
+            said.append(_blank(span, picked, span.label + named_in(span.table)))
     return " ".join(dict.fromkeys(said))
 
 
@@ -169,21 +188,46 @@ def _one_day(span: Span) -> bool:
     return min(k[0] for k in span.days) == max(k[1] for k in span.days)
 
 
-def _counted(span: Span) -> str:
+def _tables_named(root: exp.Expression) -> Callable[[str], str]:
+    """`` in sales orders``: whose date it is, when the statement reads several stored tables.
+
+    Two tables that would be written alike (another schema, an eight-digit end) keep their
+    full names.
+    """
+    steps = {c.alias_or_name.casefold() for c in root.find_all(exp.CTE)}
+    read = {
+        ".".join(part for part in (t.db, t.name) if part).casefold()
+        for t in root.find_all(exp.Table)
+        if t.db or t.name.casefold() not in steps
+    }
+    # "sales" beside "bronze.sales" is one table, written two ways.
+    read -= {n for n in read if any(other.endswith(f".{n}") for other in read)}
+
+    def named(table: str) -> str:
+        if len(read) < 2:
+            return ""
+        full = next((n for n in read if table in (n, n.rsplit(".", 1)[-1])), table)
+        alike = [n for n in read if _shown(n) == _shown(full)]
+        return f" in {full if len(alike) > 1 else _shown(full)}"
+
+    return named
+
+
+def _counted(span: Span, label: str) -> str:
     dates = range_of(span.days)
     whole = not (span.limited or span.loose or span.blank) and span.days == span.full
-    return f"Dates counted ({span.label}): {dates}{', all dates in the data' if whole else ''}."
+    return f"Dates counted ({label}): {dates}{', all dates in the data' if whole else ''}."
 
 
-def _blank(span: Span, picked: bool) -> str:
+def _blank(span: Span, picked: bool, label: str) -> str:
     """No number: after a join, rows are not records."""
     share = "Most" if span.blank * 2 > span.counted else "Some"
     rows = "the records it picked from" if picked else "the rows counted"
-    return f"{share} of {rows} have no {span.label}."
+    return f"{share} of {rows} have no {label}."
 
 
-def _picked(span: Span) -> str:
-    return f"Picked from records dated {range_of(span.days)} ({span.label})."
+def _picked(span: Span, label: str) -> str:
+    return f"Picked from records dated {range_of(span.days)} ({label})."
 
 
 def _dates_kept_back(
@@ -213,7 +257,7 @@ def _dates_kept_back(
             kind = str(col.get("type") or col.get("dtype") or "").upper()
             if "DATE" in kind or "TIME" in kind:
                 return True
-            if _held(judge, str(info.get("name") or key), str(col["name"])):
+            if _personal(judge, str(info.get("name") or key), str(col["name"]), "before"):
                 return True
         if _written_dates(root, name, info, run):
             return True

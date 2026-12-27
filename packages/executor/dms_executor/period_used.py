@@ -361,6 +361,12 @@ class _Reader:
         self.ctes = {
             cte.alias_or_name.casefold(): cte.this for cte in root.find_all(exp.CTE)
         }
+        schemas: dict[str, set[str]] = {}
+        for node in root.find_all(exp.Table):
+            if node.db:
+                schemas.setdefault(node.name.casefold(), set()).add(node.db.casefold())
+        #: names that two schemas have in this statement: these keep their schema
+        self.twice = {name for name, held in schemas.items() if len(held) > 1}
         self._sources: dict[int, list[_Source]] = {}
         self._evals: dict[int, list[tuple[str, list[Span]]]] = {}
         self._doing: set[int] = set()
@@ -382,6 +388,10 @@ class _Reader:
         if isinstance(got, _Unread):
             raise got
         return list(got)
+
+    def called(self, node: exp.Table) -> str:
+        name = node.name.casefold()
+        return f"{node.db.casefold()}.{name}" if node.db and name in self.twice else name
 
     def table(self, node: exp.Table) -> _Table | None:
         name = f"{node.db}.{node.name}" if node.db else node.name
@@ -764,7 +774,7 @@ class _Reader:
 
     def date_cols(self, source: _Source) -> list[_Col]:
         if source.table is not None:
-            name = source.table.node.name.casefold()
+            name = self.called(source.table.node)
             return [_Col(source.alias, c, name, c) for c in source.table.dates]
         if source.child is not None:
             raw = self.stored(source.child)
@@ -1178,7 +1188,7 @@ class _Reader:
                 return [(named[:1], False)]
         near = {s.alias for s in used}
         mine = [c for c in usable if c in limited]
-        mine = [c for c in mine if c.alias in near] or mine
+        mine.sort(key=lambda c: c.alias not in near)  # every one is said, the figure's own first
         out: list[tuple[list[_Col], bool]] = []
         if mine:
             seen: dict[tuple[str, str], _Col] = {c.origin: c for c in reversed(mine)}
@@ -1202,7 +1212,7 @@ class _Reader:
         for source in used:
             if source.table is None or source.table.dates or not source.table.years:
                 continue
-            name = source.table.node.name.casefold()
+            name = self.called(source.table.node)
             touched = any(
                 self.part_of(c, select)
                 for part in self.conditions(select)
@@ -1440,7 +1450,7 @@ class _Reader:
                 s.table.node
                 for got in self._sources.values()
                 for s in got
-                if s.table is not None and s.table.node.name.casefold() == col.table
+                if s.table is not None and self.called(s.table.node) == col.table
             ),
             None,
         )
