@@ -329,6 +329,8 @@ RULES: dict[str, Rule] = {
     "auth_sso.auth_login": _LOGIN,
     "auth_sso.auth_logout": _LOGIN,
     "auth_sso.auth_me": _LOGIN,
+    "auth_sso.auth_providers": _LOGIN,
+    "auth_sso.auth_guest_demo": _LOGIN,
     "auth_sso.oidc_start": _LOGIN,
     "auth_sso.oidc_callback": _LOGIN,
     "freeroute.freeroute_providers": _open("names of model providers"),
@@ -646,10 +648,17 @@ def rule_for(endpoint: Any) -> Rule | None:
 
 
 def space_check(app: Any, principal: auth_sso.Principal) -> Callable[[str], bool]:
-    """Membership for one request: one store read per Space, kept until it ends."""
+    """Membership for one request: one store read per Space, kept until it ends.
+
+    A guest demo session is pinned to one Space and never inherits membership of
+    any other Space, even if that email is later added as a member.
+    """
     seen: dict[str, bool] = {}
+    pinned = principal.space_id if principal.guest_demo else None
 
     def check(space_id: str) -> bool:
+        if pinned is not None:
+            return space_id == pinned
         if space_id not in seen:
             seen[space_id] = bool(
                 principal.email and app.state.space_store.is_member(space_id, principal.email)

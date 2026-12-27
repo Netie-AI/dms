@@ -42,6 +42,7 @@ _TENANT_C = "22222222-2222-4222-8222-222222222222"
 _EXPLICIT_GETS = frozenset(
     {
         "/health",
+        "/v1/auth/providers",
         "/v1/auth/oidc/google/start",
         "/v1/auth/oidc/google/callback",
         "/v1/auth/oidc/entra/start",
@@ -107,7 +108,7 @@ def sso(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
     app = create_app()
     _allow_login(monkeypatch)
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
     clear_for_tests()
     reset_for_tests()
@@ -435,10 +436,12 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
     import dms_api.auth_sso as auth
 
     auth.set_secret_loader(lambda ref: _SECRET)
-    redirect = "http://127.0.0.1:9/cb"
+    def _cb(name: str) -> str:
+        return f"http://127.0.0.1/v1/auth/oidc/{name}/callback"
+
     entra = sso.get(
         "/v1/auth/oidc/entra/start",
-        params={"redirect_uri": redirect},
+        params={"redirect_uri": _cb("entra")},
         follow_redirects=False,
     )
     assert entra.status_code == 302
@@ -447,7 +450,7 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
     assert _SECRET not in entra.headers["location"]
     okta = sso.get(
         "/v1/auth/oidc/okta/start",
-        params={"redirect_uri": redirect},
+        params={"redirect_uri": _cb("okta")},
         follow_redirects=False,
     )
     assert okta.headers["location"].startswith(
@@ -457,7 +460,7 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
 
     start = sso.get(
         "/v1/auth/oidc/google/start",
-        params={"redirect_uri": redirect},
+        params={"redirect_uri": _cb("google")},
         follow_redirects=False,
     )
     assert start.status_code == 302
@@ -465,6 +468,10 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
     assert location.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
     assert _SECRET not in location
     query = parse_qs(urlsplit(location).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["code_challenge"][0]
+    assert "code_verifier" not in query
+    assert _SECRET not in location
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = int(time.time())
     token = _jwt(
@@ -481,10 +488,12 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
     )
     seen: dict[str, str] = {}
 
-    def _exchange(cfg, code, redirect_uri, secret):
+    def _exchange(cfg, code, redirect_uri, secret, code_verifier=""):
         seen["secret"] = secret
         seen["url"] = cfg.token_url
+        seen["verifier"] = code_verifier
         assert secret not in cfg.token_url
+        assert code_verifier
         return {"id_token": token}
 
     monkeypatch.setattr(auth, "_exchange_code", _exchange)
@@ -496,6 +505,7 @@ def test_oidc_google_entra_and_okta(sso: TestClient, monkeypatch: pytest.MonkeyP
     assert done.status_code == 200, done.text
     assert seen["secret"] == _SECRET
     assert seen["url"] == "https://oauth2.googleapis.com/token"
+    assert seen["verifier"]
     me = sso.get("/v1/auth/me", headers=_auth(done.json()["token"]))
     assert me.json()["role"] == "analyst"
     assert me.json()["tenant_id"] == _TENANT_B

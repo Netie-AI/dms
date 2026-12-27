@@ -25,4 +25,26 @@ describe("sign-in screen", () => {
   it("says why when a session ended", () => {
     expect(view({ notice: SESSION_ENDED })).toContain("You were signed out. Sign in again to carry on.");
   });
+
+  it("shows configured sign-in buttons and hides the rest", () => {
+    const html = view({
+      providers: {
+        providers: [
+          { id: "google", label: "Google", configured: true },
+          { id: "okta", label: "Okta", configured: false },
+        ],
+        guest_demo: { enabled: true },
+      },
+    });
+    expect(html).toContain("Continue with Google");
+    expect(html).toContain('data-testid="sign-in-google"');
+    expect(html).toContain("Try Guest Demo");
+    expect(html).not.toContain("Continue with Okta");
+    expect(html).not.toContain("Continue with Microsoft");
+  });
+
+  it("hides guest demo when it is off", () => {
+    expect(view()).not.toContain("Try Guest Demo");
+    expect(view()).not.toContain('data-testid="sign-in-sso"');
+  });
 });
