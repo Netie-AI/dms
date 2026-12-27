@@ -29,6 +29,14 @@ const LABELS: Record<string, string> = {
   forecast: "Forecast",
 };
 
+/** How the test step names each model it scored. */
+const MODEL_SAY: Record<string, string> = {
+  same_month_last_year: "same month last year",
+  last_month_value: "last month's value",
+  trend_line: "straight trend line",
+  trend_and_season: "trend plus month of year",
+};
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** ``2025-01`` (or a date in January 2025) as a person reads it: ``Jan 2025``. Else as given. */
@@ -108,8 +116,11 @@ export function stepResult(step: MlStep): string {
     }
     case "split":
       return `learns from ${plain(r.training_months)} months, tested on ${monthSpan(r.held_out_first, r.held_out_last)}`;
-    case "test":
-      return `how far off, on average: ${plain(r.average_miss)}`;
+    case "test": {
+      const misses = (r.average_miss as Record<string, unknown> | undefined) ?? {};
+      const said = Object.entries(misses).map(([name, miss]) => `${MODEL_SAY[name] ?? name.replace(/_/g, " ")} ${plain(miss)}`);
+      return `how far off, on average: ${said.join(", ")}`;
+    }
     case "pick":
       return plain(r.why);
     case "forecast":

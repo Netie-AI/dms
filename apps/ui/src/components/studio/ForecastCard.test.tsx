@@ -248,6 +248,9 @@ describe("ForecastCard", () => {
     expect(text(renderToStaticMarkup(<MlSteps steps={fit} open={false} />))).toContain(
       "Simple guess: last month's value — learned from 33 months",
     );
+    expect(
+      stepResult({ name: "test", status: "done", result: { average_miss: { last_month_value: 150, trend_line: 58.75 } } }),
+    ).toBe("how far off, on average: last month's value 150, straight trend line 58.75");
     expect(monthLabel("2025-01")).toBe("Jan 2025");
     expect(monthSpan("2024-10", "2024-12")).toBe("Oct to Dec 2024");
     expect(monthSpan("2024-11", "2025-01")).toBe("Nov 2024 to Jan 2025");
