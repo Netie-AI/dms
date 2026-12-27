@@ -55,7 +55,7 @@ const RUN = {
     { name: "read_history", status: "done", ms: 12, result: { rows_read: 36 } },
     { name: "read_dates", status: "done", ms: 3, result: { column: "sold_on", first_day: "2022-01-01", last_day: "2024-12-29" } },
     { name: "clean", status: "done", ms: 1, result: { full_months: 36, first: "2022-01", last: "2024-12", part_months: [{ month: "2024-12", used: true }] } },
-    { name: "pick", status: "done", ms: 0.2, result: { why: "Straight trend line missed less than the baseline." } },
+    { name: "pick", status: "done", ms: 0.2, result: { why: "Straight trend line was less off than the best simple guess." } },
   ],
   output: {
     status: "forecast",
@@ -65,11 +65,12 @@ const RUN = {
     days_known: true,
     baseline: "same_month_last_year",
     winner: "trend_line",
-    why: "Straight trend line missed 40,000.00 on average on the held-out months 2024-10 to 2024-12, less than the baseline's 90,000.00.",
-    range_rule: "forecast plus or minus 1.96 x held-out root mean square miss",
+    why: "Straight trend line was off by 40,000.00 on average on the months used to test it, Oct to Dec 2024, less than the best simple guess's 90,000.00.",
+    range_rule: "forecast plus or minus 1.96 x the root mean square miss on the test months",
   },
-  sentence:
-    "Forecast of net goods revenue for 2025-01 to 2025-03: 1,950,000.00, 1,975,000.00 and 2,000,000.00, from straight trend line, which missed 40,000.00 on average on the held-out months 2024-10 to 2024-12 against 90,000.00 for the same month last year.",
+  sentence: "Net goods revenue is likely to be about 1,950,000 in Jan 2025, 1,975,000 in Feb and 2,000,000 in Mar.",
+  range_sentence: "The likely range is 1,870,000 to 2,030,000 in Jan 2025, 1,895,000 to 2,055,000 in Feb and 1,920,000 to 2,080,000 in Mar.",
+  sure: ["Tested on Oct to Dec 2024: it was off by 40,000.00 on average.", "The best simple guess was off by 90,000.00."],
   rows: [
     ...HISTORY.map((r) => {
       const m = r.month.slice(0, 7);
@@ -81,11 +82,11 @@ const RUN = {
     { month: "2025-03", part: "forecast", actual: null, forecast: 2_000_000, low: 1_920_000, high: 2_080_000 },
   ],
   model_rows: [
-    { model: "Same month last year (baseline)", name: "same_month_last_year", role: "baseline", status: "ran", held_out_miss: 90_000, held_out_months: "2024-10 to 2024-12", picked: false },
-    { model: "Straight trend line", name: "trend_line", role: "candidate", status: "ran", held_out_miss: 40_000, held_out_months: "2024-10 to 2024-12", picked: true },
+    { model: "Simple guess: same month last year", name: "same_month_last_year", role: "baseline", status: "ran", held_out_miss: 90_000, held_out_months: "Oct to Dec 2024", picked: false },
+    { model: "Straight trend line", name: "trend_line", role: "candidate", status: "ran", held_out_miss: 40_000, held_out_months: "Oct to Dec 2024", picked: true },
   ],
-  notes: ["2024-12 may be a part month: its data ends on 2024-12-29, 2 days before the month ends. It was used as a full month."],
-  score_note: "The model was picked on these same 3 months, so its real miss may be larger.",
+  notes: ["Dec 2024 may be a part month: its data ends on 29 Dec 2024, 2 days before the month ends. It was used as a full month."],
+  score_note: "The model was picked on these same 3 months, so it may be further off than this on new months.",
 };
 
 async function mockApi(page: Page, starts: string[]): Promise<void> {
@@ -135,7 +136,19 @@ for (const width of [390, 1440]) {
     await expect(card).toBeVisible();
     await expect(card.getByTestId("forecast-sentence")).toHaveText(RUN.sentence);
     await expect(card.getByTestId("forecast-note")).toHaveText(RUN.notes[0]);
+    await expect(card.getByTestId("forecast-range")).toHaveText(RUN.range_sentence);
+    await expect(card.getByTestId("forecast-sure")).toContainText(`How sure is this?${RUN.sure[0]}${RUN.sure[1]}`);
     await expect(card.getByTestId("forecast-score-note")).toHaveText(RUN.score_note);
+    // The order a person reads: sentence, chart, how sure, then "How it was made", folded.
+    const tops = await Promise.all(
+      ["forecast-sentence", "forecast-chart", "forecast-sure", "forecast-made"].map(async (id) =>
+        (await card.getByTestId(id).boundingBox())?.y ?? -1,
+      ),
+    );
+    for (let i = 1; i < tops.length; i += 1) expect(tops[i]).toBeGreaterThan(tops[i - 1]);
+    await expect(card.getByTestId("ml-steps")).toBeHidden();
+    await expect(card).not.toContainText("Held-ou");
+    await expect(card).not.toContainText("fit last month value");
     // One run only, without a last-day column from the model.
     expect(starts.length).toBe(1);
     expect(JSON.parse(starts[0])).not.toHaveProperty("last_day_column");
@@ -152,6 +165,13 @@ for (const width of [390, 1440]) {
     expect(boxes.length).toBeGreaterThan(1);
     for (let i = 1; i < boxes.length; i += 1) expect(boxes[i].left).toBeGreaterThanOrEqual(boxes[i - 1].right);
     await expect(chart.locator('[data-mark="value-scale"] text').first()).toBeVisible();
+    // No text in the chart is drawn smaller than 12 px.
+    const heights = await chart.locator("svg text").evaluateAll((els) => {
+      const svg = els[0]?.ownerSVGElement;
+      const k = svg ? svg.getBoundingClientRect().width / svg.viewBox.baseVal.width : 1;
+      return els.map((el) => Number(el.getAttribute("font-size")) * k);
+    });
+    for (const h of heights) expect(h).toBeGreaterThanOrEqual(11.99);
     expect(await chart.locator('[data-mark="value-scale"] text').count()).toBeGreaterThan(1);
 
     await chart.screenshot({ path: test.info().outputPath(`forecast-chart-${width}.png`) });
@@ -159,12 +179,16 @@ for (const width of [390, 1440]) {
     // Keyboard: focus the chart, step back one month, the readout states its figures.
     await chart.locator("svg").focus();
     await page.keyboard.press("End");
-    await expect(chart).toContainText("2025-03 · Forecast");
+    await expect(chart).toContainText("Mar 2025 · Forecast");
     await page.keyboard.press("ArrowLeft");
-    await expect(chart).toContainText("2025-02 · Forecast");
+    await expect(chart).toContainText("Feb 2025 · Forecast");
     await expect(chart).toContainText("forecast 1,975,000.00, range 1,895,000.00 to 2,055,000.00");
 
-    // The code view, by keyboard, with the plain label.
+    // "How it was made" opens by keyboard: the steps, the models, then the code with the plain label.
+    await card.locator('[data-testid="forecast-made"] > summary').focus();
+    await page.keyboard.press("Enter");
+    await expect(card.getByTestId("ml-steps")).toBeVisible();
+    await expect(card.getByTestId("forecast-models")).toContainText("Months used to test it");
     await card.getByTestId("forecast-show-code").focus();
     await page.keyboard.press("Enter");
     await expect(card.getByTestId("forecast-code")).toContainText(

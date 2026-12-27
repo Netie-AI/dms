@@ -16,7 +16,7 @@ import {
   type ForecastRow,
   type ForecastRun,
 } from "./ForecastCard";
-import { MlSteps, stepResult, type MlStep } from "./MlSteps";
+import { MlSteps, monthLabel, monthSpan, stepResult, type MlStep } from "./MlSteps";
 
 const SQL = "SELECT DATE_TRUNC('month', sold_on) AS month, SUM(amount) AS sales FROM bronze.sales GROUP BY 1";
 
@@ -56,11 +56,12 @@ function run(overrides: Partial<ForecastRun> = {}): ForecastRun {
       days_known: true,
       baseline: "same_month_last_year",
       winner: "trend_line",
-      why: "Straight trend line missed 58.75 on average on the held-out months 2024-10 to 2024-12, less than the baseline's 240.0.",
-      range_rule: "forecast plus or minus 1.96 x held-out root mean square miss",
+      why: "Straight trend line was off by 58.75 on average on the months used to test it, Oct to Dec 2024, less than the best simple guess's 150.00.",
+      range_rule: "forecast plus or minus 1.96 x the root mean square miss on the test months",
     },
-    sentence:
-      "Forecast of sales for 2025-01 to 2025-03: 1,795.00, 1,869.90 and 1,910.00, from straight trend line, which missed 58.75 on average on the held-out months 2024-10 to 2024-12 against 240.00 for the same month last year.",
+    sentence: "Sales are likely to be about 1,795 in Jan 2025, 1,870 in Feb and 1,910 in Mar.",
+    range_sentence: "The likely range is 1,667 to 1,923 in Jan 2025, 1,742 to 1,998 in Feb and 1,782 to 2,038 in Mar.",
+    sure: ["Tested on Oct to Dec 2024: it was off by 58.75 on average.", "The best simple guess was off by 150.00."],
     rows: [
       { month: "2024-09", part: "history", actual: 1500, forecast: null, low: null, high: null },
       { month: "2024-10", part: "held_out", actual: 1530.1, forecast: 1629.17, low: null, high: null },
@@ -71,13 +72,13 @@ function run(overrides: Partial<ForecastRun> = {}): ForecastRun {
       { month: "2025-03", part: "forecast", actual: null, forecast: 1910, low: 1782, high: 2038 },
     ],
     model_rows: [
-      { model: "Same month last year (baseline)", name: "same_month_last_year", role: "baseline", status: "ran", held_out_miss: 240, held_out_months: "2024-10 to 2024-12", picked: false },
-      { model: "Last month's value (baseline)", name: "last_month_value", role: "baseline", status: "ran", held_out_miss: 150, held_out_months: "2024-10 to 2024-12", picked: false },
-      { model: "Straight trend line", name: "trend_line", role: "candidate", status: "ran", held_out_miss: 58.75, held_out_months: "2024-10 to 2024-12", picked: true },
-      { model: "Trend plus month of year", name: "trend_and_season", role: "candidate", status: "skipped", held_out_miss: null, held_out_months: "2024-10 to 2024-12", picked: false, skipped_because: "needs 24 training months" },
+      { model: "Simple guess: same month last year", name: "same_month_last_year", role: "baseline", status: "ran", held_out_miss: 240, held_out_months: "Oct to Dec 2024", picked: false },
+      { model: "Simple guess: last month's value", name: "last_month_value", role: "baseline", status: "ran", held_out_miss: 150, held_out_months: "Oct to Dec 2024", picked: false },
+      { model: "Straight trend line", name: "trend_line", role: "candidate", status: "ran", held_out_miss: 58.75, held_out_months: "Oct to Dec 2024", picked: true },
+      { model: "Trend plus month of year", name: "trend_and_season", role: "candidate", status: "skipped", held_out_miss: null, held_out_months: "Oct to Dec 2024", picked: false, skipped_because: "needs 24 months to learn from" },
     ],
-    notes: ["2025-01 is left out as a part month: its data ends on 2025-01-14."],
-    score_note: "The model was picked on these same 3 months, so its real miss may be larger.",
+    notes: ["Jan 2025 is left out as a part month: its data ends on 14 Jan 2025."],
+    score_note: "The model was picked on these same 3 months, so it may be further off than this on new months.",
     dates: { column: "sold_on", first_day: "2022-01-01", last_day: "2025-01-14" },
     ...overrides,
   };
@@ -105,24 +106,32 @@ describe("ForecastCard", () => {
     const out = text(renderToStaticMarkup(<ForecastCardView run={run()} error={null} />));
     expect(out).toContain("Forecast");
     expect(out).toContain("Fitted by Netie's forecasting code");
-    expect(out).toContain("Forecast of sales for 2025-01 to 2025-03: 1,795.00, 1,869.90 and 1,910.00");
-    expect(out).toContain("2025-01 is left out as a part month: its data ends on 2025-01-14.");
+    expect(out).toContain("Sales are likely to be about 1,795 in Jan 2025, 1,870 in Feb and 1,910 in Mar.");
+    expect(out).toContain("The likely range is 1,667 to 1,923 in Jan 2025");
+    expect(out).toContain("Jan 2025 is left out as a part month: its data ends on 14 Jan 2025.");
+    expect(out).toContain(
+      "How sure is this? Tested on Oct to Dec 2024: it was off by 58.75 on average. The best simple guess was off by 150.00.",
+    );
     expect(out).toContain("SQL written by the AI model to read the history");
     expect(out).toContain("FROM bronze.sales GROUP BY 1");
-    expect(out).toContain("Same month last year (baseline)");
+    expect(out).toContain("Simple guess: same month last year");
+    expect(out).toContain("How far off, on average");
+    expect(out).toContain("Months used to test it");
     expect(out).toContain("58.75");
     expect(out).toContain("picked");
-    expect(out).toContain("skipped: needs 24 training months");
+    expect(out).toContain("skipped: needs 24 months to learn from");
     expect(out).toContain("Show the code");
     // Steps come from the record: real durations, real results.
     expect(out).toContain("37 rows read");
     expect(out).toContain("Read the table's own first and last date — 2022-01-01 to 2025-01-14 in sold_on");
-    expect(out).toContain("36 months, 2022-01 to 2024-12, part month 2025-01 left out");
-    // Next to the score: picked on the same months it is scored on.
-    expect(out).toContain(
-      "The model was picked on these same 3 months, so its real miss may be larger. Each model's average miss on the held-out months",
-    );
+    expect(out).toContain("36 full months, Jan 2022 to Dec 2024, part month Jan 2025 left out");
+    expect(out).toContain("Set the last months aside to test it — learns from 33 months, tested on Oct to Dec 2024");
+    // The note that the model was picked on the months it is scored on stays, in plain words.
+    expect(out).toContain("so it may be further off than this on new months");
     expect(out).toContain("13 ms");
+    for (const word of ["Held-out", "held-out", "Baseline", "baseline", "Average miss", "fit last month value"]) {
+      expect(out).not.toContain(word);
+    }
     const html = renderToStaticMarkup(<ForecastCardView run={run()} error={null} />);
     expect(html).toContain('data-mark="history"');
     expect(html).toContain('data-mark="held-out"');
@@ -132,6 +141,29 @@ describe("ForecastCard", () => {
     expect(html).not.toContain("<img");
   }, 30000);
 
+  it("puts the sentence first, then the chart, then how sure, then how it was made, folded", () => {
+    const html = renderToStaticMarkup(<ForecastCardView run={run()} error={null} />);
+    const at = (id: string) => html.indexOf(`data-testid="${id}"`);
+    const order = ["forecast-sentence", "forecast-range", "forecast-chart", "forecast-sure", "forecast-made"].map(at);
+    for (const i of order) expect(i).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // The steps, the models, the SQL and the code are inside "How it was made".
+    for (const id of ["ml-steps", "forecast-models", "forecast-sql", "forecast-show-code"]) {
+      expect(at(id)).toBeGreaterThan(at("forecast-made"));
+    }
+    // A finished run shows it folded.
+    const made = /<details[^>]*data-testid="forecast-made"[^>]*>/.exec(html)?.[0] ?? "";
+    expect(made).not.toMatch(/\sopen/);
+    // While the run goes on it is open, so the steps tick off as the server writes them.
+    const going = renderToStaticMarkup(
+      <ForecastCardView run={run({ status: "running", steps: STEPS.slice(0, 2), sentence: null })} error={null} />,
+    );
+    const openMade = /<details[^>]*data-testid="forecast-made"[^>]*>/.exec(going)?.[0] ?? "";
+    expect(openMade).toMatch(/\sopen/);
+    expect(going).not.toContain('data-testid="forecast-sure"');
+    expect(going).not.toContain('data-testid="forecast-chart"');
+  });
+
   it("opens the exact code, the call and the output of the run, labelled as Netie's", () => {
     const out = text(renderToStaticMarkup(<ForecastCardView run={run()} error={null} startOpen />));
     expect(out).toContain(
@@ -139,37 +171,38 @@ describe("ForecastCard", () => {
     );
     expect(out).not.toContain("not by AI");
     expect(out).toContain("Table's own dates 2022-01-01 to 2025-01-14, read by the server from sold_on");
-    expect(out).toContain("Part months 2025-01 (data ends 2025-01-14, 17 days short): left out");
+    expect(out).toContain("Part months Jan 2025 (data ends 2025-01-14, 17 days short): left out");
     expect(out).toContain("sha256 ab12");
     expect(out).toContain("def forecast(rows): return rows");
     expect(out).toContain(
       "forecast(rows, month='month', value='sales', months_ahead=3, first_day='2022-01-01', last_day='2025-01-14')",
     );
     expect(out).toContain("Rows read 37");
-    expect(out).toContain("2022-01 to 2024-12 (36 full months)");
-    expect(out).toContain("Winner Straight trend line");
-    // Both baselines, each with its own miss in the model table.
-    expect(out).toContain("Baselines Same month last year (baseline) and Last month's value (baseline)");
-    expect(out).toContain("Last month's value (baseline) 150.00");
-    expect(out).toContain("less than the baseline's 240.0");
+    expect(out).toContain("Jan 2022 to Dec 2024 (36 full months)");
+    expect(out).toContain("Picked Straight trend line");
+    // Both simple guesses, each with its own miss in the model table, shown once.
+    expect(out).toContain("Simple guesses Simple guess: same month last year and Simple guess: last month's value");
+    expect(out).toContain("Simple guess: last month's value 150.00");
+    expect(out).toContain("less than the best simple guess's 150.00");
+    expect(out.split("How far off each model was").length - 1).toBe(1);
     expect(out).toContain("Copy the code");
     // Table view: every month with its figures.
-    expect(out).toContain("Held out (test)");
+    expect(out).toContain("Used to test it");
     expect(out).toContain("1,629.17");
     expect(out).toContain("1,667.00");
   });
 
-  it("draws no forecast line when nothing beat the baseline, and says so", () => {
+  it("draws no forecast line when nothing beat the simple guesses, and says so", () => {
     const none = run({
       output: { ...run().output, status: "no_better_than_baseline", winner: null },
       sentence:
-        "No model beat the simple baseline on the held-out months 2024-10 to 2024-12 (same month last year missed 0.00 on average), so no forecast line is drawn.",
+        "No model was less off than the simple guesses on the months used to test it, Oct to Dec 2024 (same month last year was off by 0.00 on average), so no forecast line is drawn.",
       rows: run().rows!.filter((r) => r.part !== "forecast").map((r) => ({ ...r, forecast: null })),
       model_rows: run().model_rows!.map((m) => ({ ...m, picked: false })),
     });
     const html = renderToStaticMarkup(<ForecastCardView run={none} error={null} />);
     const out = text(html);
-    expect(out).toContain("No model beat the simple baseline");
+    expect(out).toContain("No model was less off than the simple guesses");
     expect(out).toContain("No forecast line: see the sentence above");
     expect(html).not.toContain('data-mark="forecast"');
     expect(html).not.toContain('data-mark="range"');
@@ -190,16 +223,16 @@ describe("ForecastCard", () => {
     });
     const html = renderToStaticMarkup(<ForecastCardView run={refused} error={null} />);
     expect(text(html)).toContain("There are 10 full months of history and this forecast needs at least 15");
-    expect(text(html)).toContain("stopped Clean — Reason: too short");
+    expect(text(html)).toContain("stopped Check every month — Reason: too short");
     expect(html).not.toContain('data-testid="forecast-chart"');
   });
 
   it("while the run is open shows only the steps the server wrote, no guessed stage", () => {
     const open = run({ status: "running", steps: [{ name: "read_history", status: "running", started: "t0" }], sentence: null });
     const out = text(renderToStaticMarkup(<ForecastCardView run={open} error={null} />));
-    expect(out).toContain("running Read history");
-    expect(out).not.toContain("Clean");
-    expect(out).not.toContain("Forecast of");
+    expect(out).toContain("running Read the history");
+    expect(out).not.toContain("Check every month");
+    expect(out).not.toContain("likely to be");
     const waiting = text(renderToStaticMarkup(<ForecastCardView run={null} error={null} />));
     expect(waiting).toContain("Waiting for the server to start the first step.");
   });
@@ -209,8 +242,15 @@ describe("ForecastCard", () => {
       { name: "fit:trend_line", status: "failed", ended: "t", result: { reason: "step_failed" } },
     ];
     const out = text(renderToStaticMarkup(<MlSteps steps={steps} open={false} />));
-    expect(out).toContain("failed Fit: straight trend line — Reason: step failed");
+    expect(out).toContain("failed Fit a straight trend line — Reason: step failed");
     expect(stepResult({ name: "pick", status: "done", result: { why: "it missed less" } })).toBe("it missed less");
+    const fit: MlStep[] = [{ name: "fit:last_month_value", status: "done", result: { training_months: 33 } }];
+    expect(text(renderToStaticMarkup(<MlSteps steps={fit} open={false} />))).toContain(
+      "Simple guess: last month's value — learned from 33 months",
+    );
+    expect(monthLabel("2025-01")).toBe("Jan 2025");
+    expect(monthSpan("2024-10", "2024-12")).toBe("Oct to Dec 2024");
+    expect(monthSpan("2024-11", "2025-01")).toBe("Nov 2024 to Jan 2025");
   });
 
   it("each failure ends in one plain sentence", () => {
@@ -227,7 +267,7 @@ describe("ForecastCard", () => {
 
   it("the readout states the month's stored figures", () => {
     const p = pointText({ month: "2025-02", part: "forecast", actual: null, forecast: 1869.9, low: 1741.9, high: 1997.9 });
-    expect(p.name).toBe("2025-02 · Forecast");
+    expect(p.name).toBe("Feb 2025 · Forecast");
     expect(p.shown).toBe("forecast 1,869.90, range 1,741.90 to 1,997.90");
     const h = pointText({ month: "2024-10", part: "held_out", actual: 1530.1, forecast: 1629.17, low: null, high: null });
     expect(h.shown).toBe("actual 1,530.10, tested forecast 1,629.17");
@@ -257,13 +297,13 @@ describe("ForecastChart", () => {
       const xs = [...html.matchAll(/data-mark="month-label" x="([0-9.]+)"/g)].map((m) => Number(m[1]));
       expect(xs.length).toBeGreaterThan(0);
       // The last month is always labelled.
-      expect(html).toContain(`>${months(n)[n - 1].month}</text>`);
-      for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(52);
+      expect(html).toContain(`>${monthLabel(months(n)[n - 1].month)}</text>`);
+      for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(64);
     }
     expect(labelledMonths(37, 7)).toEqual([1, 8, 15, 22, 29, 36]);
   });
 
-  it("chart text is at least 11 px on a 390 px phone and unchanged on a laptop", () => {
+  it("chart text is at least 12 px on a 390 px phone and unchanged on a laptop", () => {
     expect(chartScale(undefined)).toBe(1);
     expect(chartScale(1200)).toBe(1);
     // 390 px screen, the card's padding leaves about 358 px for the chart.
@@ -272,12 +312,15 @@ describe("ForecastChart", () => {
       const html = renderToStaticMarkup(<ForecastChart rows={months(37)} drawn={false} widthPx={width} />);
       const sizes = [...html.matchAll(/font-size="([0-9.]+)"/g)].map((m) => Number(m[1]));
       expect(sizes.length).toBeGreaterThan(0);
-      for (const size of sizes) expect((size * width) / 640).toBeGreaterThanOrEqual(10.99);
+      for (const size of sizes) expect((size * width) / 640).toBeGreaterThanOrEqual(11.99);
       const xs = [...html.matchAll(/data-mark="month-label" x="([0-9.]+)"/g)].map((m) => Number(m[1]));
-      for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(52 * k);
+      for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(64 * k);
+      // No text in the chart names the test months: the legend under it does.
+      expect(html).not.toContain("Held-ou");
     }
     const wide = renderToStaticMarkup(<ForecastChart rows={months(37)} drawn={false} widthPx={1100} />);
-    expect(wide).toContain('font-size="11"');
+    expect(wide).toContain('font-size="12"');
+    expect(text(wide)).toContain("Jan 2025");
   });
 
   it("names part months plainly, one day or many", () => {
@@ -288,7 +331,7 @@ describe("ForecastChart", () => {
         { month: "2022-01", edge: "start", day: "2022-01-15", missing_days: 14, used: false },
       ]),
     ).toBe(
-      "2024-12 (data ends 2024-12-30, 1 day short): may be a part month, used; 2022-01 (data starts 2022-01-15, 14 days short): left out",
+      "Dec 2024 (data ends 2024-12-30, 1 day short): may be a part month, used; Jan 2022 (data starts 2022-01-15, 14 days short): left out",
     );
     expect(SCRIPT_LABEL).toBe(
       "Netie's fitting code, shipped with the app. The AI does not write or change it while you ask.",

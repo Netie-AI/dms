@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent
 import { Readout, type Point } from "@/components/SimpleChart";
 import { formatCellValue } from "@/lib/formatCellValue";
 import type { AnswerEnvelope } from "@/lib/types";
-import { MlSteps, type MlStep } from "./MlSteps";
+import { MlSteps, monthLabel, monthSpan, type MlStep } from "./MlSteps";
 
 /**
  * Forecast in the chat (DMS_ML_STUDIO=1 and DMS_STUDIO_WORKFLOWS=1 on the API).
@@ -26,6 +26,8 @@ export type ForecastRequest = {
   value_column: string;
   months_ahead: number;
   sql: string;
+  /** The month in two columns: this one holds the year. */
+  year_column?: string;
 };
 
 export type PartMonth = {
@@ -77,6 +79,10 @@ export type ForecastRun = {
     range_rule?: string;
   } | null;
   sentence?: string | null;
+  /** Under the sentence: the likely range of each forecast month, from the run's rows. */
+  range_sentence?: string | null;
+  /** "How sure is this?": how far off it was on the test months, and the best simple guess. */
+  sure?: string[] | null;
   rows?: ForecastRow[];
   model_rows?: ModelRow[];
   notes?: string[];
@@ -161,6 +167,7 @@ async function startRun(
         month_column: req.month_column,
         value_column: req.value_column,
         months_ahead: req.months_ahead,
+        ...(req.year_column ? { year_column: req.year_column } : {}),
       }),
     });
     if (!res.ok) throw new Error(startError(res.status, await detailOf(res)));
@@ -266,7 +273,7 @@ export function ForecastCardView({
 }: {
   run: ForecastRun | null;
   error: string | null;
-  /** Show the code and the table at first. Tests and print views use it. */
+  /** Show "How it was made", the code and the table at first. Tests and print views use it. */
   startOpen?: boolean;
 }) {
   const [showCode, setShowCode] = useState(startOpen);
@@ -275,9 +282,20 @@ export function ForecastCardView({
   const codeId = useId();
   const tableId = useId();
   const open = isOpen(run);
+  // "How it was made" is open while the run goes on, so each step ticks off as the
+  // server writes it, and folds once when the result is there. The person may open it.
+  const [made, setMade] = useState(startOpen || open);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (open) setMade(true);
+    else if (wasOpen.current && !startOpen) setMade(false);
+    wasOpen.current = open;
+  }, [open, startOpen]);
   const rows = run?.rows ?? [];
   const drawn = run?.output?.status === "forecast";
   const models = run?.model_rows ?? [];
+  const done = Boolean(run && !open);
+  const sure = (run?.sure ?? []).filter(Boolean);
 
   async function copy(text: string, what: string) {
     try {
@@ -303,28 +321,63 @@ export function ForecastCardView({
         </span>
       </div>
 
-      {run?.steps || open ? <MlSteps steps={run?.steps ?? []} open={open && !error} /> : null}
-
       {error ? (
         <p data-testid="forecast-error" role="alert" className="mt-3 text-sm text-[var(--color-danger)]">
           {error}
         </p>
       ) : null}
 
-      {run && !open ? (
-        <>
-          <p data-testid="forecast-sentence" className="mt-3 text-sm font-medium text-[var(--color-ink)]">
+      {done && run ? (
+        <div data-testid="forecast-result" className="mt-3">
+          <p data-testid="forecast-sentence" className="text-sm font-medium text-[var(--color-ink)]">
             {run.sentence}
           </p>
+          {run.range_sentence ? (
+            <p data-testid="forecast-range" className="mt-1 text-sm text-[var(--color-ink)]">
+              {run.range_sentence}
+            </p>
+          ) : null}
           {(run.notes ?? []).map((note) => (
             <p key={note} data-testid="forecast-note" className="mt-1 text-xs text-[var(--color-ink-muted)]">
               {note}
             </p>
           ))}
+        </div>
+      ) : null}
 
-          {rows.length > 0 ? <ForecastChart rows={rows} drawn={drawn} /> : null}
+      {done && rows.length > 0 ? <ForecastChart rows={rows} drawn={drawn} /> : null}
 
-          {rows.length > 0 ? (
+      {done && (sure.length > 0 || run?.score_note) ? (
+        <div data-testid="forecast-sure" className="mt-3">
+          <h3 className="text-sm font-semibold text-[var(--color-ink)]">How sure is this?</h3>
+          {sure.map((line) => (
+            <p key={line} className="mt-1 text-sm text-[var(--color-ink)]">
+              {line}
+            </p>
+          ))}
+          {run?.score_note ? (
+            <p data-testid="forecast-score-note" className="mt-1 text-xs text-[var(--color-ink-muted)]">
+              {run.score_note}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {run || open ? (
+        <details
+          data-testid="forecast-made"
+          className="mt-3 border-t border-[var(--color-line)] pt-2"
+          open={made}
+          onToggle={(e) => setMade((e.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium text-[var(--color-ink)] lg:min-h-9">
+            How it was made
+          </summary>
+          <MlSteps steps={run?.steps ?? []} open={open && !error} />
+
+          {done && models.length > 0 ? <ModelTable models={models} /> : null}
+
+          {done && rows.length > 0 ? (
             <div className="mt-2">
               <button
                 type="button"
@@ -352,7 +405,7 @@ export function ForecastCardView({
                     <tbody>
                       {rows.map((row) => (
                         <tr key={`${row.month}-${row.part}`} data-part={row.part} className="border-t border-[var(--color-line)]">
-                          <th scope="row" className="py-1 pr-2 text-left font-normal">{row.month}</th>
+                          <th scope="row" className="py-1 pr-2 text-left font-normal">{monthLabel(row.month)}</th>
                           <td className="py-1 pr-2">{PART[row.part] ?? row.part}</td>
                           <td className="py-1 pr-2 text-right">{num(row.actual)}</td>
                           <td className="py-1 pr-2 text-right">{num(row.forecast)}</td>
@@ -367,9 +420,7 @@ export function ForecastCardView({
             </div>
           ) : null}
 
-          {models.length > 0 ? <ModelTable models={models} note={run.score_note} /> : null}
-
-          {run.sql ? (
+          {done && run?.sql ? (
             <div className="mt-3">
               <p className={KICKER}>SQL written by the AI model to read the history (kept in the run record)</p>
               <pre data-testid="forecast-sql" className="mt-1 overflow-x-auto whitespace-pre-wrap break-words bg-[var(--color-paper)] p-2 text-xs">
@@ -378,7 +429,7 @@ export function ForecastCardView({
             </div>
           ) : null}
 
-          {run.script ? (
+          {done && run?.script ? (
             <div className="mt-3">
               <button
                 type="button"
@@ -426,7 +477,7 @@ export function ForecastCardView({
               ) : null}
             </div>
           ) : null}
-        </>
+        </details>
       ) : null}
     </section>
   );
@@ -438,25 +489,20 @@ export const SCRIPT_LABEL =
 
 const PART: Record<string, string> = {
   history: "History",
-  held_out: "Held out (test)",
+  held_out: "Used to test it",
   forecast: "Forecast",
 };
 
-function ModelTable({ models, note }: { models: ModelRow[]; note?: string | null }) {
+function ModelTable({ models }: { models: ModelRow[] }) {
   return (
     <div className="mt-3 overflow-x-auto">
-      {note ? (
-        <p data-testid="forecast-score-note" className="mb-1 text-xs text-[var(--color-ink-muted)]">
-          {note}
-        </p>
-      ) : null}
       <table data-testid="forecast-models" className="w-full text-sm tabular-nums">
-        <caption className={`${KICKER} text-left`}>Each model&apos;s average miss on the held-out months</caption>
+        <caption className={`${KICKER} text-left`}>How far off each model was, on average, on the months used to test it</caption>
         <thead>
           <tr className="text-left text-xs text-[var(--color-ink-muted)]">
             <th scope="col" className="py-1 pr-2">Model</th>
-            <th scope="col" className="py-1 pr-2 text-right">Average miss</th>
-            <th scope="col" className="py-1">Held-out months</th>
+            <th scope="col" className="py-1 pr-2 text-right">How far off, on average</th>
+            <th scope="col" className="py-1">Months used to test it</th>
           </tr>
         </thead>
         <tbody>
@@ -483,15 +529,15 @@ function RunOutput({ run }: { run: ForecastRun }) {
   const months = out.months;
   const lines: [string, string][] = [
     ["Rows read", String(out.rows_read ?? "")],
-    ["Months", months ? `${months.first} to ${months.last} (${months.count} full months)` : "not reached"],
+    ["Months", months ? `${monthSpan(months.first, months.last)} (${months.count} full months)` : "not reached"],
     ["Table's own dates", tableDates(run)],
     ["Part months", partMonths(out.part_months)],
     [
-      "Baselines",
+      "Simple guesses",
       (run.model_rows ?? []).filter((m) => m.role === "baseline").map((m) => m.model).join(" and ") ||
         String(out.baseline ?? ""),
     ],
-    ["Winner", (run.model_rows ?? []).find((m) => m.picked)?.model ?? "none: no forecast drawn"],
+    ["Picked", (run.model_rows ?? []).find((m) => m.picked)?.model ?? "none: no forecast drawn"],
     ["Why", out.why ?? String(out.reason ?? "").replace(/_/g, " ")],
     ["Range", out.range_rule ?? ""],
   ];
@@ -506,7 +552,6 @@ function RunOutput({ run }: { run: ForecastRun }) {
           </div>
         ))}
       </dl>
-      {(run.model_rows ?? []).length > 0 ? <ModelTable models={run.model_rows ?? []} note={run.score_note} /> : null}
     </div>
   );
 }
@@ -524,7 +569,7 @@ export function partMonths(parts: PartMonth[] | undefined): string {
     .map((p) => {
       const days = p.missing_days === 1 ? "1 day" : `${p.missing_days} days`;
       const edge = p.edge === "start" ? `starts ${p.day}` : `ends ${p.day}`;
-      return `${p.month} (data ${edge}, ${days} short): ${p.used ? "may be a part month, used" : "left out"}`;
+      return `${monthLabel(p.month)} (data ${edge}, ${days} short): ${p.used ? "may be a part month, used" : "left out"}`;
     })
     .join("; ");
 }
@@ -535,7 +580,7 @@ export function pointText(row: ForecastRow): Point {
   if (row.actual != null) bits.push(`actual ${num(row.actual)}`);
   if (row.forecast != null) bits.push(`${row.part === "held_out" ? "tested forecast" : "forecast"} ${num(row.forecast)}`);
   if (row.low != null && row.high != null) bits.push(`range ${num(row.low)} to ${num(row.high)}`);
-  const name = `${row.month} · ${PART[row.part] ?? row.part}`;
+  const name = `${monthLabel(row.month)} · ${PART[row.part] ?? row.part}`;
   const shown = bits.join(", ") || "no value";
   return { name, raw: row.month, value: row.actual ?? row.forecast ?? 0, shown, aria: `${name}: ${shown}`, neg: false };
 }
@@ -546,7 +591,7 @@ const PAD_R = 8;
 
 /**
  * How much the chart's text, padding and label spacing grow at a drawn width, so text
- * drawn at 11 chart units never shows smaller than 11 CSS pixels (a 390 px phone).
+ * drawn at 12 chart units never shows smaller than 12 CSS pixels (a 390 px phone).
  */
 export function chartScale(widthPx: number | null | undefined): number {
   if (!widthPx || !Number.isFinite(widthPx) || widthPx <= 0) return 1;
@@ -584,8 +629,8 @@ export function labelledMonths(count: number, every: number): number[] {
 }
 
 /**
- * History, the held-out months the models were tested on, and when a model beat the
- * baseline, the forecast and its range. SVG in the page. Hover or the arrow keys pick a
+ * History, the months used to test the models, and when a model beat the best
+ * simple guess, the forecast and its range. SVG in the page. Hover or the arrow keys pick a
  * month; the readout under the chart states that month's figures.
  */
 export function ForecastChart({
@@ -610,13 +655,13 @@ export function ForecastChart({
     return () => seen.disconnect();
   }, []);
   if (shown.length < 2) return null;
-  // Chart units grow on a narrow screen, so text stays at least 11 px when drawn.
+  // Chart units grow on a narrow screen, so text stays at least 12 px when drawn.
   const k = chartScale(width);
-  const fs = 11 * k;
-  const PAD_L = 56 * k;
+  const fs = 12 * k;
+  const PAD_L = 58 * k;
   const PAD_T = 18 * k;
   const PAD_B = 26 * k;
-  const LABEL_W = 52 * k;
+  const LABEL_W = 64 * k;
   const values = shown.flatMap((r) =>
     [r.actual, drawn ? r.forecast : null, drawn ? r.low : null, drawn ? r.high : null].filter(
       (v): v is number => typeof v === "number" && Number.isFinite(v),
@@ -686,7 +731,7 @@ export function ForecastChart({
         className="block w-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
         role="group"
         tabIndex={0}
-        aria-label={`Monthly history${heldIdx.length ? ", held-out test months" : ""}${drawn ? ", forecast and range" : ""}. Use the left and right arrow keys to read each month.`}
+        aria-label={`Monthly history${heldIdx.length ? ", months used to test it" : ""}${drawn ? ", forecast and range" : ""}. Use the left and right arrow keys to read each month.`}
         onKeyDown={onKey}
         onMouseMove={onMove}
         onMouseLeave={() => setPicked(null)}
@@ -700,9 +745,6 @@ export function ForecastChart({
               height={H - PAD_T - PAD_B + 14 * k}
               fill="var(--color-paper-2)"
             />
-            <text x={x(heldIdx[0]) - step / 2 + 3} y={PAD_T - 4 * k} fontSize={fs} fill="var(--color-ink-muted)">
-              Held-out test
-            </text>
           </g>
         ) : null}
         <g data-mark="value-scale">
@@ -733,7 +775,7 @@ export function ForecastChart({
         {shown.map((r, i) =>
           labelled.has(i) ? (
             <text key={r.month} data-mark="month-label" x={x(i)} y={H - 8 * k} fontSize={fs} textAnchor={i === shown.length - 1 ? "end" : "middle"} fill="var(--color-ink-muted)">
-              {r.month}
+              {monthLabel(r.month)}
             </text>
           ) : null,
         )}
@@ -743,7 +785,7 @@ export function ForecastChart({
       </svg>
       <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--color-ink-muted)]" data-testid="forecast-legend">
         <span>━ History</span>
-        {heldIdx.length ? <span>▒ Held-out test months</span> : null}
+        {heldIdx.length ? <span>▒ Months used to test it</span> : null}
         {drawn ? <span>┅ Tested forecast</span> : null}
         {drawn ? <span>╍ Forecast, shaded range</span> : <span>No forecast line: see the sentence above</span>}
       </p>

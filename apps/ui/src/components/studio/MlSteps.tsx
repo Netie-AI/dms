@@ -16,17 +16,40 @@ export type MlStep = {
 };
 
 const LABELS: Record<string, string> = {
-  read_history: "Read history",
+  read_history: "Read the history",
   read_dates: "Read the table's own first and last date",
-  clean: "Clean",
-  split: "Split off held-out months",
-  "fit:same_month_last_year": "Fit: same month last year (baseline)",
-  "fit:trend_line": "Fit: straight trend line",
-  "fit:trend_and_season": "Fit: trend plus month of year",
-  test: "Test on held-out months",
-  pick: "Pick",
+  clean: "Check every month",
+  split: "Set the last months aside to test it",
+  "fit:same_month_last_year": "Simple guess: same month last year",
+  "fit:last_month_value": "Simple guess: last month's value",
+  "fit:trend_line": "Fit a straight trend line",
+  "fit:trend_and_season": "Fit a trend plus month of year",
+  test: "Test on the months set aside",
+  pick: "Pick the model that was least off",
   forecast: "Forecast",
 };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** ``2025-01`` (or a date in January 2025) as a person reads it: ``Jan 2025``. Else as given. */
+export function monthLabel(value: unknown): string {
+  const text = String(value ?? "");
+  const m = /^(\d{4})-(\d{2})/.exec(text);
+  if (!m) return text;
+  const n = Number(m[2]);
+  return n >= 1 && n <= 12 ? `${MONTHS[n - 1]} ${m[1]}` : text;
+}
+
+/** Two months as a span: ``Oct to Dec 2024``, or ``Nov 2024 to Jan 2025``. */
+export function monthSpan(first: unknown, last: unknown): string {
+  const a = monthLabel(first);
+  const b = monthLabel(last);
+  if (!a || !b) return a || b;
+  if (a === b) return a;
+  const [am, ay] = a.split(" ");
+  const [, by] = b.split(" ");
+  return ay && ay === by ? `${am} to ${b}` : `${a} to ${b}`;
+}
 
 const STATUS: Record<string, string> = {
   running: "running",
@@ -74,21 +97,25 @@ export function stepResult(step: MlStep): string {
     case "clean": {
       const parts = (r.part_months as { month?: string; used?: boolean }[] | undefined) ?? [];
       const said = parts
-        .map((p) => (p.used ? `, ${p.month} may be a part month (used)` : `, part month ${p.month} left out`))
+        .map((p) =>
+          p.used
+            ? `, ${monthLabel(p.month)} may be a part month (used)`
+            : `, part month ${monthLabel(p.month)} left out`,
+        )
         .join("");
       const n = Number(r.full_months);
-      return `${plain(r.full_months)} ${n === 1 ? "month" : "months"}, ${plain(r.first)} to ${plain(r.last)}${said}`;
+      return `${plain(r.full_months)} full ${n === 1 ? "month" : "months"}, ${monthSpan(r.first, r.last)}${said}`;
     }
     case "split":
-      return `trained on ${plain(r.training_months)} months, held out ${plain(r.held_out_first)} to ${plain(r.held_out_last)}`;
+      return `learns from ${plain(r.training_months)} months, tested on ${monthSpan(r.held_out_first, r.held_out_last)}`;
     case "test":
-      return `average miss: ${plain(r.average_miss)}`;
+      return `how far off, on average: ${plain(r.average_miss)}`;
     case "pick":
       return plain(r.why);
     case "forecast":
-      return `months ${plain(r.months)}`;
+      return `months ${((r.months as unknown[] | undefined) ?? []).map(monthLabel).join(", ")}`;
     default:
-      if (step.name.startsWith("fit:")) return `fitted on ${plain(r.training_months)} months`;
+      if (step.name.startsWith("fit:")) return `learned from ${plain(r.training_months)} months`;
       return plain(r);
   }
 }
