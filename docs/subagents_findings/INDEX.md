@@ -1,3 +1,4 @@
+PREFLIGHT for signed-tool-calls: MISS. Nothing on file about a field that a provider wants back with a tool call.
 PREFLIGHT for sqlserver-odbc-image: PARTIAL. db_connector/Studio/same_meaning already cover sqlserver; gap was the API image drivers and inplace TLS settings.
 PREFLIGHT for unlinked-exists-01: MISS. JOIN-HOLE-01 on file covered CTE self-joins, not unlinked EXISTS. Earlier fix `c634dcb17` never reached main.
 PREFLIGHT for deck-engine-variety-nl108: PARTIAL. CREATE-DECK-ENGINE-01 is on file. No prior variety gate.
@@ -10,6 +11,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-27 | signed-tool-calls | thought_signature, extra_content, Gemini 3, HTTP 400, tool_calls, plain_path, ov_chat, SIGNED-CALLS-01 | Gemini 3 refuses a conversation whose tool call comes back without its signature; DMS dropped it, so the second step of most answers failed. Kept and sent back now. Not PASS. | `2026-12-27_signed-tool-calls.md` |
 | 2026-12-27 | sqlserver-odbc-image | sqlserver, pyodbc, msodbcsql18, ACCEPT_EULA, Dockerfile, inplace TLS, guest trial | API image installs msodbcsql18 + unixodbc + pyodbc; dms-executor pins pyodbc like PyMySQL; live TLS follows settings.tls. Not PASS. | `2026-12-27_sqlserver-odbc-image.md` |
 | 2026-12-26 | union-all-column-order | UNION ALL, SELECT *, column order, BY NAME, ingest grouping, 460, 1120 | Positional UNION ALL SELECT * mixed columns when monthly files shared names in a different order (460 vs 1120). Group by sorted name set, project by name, rewrite star unions to UNION ALL BY NAME. | `2026-12-26_union-all-column-order.md` |
 | 2026-12-26 | unlinked-exists-01 | unlinked EXISTS, uncorrelated_subquery, JOIN-HOLE-01, plain_path, _JoinRule, 7 vs 2, 4 vs 3, same-table EXISTS, SELECT EXISTS, FROM-less EXISTS | EXISTS with no outer-row tie served 7 for 2 (plain) and 4 for 3 (other doors). Same-table, nested/wrapped NOT EXISTS, and FROM-less `EXISTS (SELECT 1)` also served the unfiltered total. Both gates refuse `unverified_join:uncorrelated_subquery`. Correlated EXISTS still answers. Not PASS. | `2026-12-26_unlinked-exists-01.md` |
