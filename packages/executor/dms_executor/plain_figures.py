@@ -474,8 +474,25 @@ _DAY_CELL = re.compile(
 )
 
 
+#: The names a month goes by in an answer: English, its short form, Malay.
+_MONTH_NAMES: tuple[tuple[str, ...], ...] = (
+    ("January", "Jan", "Januari"),
+    ("February", "Feb", "Februari"),
+    ("March", "Mar", "Mac"),
+    ("April", "Apr"),
+    ("May", "Mei"),
+    ("June", "Jun"),
+    ("July", "Jul", "Julai"),
+    ("August", "Aug", "Ogos"),
+    ("September", "Sept", "Sep"),
+    ("October", "Oct", "Oktober", "Okt"),
+    ("November", "Nov"),
+    ("December", "Dec", "Disember", "Dis"),
+)
+
+
 def _day_cell_writings(cell: str) -> list[str]:
-    """Shorter ISO writings of a day cell: the date, and the month when it starts one.
+    """Other writings of the same day cell: the date, and the month when it starts one.
 
     ``date_trunc('month', d)`` returns 1997-12-01 00:00:00, which an answer writes
     as 1997-12. Without this its 12 was read as a figure and the answer was withheld.
@@ -484,7 +501,20 @@ def _day_cell_writings(cell: str) -> list[str]:
     if day is None:
         return []
     month, number = day.groups()
-    return [f"{month}-{number}", month] if number == "01" else [f"{month}-{number}"]
+    date = f"{month}-{number}"
+    out = [date, *(f"{date}{sep}{clock}" for sep in " T" for clock in ("00:00:00", "00:00"))]
+    year, nth = month.split("-")
+    if not 1 <= int(nth) <= 12:
+        return out
+    if number == "01":
+        out += [month, f"{year}\u5e74{int(nth)}\u6708", f"{year}\u5e74{nth}\u6708"]
+    out.append(f"{year}\u5e74{int(nth)}\u6708{int(number)}\u65e5")
+    for name in _MONTH_NAMES[int(nth) - 1]:
+        if number == "01":
+            out += [f"{name} {year}", f"{name}-{year}"]
+        out += [f"{d} {name} {year}" for d in {number, str(int(number))}]
+        out.append(f"{name} {int(number)}, {year}")
+    return out
 
 
 def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -1291,6 +1321,8 @@ def _strip_cell_strings(text: str, rows: Sequence[Mapping[str, Any]]) -> str:
     for tok in tokens:
         if not any(ch.isdigit() for ch in tok):
             continue
+        if tok.casefold() not in out.casefold():
+            continue  # a big table has thousands of cells, an answer names a few
         pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(tok) + r"(?![A-Za-z0-9])", re.I)
         out = pattern.sub(" ", out)
     return out
