@@ -11,3 +11,4 @@
 contract/*.json -text
 contract/*.sha256 -text
 contract/testvectors/* -text
+BUGS.md merge=union
