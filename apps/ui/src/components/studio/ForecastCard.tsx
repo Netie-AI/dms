@@ -483,7 +483,11 @@ function RunOutput({ run }: { run: ForecastRun }) {
     ["Months", months ? `${months.first} to ${months.last} (${months.count} full months)` : "not reached"],
     ["Table's own dates", tableDates(run)],
     ["Part months", partMonths(out.part_months)],
-    ["Baseline", (run.model_rows ?? []).find((m) => m.role === "baseline")?.model ?? String(out.baseline ?? "")],
+    [
+      "Baselines",
+      (run.model_rows ?? []).filter((m) => m.role === "baseline").map((m) => m.model).join(" and ") ||
+        String(out.baseline ?? ""),
+    ],
     ["Winner", (run.model_rows ?? []).find((m) => m.picked)?.model ?? "none: no forecast drawn"],
     ["Why", out.why ?? String(out.reason ?? "").replace(/_/g, " ")],
     ["Range", out.range_rule ?? ""],

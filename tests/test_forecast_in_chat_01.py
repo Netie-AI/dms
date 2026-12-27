@@ -51,6 +51,7 @@ STEPS = [
     "clean",
     "split",
     "fit:same_month_last_year",
+    "fit:last_month_value",
     "fit:trend_line",
     "fit:trend_and_season",
     "test",
@@ -319,9 +320,9 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
     by_name = {m["name"]: m for m in doc["model_rows"]}
     assert by_name["same_month_last_year"]["role"] == "baseline"
     assert by_name[out["winner"]]["picked"] is True
-    assert by_name[out["winner"]]["held_out_miss"] < by_name["same_month_last_year"][
-        "held_out_miss"
-    ]
+    assert by_name["last_month_value"]["role"] == "baseline"
+    for base in ("same_month_last_year", "last_month_value"):
+        assert by_name[out["winner"]]["held_out_miss"] < by_name[base]["held_out_miss"]
     assert all(m["held_out_months"] == "2024-10 to 2024-12" for m in doc["model_rows"])
 
     # The sentence the person reads: every figure in it is a cell of the card's rows.
@@ -488,9 +489,12 @@ def test_nothing_beats_the_baseline_so_no_line_is_drawn() -> None:
     assert out["winner"] is None
     assert out["forecast"] == []
     sentence = ml_studio.forecast_sentence(out, "sales")
+    last = [m for m in out["models"] if m["name"] == "last_month_value"][0]["held_out_miss"]
+    assert last == pytest.approx((75.0 + 40.0 + 80.0) / 3, abs=0.01)
     assert sentence == (
-        "No model beat the simple baseline on the held-out months 2024-10 to 2024-12 "
-        "(same month last year missed 0.00 on average), so no forecast line is drawn."
+        "No model beat the simple baselines on the held-out months 2024-10 to 2024-12 "
+        f"(the same month last year missed 0.00 and last month's value missed {last:,.2f} "
+        "on average), so no forecast line is drawn."
     )
     rows, models = ml_studio.forecast_rows(out)
     assert [r for r in rows if r["part"] == "forecast"] == []
@@ -1174,6 +1178,28 @@ def test_a_filter_on_the_date_itself_still_counts(
     assert doc["dates"]["last_day"] == "2024-12-20"
     assert doc["output"]["months"]["last"] == "2024-11"
     assert doc["notes"] == ["2024-12 is left out as a part month: its data ends on 2024-12-20."]
+
+
+def test_when_last_months_value_wins_no_line_is_drawn() -> None:
+    """Recheck 4. A level that stepped up and stayed: a trend beats last year, not last month."""
+    out = _run(_rows([100.0] * 30 + [200.0] * 6))
+    miss = {m["name"]: m["held_out_miss"] for m in out["models"]}
+    # The old rule would draw a line: a candidate beats the same month last year.
+    assert min(miss["trend_line"], miss["trend_and_season"]) < miss["same_month_last_year"]
+    assert miss["last_month_value"] == 0.0
+    assert out["status"] == "no_better_than_baseline"
+    assert out["winner"] is None and out["forecast"] == []
+    rows, models = ml_studio.forecast_rows(out)
+    assert [r for r in rows if r["part"] == "forecast"] == []
+    shown = {m["name"]: m for m in models}
+    assert shown["last_month_value"]["role"] == "baseline"
+    assert shown["last_month_value"]["held_out_miss"] == 0.0
+    assert shown["same_month_last_year"]["held_out_miss"] == 100.0
+    assert ml_studio.forecast_sentence(out, "sales") == (
+        "No model beat the simple baselines on the held-out months 2024-10 to 2024-12 "
+        "(the same month last year missed 100.00 and last month's value missed 0.00 "
+        "on average), so no forecast line is drawn."
+    )
 
 
 def test_table_months_check_reads_cells_only() -> None:

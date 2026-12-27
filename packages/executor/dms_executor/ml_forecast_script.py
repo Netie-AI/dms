@@ -27,8 +27,9 @@ Steps, in order. Each one is reported to ``log`` as it starts and ends:
 2. split: the last ``held_out`` full months are held out for the test.
 3. fit, one step per model, on the months before the held-out ones.
 4. test: each model's average miss (mean absolute error) on the held-out months.
-5. pick: the model with the lowest held-out miss, only if it misses less than the
-   baseline. Otherwise no forecast is drawn.
+5. pick: the model with the lowest held-out miss, only if it misses less than
+   both baselines (the same month last year, and last month's value carried
+   forward). Otherwise no forecast is drawn.
 6. forecast: the picked model is fitted again on every full month and projects
    ``months_ahead`` months. The range is the forecast plus or minus 1.96 times the
    root mean square of its held-out misses.
@@ -59,8 +60,13 @@ RANGE_Z = 1.96
 #: called "may be a part month" (a shop closed on the last weekend). More is left out.
 PART_DAYS = 3
 BASELINE = "same_month_last_year"
+#: The second baseline: the last known month's value, carried forward.
+LAST_VALUE = "last_month_value"
+#: A model draws a line only if it misses less than every one of these.
+BASELINES = (BASELINE, LAST_VALUE)
 LABELS = {
     "same_month_last_year": "Same month last year (baseline)",
+    "last_month_value": "Last month's value (baseline)",
     "trend_line": "Straight trend line",
     "trend_and_season": "Trend plus month of year",
 }
@@ -107,6 +113,7 @@ def forecast(
         "held_out": None,
         "models": [],
         "baseline": BASELINE,
+        "baselines": list(BASELINES),
         "winner": None,
         "why": None,
         "forecast": [],
@@ -230,16 +237,17 @@ def forecast(
 
     # 5. pick
     log.start("pick")
-    base = misses[BASELINE]
-    rivals = {name: miss for name, miss in misses.items() if name != BASELINE}
+    bases = {name: misses[name] for name in BASELINES}
+    rivals = {name: miss for name, miss in misses.items() if name not in BASELINES}
     best = min(rivals, key=lambda name: (rivals[name], name)) if rivals else None
     window = f"{labels[cut]} to {labels[-1]}"
-    if best is None or not rivals[best] < base:
+    said = " and ".join(f"{LABELS[name]} missed {_r(miss)}" for name, miss in bases.items())
+    if best is None or not all(rivals[best] < miss for miss in bases.values()):
         out["status"] = "no_better_than_baseline"
         out["reason"] = "no_better_than_baseline"
         out["why"] = (
-            f"No model missed less than the baseline on the held-out months {window}: "
-            f"{LABELS[BASELINE]} missed {_r(base)} on average"
+            f"No model missed less than both baselines on the held-out months {window}: "
+            f"{said} on average"
             + (f", {LABELS[best]} missed {_r(rivals[best])}." if best else ".")
         )
         log.end("pick", "done", {"winner": None, "why": out["why"]})
@@ -247,7 +255,7 @@ def forecast(
     out["winner"] = best
     out["why"] = (
         f"{LABELS[best]} missed {_r(rivals[best])} on average on the held-out months {window}, "
-        f"less than the baseline's {_r(base)}."
+        f"less than both baselines: {said}."
     )
     log.end("pick", "done", {"winner": best, "why": out["why"]})
 
@@ -278,6 +286,10 @@ def _fit(name: str, y: Any, slots: Any) -> tuple[Any, str, str | None]:
         if len(y) < SEASON:
             return None, "", f"needs {SEASON} training months"
         return None, "y[t - 12] (no library call)", None
+    if name == LAST_VALUE:
+        if len(y) < 1:
+            return None, "", "needs 1 training month"
+        return None, "y[last known month] (no library call)", None
     if name == "trend_and_season" and len(y) < 2 * SEASON:
         return None, "", f"needs {2 * SEASON} training months"
     model = LinearRegression()
@@ -301,6 +313,8 @@ def _predict(
             preds.append(history[-SEASON])
             history.append(history[-SEASON])
         return np.array(preds, dtype=float)
+    if name == LAST_VALUE:
+        return np.full(len(steps), float(y[start - 1]), dtype=float)
     if project:
         month_slots = np.array([(int(slots[-1]) - 1 + k) % 12 + 1 for k in range(1, count + 1)])
     else:
@@ -319,7 +333,7 @@ def _model_doc(name: str, status: str, call: str, skipped: str | None) -> dict[s
     return {
         "name": name,
         "label": LABELS[name],
-        "role": "baseline" if name == BASELINE else "candidate",
+        "role": "baseline" if name in BASELINES else "candidate",
         "status": status,
         "call": call,
         "skipped_because": skipped,

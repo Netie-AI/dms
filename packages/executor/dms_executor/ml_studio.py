@@ -264,6 +264,11 @@ FORECAST_STEPS = (
     "forecast",
 )
 #: What the person reads when a forecast is refused or fails: what happened, what to do.
+#: How a sentence names each baseline of ``ml_forecast_script``.
+_BASELINE_SAY = {
+    "same_month_last_year": "the same month last year",
+    "last_month_value": "last month's value",
+}
 _FORECAST_SAY = {
     "flag_off": "Forecasts are switched off here. Ask an administrator to turn them on.",
     "warehouse_missing": "The data for this Space is not loaded. Load it and ask again.",
@@ -720,7 +725,16 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
     months = list(held.get("months") or [])
     window = f"{months[0]} to {months[-1]}" if months else ""
     models = {m["name"]: m for m in output.get("models") or []}
-    base = models.get(str(output.get("baseline") or ""), {}).get("held_out_miss")
+    names = list(output.get("baselines") or [output.get("baseline")])
+    bases = [
+        (
+            _BASELINE_SAY.get(str(name), str(name).replace("_", " ")),
+            models[str(name)].get("held_out_miss"),
+        )
+        for name in names
+        if str(name) in models
+    ]
+    against = _join([f"{_fmt(miss)} for {said}" for said, miss in bases])
     if status == "forecast":
         points = output.get("forecast") or []
         winner = models.get(str(output.get("winner")), {})
@@ -732,12 +746,14 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
             f"Forecast of {value_label} for {span}: {values}, from "
             f"{str(winner.get('label') or '').lower()}, which missed "
             f"{_fmt(winner.get('held_out_miss'))} on average on the held-out months {window} "
-            f"against {_fmt(base)} for the same month last year."
+            f"against {against}."
         )
     if status == "no_better_than_baseline":
+        missed = _join([f"{said} missed {_fmt(miss)}" for said, miss in bases])
+        simple = "simple baselines" if len(bases) > 1 else "simple baseline"
         return (
-            f"No model beat the simple baseline on the held-out months {window} "
-            f"(same month last year missed {_fmt(base)} on average), so no forecast line is drawn."
+            f"No model beat the {simple} on the held-out months {window} "
+            f"({missed} on average), so no forecast line is drawn."
         )
     if reason == "too_short":
         full = int(detail.get("full_months") or 0)
