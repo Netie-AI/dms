@@ -374,6 +374,10 @@ def revise_company_rule(
     )
 
 
+def company_rule_space(rule_id: str) -> str | None:
+    return dms_executor.company_rules.rule_space(rule_id)
+
+
 def company_rule_document_passages(*, doc_id: str, space_id: str) -> dict[str, Any]:
     return dms_executor.company_rules.document_passages(doc_id=doc_id, space_id=space_id)
 

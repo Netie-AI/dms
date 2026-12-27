@@ -258,8 +258,6 @@ def take_plain(
 _PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
 #: The card this reading came from named the cells its figure leaves out (dms#947).
 _LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
-#: DMS_COMPANY_RULES: this ask's prompt carries quoted document text (egress ``docs``).
-_DOCS_SENT: ContextVar[bool] = ContextVar("plain_docs_sent", default=False)
 
 
 @contextmanager
@@ -391,7 +389,8 @@ def run_plain(
     state.picked = chosen[0] if chosen else ""
     state.may_leave_out = bool(chosen) and _LEAVES_OUT.get()
     state.rules = rules
-    docs_sent = _DOCS_SENT.set(True) if rules is not None and rules.sent else None
+    sending = company_rules.sending(rules)
+    sending.__enter__()
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -454,8 +453,7 @@ def run_plain(
     else:
         _note_plain_stage("find", "done")
     finally:
-        if docs_sent is not None:
-            _DOCS_SENT.reset(docs_sent)
+        sending.__exit__(None, None, None)
     cost += state.judge_cost
     env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
     company_rules.stamp(env, rules)
@@ -535,7 +533,7 @@ def ov_chat(
         body["tools"] = tools
         body["tool_choice"] = "auto"
     sends = {Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}
-    if _DOCS_SENT.get():
+    if company_rules.docs_sent():
         sends.add(Sends.DOCS)
     egress = Egress(role=ROLE, sends=frozenset(sends))
     if deadline is None and default_wait_s is None:
@@ -1559,16 +1557,7 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "list_spellings":
         return _list_spellings(state, args)
     if name == "rules_disagree" and state.rules is not None:
-        if state.picked:
-            # The person already said which rule applies; asking again would never end.
-            body = {"error": "already_picked: answer the reading the person picked"}
-            return json.dumps(body), True, False
-        disagree = company_rules.on_disagree(state.rules, args)
-        if disagree is None:
-            body = {"error": "rule_ids_not_sent: name two ids from <company_rules>"}
-            return json.dumps(body), True, False
-        state.asked = disagree
-        return json.dumps({"asked": True}), False, True
+        return company_rules.dispatch_disagree(state, args)
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 

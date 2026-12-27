@@ -328,7 +328,8 @@ def test_table_inside_word_becomes_rows_with_their_place() -> None:
     assert receipt["proposed"] == 5
     assert receipt["picked_by"] == "every_passage"
     rows = {r["quote"]: r for r in _rules()}
-    gold = rows["Gold | 5%"]
+    # The header names each cell, so an empty cell never shifts a value (review 11).
+    gold = rows["Tier: Gold | Discount: 5%"]
     assert gold["file"] == "rates.docx"
     assert gold["location"] == "section “Discount rates”, table 1, row 2"
     assert gold["status"] == "proposed"
@@ -340,8 +341,8 @@ def test_chinese_and_malay_text_is_kept_exactly() -> None:
     data = _docx([("h", "销售规则"), ("p", zh), ("h", "Peraturan jualan"), ("p", ms)])
     _upload("peraturan.docx", data)
     rows = {r["quote"]: r for r in _rules()}
-    assert rows[zh]["location"] == "section “销售规则”"
-    assert rows[ms]["location"] == "section “Peraturan jualan”"
+    assert rows[zh]["location"] == "section “销售规则”, paragraph 2"
+    assert rows[ms]["location"] == "section “Peraturan jualan”, paragraph 4"
     # Through JSON the way the API sends it, the characters come back unchanged.
     assert json.loads(json.dumps(rows[zh]))["quote"] == zh
 
@@ -355,11 +356,11 @@ def test_two_hundred_page_pdf_cites_the_right_page() -> None:
     assert list_rules(space_id=SPACE, limit=1)["total"] == 200
     page = [r for r in _rules(limit=1000) if RULE_LINE in r["quote"]]
     assert len(page) == 1
-    assert page[0]["location"] == "page 137"
+    assert page[0]["location"] == "page 137, paragraph 1"
     approve_rule(rule_id=page[0]["rule_id"], actor="steward-a")
     cited = company_rules._citation(company_rules.approved_rules(SPACE)[0])
     assert cited["href"].endswith("#page=137")
-    assert cited["location"] == "page 137"
+    assert cited["location"] == "page 137, paragraph 1"
 
 
 def test_extractor_quote_must_be_word_for_word() -> None:
@@ -430,7 +431,8 @@ def test_approved_rule_is_cited_beside_the_figure(tmp_path: Path) -> None:
     script = _model(PAID_SQL, "Sales were {f1}.", 170.0, ["R1"])
     env = _ask(db, script)["envelope"]
     prompt = script.prompt()
-    assert '<rule id="R1" file="handbook.docx" place="section “Sales”">' + RULE_LINE in prompt
+    place = 'place="section “Sales”, paragraph 2">'
+    assert '<rule id="R1" file="handbook.docx" ' + place + RULE_LINE in prompt
     assert prompt.index("<company_rules>") < prompt.index("<question>")
     compose_tools = [c for c in script.calls if "return_answer" in c["tools"]][0]["schemas"]
     assert "rules_used" in json.dumps(compose_tools)
@@ -440,7 +442,7 @@ def test_approved_rule_is_cited_beside_the_figure(tmp_path: Path) -> None:
     assert env["sql_used"] == PAID_SQL
     [rule] = env["rules"]
     assert rule["file"] == "handbook.docx"
-    assert rule["location"] == "section “Sales”"
+    assert rule["location"] == "section “Sales”, paragraph 2"
     assert rule["quote"] == RULE_LINE
     assert rule["href"].startswith(f"/v1/studio/rules/documents/{rule['doc_id']}/file?space_id=")
     assert "rules_note" not in env
@@ -540,13 +542,13 @@ def test_two_rules_that_disagree_are_named_and_the_person_is_asked(tmp_path: Pat
     assert "rules_disagree" in script.calls[0]["tools"]
     assert env["abstained"] is True
     assert env["text"] == (
-        "Two company rules disagree for this question: finance.pdf (page 2) and "
-        "handbook.docx (section “Sales”). Which rule should apply?"
+        "Two company rules disagree for this question: finance.pdf (page 2, paragraph 1) "
+        "and handbook.docx (section “Sales”, paragraph 2). Which rule should apply?"
     )
     readings = [item["text"] for item in env["clarify"]["readings"]]
     assert readings == [
-        "Use the rule in finance.pdf, page 2",
-        "Use the rule in handbook.docx, section “Sales”",
+        "Use the rule in finance.pdf, page 2, paragraph 1",
+        "Use the rule in handbook.docx, section “Sales”, paragraph 2",
     ]
     assert [r["quote"] for r in env["rules"]] == [NEW_RULE_LINE, RULE_LINE]
     assert env["rules_conflict"] is True
@@ -624,11 +626,8 @@ def test_prompt_declares_document_egress_only_when_rules_are_sent(
 
     monkeypatch.setattr(ov, "post_chat", fake_post)
     plain_path.ov_chat([{"role": "user", "content": "q"}])
-    token = plain_path._DOCS_SENT.set(True)
-    try:
+    with company_rules.sending(company_rules.AskRules(sent={"R1": {}})):
         plain_path.ov_chat([{"role": "user", "content": "q"}])
-    finally:
-        plain_path._DOCS_SENT.reset(token)
     assert ov.Sends.DOCS not in seen[0]
     assert ov.Sends.DOCS in seen[1]
 
@@ -762,14 +761,14 @@ def test_upload_review_and_open_the_cited_place_over_http(
     assert up.json()["message"].startswith("finance.pdf version 1: 2 proposed rules")
     listed = client.get("/v1/studio/rules", params={"space_id": SPACE}).json()
     rule = next(r for r in listed["rules"] if r["quote"] == RULE_LINE)
-    assert rule["location"] == "page 2" and rule["status"] == "proposed"
+    assert rule["location"] == "page 2, paragraph 1" and rule["status"] == "proposed"
     approved = client.post(f"/v1/studio/rules/{rule['rule_id']}/approve")
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
     view = client.get(
         f"/v1/studio/rules/documents/{rule['doc_id']}/passages", params={"space_id": SPACE}
     ).json()
     assert view["passages"][rule["passage"]]["text"] == RULE_LINE
-    assert view["passages"][rule["passage"]]["location"] == "page 2"
+    assert view["passages"][rule["passage"]]["location"] == "page 2, paragraph 1"
     raw = client.get(
         f"/v1/studio/rules/documents/{rule['doc_id']}/file", params={"space_id": SPACE}
     )
@@ -806,7 +805,7 @@ def test_only_a_steward_changes_rules(monkeypatch: pytest.MonkeyPatch, _stores: 
     )
     assert up.status_code == 403
     assert up.json()["detail"]["message"] == (
-        "Only a steward can change company rules. Ask a steward to do it."
+        "Only a steward can change company rules. Ask a steward of this Space to do it."
     )
     assert client.gates == []  # type: ignore[attr-defined]
 
@@ -968,7 +967,7 @@ def test_chat_ask_envelope_cites_the_rule_beside_the_executed_figure(
     [rule] = body["rules"]
     assert (rule["file"], rule["location"], rule["quote"]) == (
         "policy.docx",
-        "section “Totals”",
+        "section “Totals”, paragraph 2",
         _REGION_RULE,
     )
 
@@ -985,8 +984,8 @@ def test_chat_ask_envelope_asks_which_rule_when_two_disagree(
     assert body["abstained"] is True
     assert body["badge"] == "ABSTAIN"
     assert body["text"] == (
-        "Two company rules disagree for this question: north.docx (section “Scope”) and "
-        "policy.docx (section “Totals”). Which rule should apply?"
+        "Two company rules disagree for this question: north.docx (section “Scope”, "
+        "paragraph 2) and policy.docx (section “Totals”, paragraph 2). Which rule should apply?"
     )
     assert body["rows"] == [] and body["values"] == []
     assert [r["quote"] for r in body["rules"]] == [other, _REGION_RULE]

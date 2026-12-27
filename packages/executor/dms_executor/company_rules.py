@@ -34,8 +34,11 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -63,7 +66,7 @@ NO_RULE_USED = "No approved company rule was used for this answer."
 _SENTENCES = {
     "document_type": "{name} is not a PDF or Word (.docx) file. Upload the rules as PDF or .docx.",
     "document_too_large": (
-        "{name} is larger than 50 MB. Split it into smaller files and upload each one."
+        "{name} is larger than {megabytes} MB. Split it into smaller files and upload each one."
     ),
     "document_password": (
         "{name} is password-protected. Remove the password, save the file, and upload it again."
@@ -80,7 +83,27 @@ _SENTENCES = {
         "reader, or upload the Word file."
     ),
     "document_empty_upload": "{name} is empty. Choose the file again and upload it.",
+    "document_too_many_pages": (
+        "{name} has more than {pages} pages. Split it into smaller files and upload each one."
+    ),
+    "document_too_many_passages": (
+        "{name} has more than {passages} paragraphs and table rows. "
+        "Split it into smaller files and upload each one."
+    ),
+    "document_too_slow": (
+        "Reading {name} took longer than {minutes}, so it was stopped and nothing "
+        "was saved. Split it into smaller files and upload each one."
+    ),
 }
+
+#: Reading a file and picking its rules stops after this many seconds.
+READ_SECONDS = 120
+#: Rows per INSERT: the store's write lock is held for short steps.
+_INSERT_ROWS = 250
+NO_RULES_IN_FILE = (
+    "We found no rules in {name}. Nothing was saved. If it does hold rules, "
+    "upload the file that states them."
+)
 
 
 class RulesDisabled(RuntimeError):
@@ -93,9 +116,25 @@ class RuleDocError(ValueError):
     def __init__(self, code: str, filename: str) -> None:
         self.code = code
         self.filename = filename
+        from dms_core.skills import documents
+
         template = _SENTENCES.get(code, _SENTENCES["document_unreadable"])
-        self.sentence = template.format(name=filename or "This file")
+        self.sentence = template.format(
+            name=filename or "This file",
+            pages=f"{documents.RULE_PAGES_MAX:,}",
+            passages=f"{documents.RULE_PASSAGES_MAX:,}",
+            megabytes=documents.RULE_DOC_MAX // 1_000_000,
+            minutes=_minutes(READ_SECONDS),
+        )
         super().__init__(code)
+
+
+def _minutes(seconds: float) -> str:
+    if seconds < 60:
+        n = max(1, round(seconds))
+        return f"{n} second" if n == 1 else f"{n} seconds"
+    n = round(seconds / 60)
+    return f"{n} minute" if n == 1 else f"{n} minutes"
 
 
 def enabled() -> bool:
@@ -164,6 +203,8 @@ def _ensure(con: Any) -> None:
             )
             """
         )
+        # Added after the first draft; an older store gets the column, empty.
+        con.execute(f"ALTER TABLE {_PASSAGES} ADD COLUMN IF NOT EXISTS para INTEGER")
         con.execute(
             f"""
             CREATE TABLE IF NOT EXISTS {_RULES} (
@@ -203,7 +244,7 @@ def _flat(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def _place(page: Any, section: Any, kind: Any, tbl: Any, row: Any) -> str:
+def _place(page: Any, section: Any, kind: Any, tbl: Any, row: Any, para: Any = None) -> str:
     from dms_core.skills.documents import Passage
 
     return Passage(
@@ -213,6 +254,7 @@ def _place(page: Any, section: Any, kind: Any, tbl: Any, row: Any) -> str:
         kind=str(kind or "paragraph"),
         table=int(tbl) if tbl is not None else None,
         row=int(row) if row is not None else None,
+        number=int(para) if para is not None else None,
     ).place()
 
 
@@ -283,12 +325,20 @@ def _picked(payload: Any) -> list[Mapping[str, Any]] | None:
     return [item for item in payload if isinstance(item, Mapping)]
 
 
-def _candidates(texts: list[str], extractor: Extractor | None) -> tuple[list[_Candidate], str]:
+class _TooSlow(Exception):
+    """The read and the rule picking ran past ``READ_SECONDS``."""
+
+
+def _candidates(
+    texts: list[str], extractor: Extractor | None, deadline: float | None = None
+) -> tuple[list[_Candidate], str]:
     """Rule lines to propose, and how they were picked (``model`` or ``every_passage``)."""
     if extractor is not None:
         out: list[_Candidate] = []
         try:
             for start in range(0, len(texts), _BATCH):
+                if deadline is not None and time.monotonic() > deadline:
+                    raise _TooSlow()
                 batch = [
                     {"passage": index, "text": texts[index]}
                     for index in range(start, min(start + _BATCH, len(texts)))
@@ -300,12 +350,29 @@ def _candidates(texts: list[str], extractor: Extractor | None) -> tuple[list[_Ca
                     found = _checked_quote(texts, item.get("passage"), item.get("quote"))
                     if found is not None and found not in out:
                         out.append(found)
+            if deadline is not None and time.monotonic() > deadline:
+                raise _TooSlow()
             return out, "model"
+        except _TooSlow:
+            raise
         except Exception:  # noqa: BLE001 - no usable reply offers every passage instead
             logger.warning("company_rules_extract_unavailable")
     return [_Candidate(index, text[:QUOTE_MAX]) for index, text in enumerate(texts)], (
         "every_passage"
     )
+
+
+def _insert(con: Any, into: str, rows: list[list[Any]]) -> None:
+    """Many rows, a few hundred per statement. No rows: no statement."""
+    if not rows:
+        return
+    width = len(rows[0])
+    for start in range(0, len(rows), _INSERT_ROWS):
+        chunk = rows[start : start + _INSERT_ROWS]
+        marks = ", ".join("(" + ", ".join("?" * width) + ")" for _ in chunk)
+        con.execute(
+            f"INSERT INTO {into} VALUES {marks}", [value for row in chunk for value in row]
+        )
 
 
 def _count(n: int, noun: str) -> str:
@@ -341,7 +408,7 @@ def propose_from_document(
     offers every passage.
     """
     _require_on()
-    from dms_core.skills.documents import read_passages
+    from dms_core.skills.documents import read_document
     from dms_core.skills.errors import SkillError
 
     name = Path(str(filename or "")).name.strip()
@@ -350,10 +417,12 @@ def propose_from_document(
     sid = _space(space_id)
     if not data:
         raise RuleDocError("document_empty_upload", name)
+    deadline = time.monotonic() + READ_SECONDS
     try:
-        passages, pages = read_passages(name, data)
+        doc = read_document(name, data, deadline=deadline)
     except SkillError as exc:
         raise RuleDocError(exc.code, name) from exc
+    passages, pages = doc.passages, doc.pages
     digest = hashlib.sha256(data).hexdigest()
     kind = name.rsplit(".", 1)[-1].lower()
     db = _db(path)
@@ -381,10 +450,29 @@ def propose_from_document(
                 return same
         finally:
             con.close()
-    picked, mode = _candidates(
-        [passage.text for passage in passages],
-        _default_extractor() if extractor is True else (extractor or None),
-    )
+    try:
+        picked, mode = _candidates(
+            [passage.text for passage in passages],
+            _default_extractor() if extractor is True else (extractor or None),
+            deadline,
+        )
+    except _TooSlow:
+        raise RuleDocError("document_too_slow", name) from None
+    if not picked:
+        # Nothing is stored: an earlier version of this file keeps its rules.
+        return {
+            "doc_id": "",
+            "filename": name,
+            "version": 0,
+            "pages": pages,
+            "passages": len(passages),
+            "proposed": 0,
+            "picked_by": mode,
+            "retired": 0,
+            "unchanged": True,
+            "no_rules": True,
+            "message": NO_RULES_IN_FILE.format(name=name),
+        }
     doc_id = f"rd_{uuid.uuid4().hex[:16]}"
     stamp = _now()
     who = (actor or "").strip() or None
@@ -410,13 +498,21 @@ def propose_from_document(
                 """,
                 [doc_id, sid, name, version, kind, digest, len(data), pages, data, stamp, who],
             )
-            con.executemany(
-                f"""
-                INSERT INTO {_PASSAGES} (doc_id, idx, page, section, kind, tbl, tbl_row, text)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+            _insert(
+                con,
+                f"{_PASSAGES} (doc_id, idx, page, section, kind, tbl, tbl_row, text, para)",
                 [
-                    [doc_id, index, p.page, p.section or None, p.kind, p.table, p.row, p.text]
+                    [
+                        doc_id,
+                        index,
+                        p.page,
+                        p.section or None,
+                        p.kind,
+                        p.table,
+                        p.row,
+                        p.text,
+                        p.number,
+                    ]
                     for index, p in enumerate(passages)
                 ],
             )
@@ -437,25 +533,25 @@ def propose_from_document(
                     """,
                     [stamp, who, f"newer_version:{version}", old],
                 )
-            rows = [
+            _insert(
+                con,
+                f"{_RULES} (rule_id, space_id, doc_id, passage_idx, quote, status, version, "
+                "supersedes, created_at, actor)",
                 [
-                    f"cr_{uuid.uuid4().hex[:16]}",
-                    sid,
-                    doc_id,
-                    item.passage,
-                    item.quote,
-                    stamp,
-                    who,
-                ]
-                for item in picked
-            ]
-            con.executemany(
-                f"""
-                INSERT INTO {_RULES} (rule_id, space_id, doc_id, passage_idx, quote, status,
-                  version, supersedes, created_at, actor)
-                VALUES (?, ?, ?, ?, ?, 'proposed', 1, NULL, ?, ?)
-                """,
-                rows,
+                    [
+                        f"cr_{uuid.uuid4().hex[:16]}",
+                        sid,
+                        doc_id,
+                        item.passage,
+                        item.quote,
+                        "proposed",
+                        1,
+                        None,
+                        stamp,
+                        who,
+                    ]
+                    for item in picked
+                ],
             )
             con.execute("COMMIT")
         except Exception:
@@ -495,7 +591,7 @@ _RULE_SELECT = f"""
     SELECT r.rule_id, r.space_id, r.doc_id, r.passage_idx, r.quote, r.status, r.version,
            r.supersedes, r.created_at, r.actor, r.approved_at, r.approved_by, r.ended_at,
            r.ended_why, d.filename, d.version, d.replaced_by, p.page, p.section, p.kind,
-           p.tbl, p.tbl_row
+           p.tbl, p.tbl_row, p.para
     FROM {_RULES} r
     JOIN {_DOCS} d ON d.doc_id = r.doc_id
     JOIN {_PASSAGES} p ON p.doc_id = r.doc_id AND p.idx = r.passage_idx
@@ -524,7 +620,7 @@ def _public(row: Sequence[Any]) -> dict[str, Any]:
         "current_file": row[16] is None,
         "page": int(page) if page is not None else None,
         "section": row[18] or "",
-        "location": _place(page, row[18], row[19], row[20], row[21]),
+        "location": _place(page, row[18], row[19], row[20], row[21], row[22]),
     }
 
 
@@ -569,6 +665,25 @@ def list_rules(
     finally:
         con.close()
     return {"rules": [_public(row) for row in raw], "total": int(total[0]) if total else 0}
+
+
+def rule_space(rule_id: str, *, path: Path | None = None) -> str | None:
+    """The Space one rule belongs to, for the sign-in check. None: no such rule."""
+    db = _db(path)
+    nid = (rule_id or "").strip()
+    if not nid or not _tables_exist(db):
+        return None
+    con = _connect(db, write=False)
+    try:
+        try:
+            row = con.execute(f"SELECT space_id FROM {_RULES} WHERE rule_id = ?", [nid]).fetchone()
+        except Exception as exc:  # noqa: BLE001 - no table yet is no such rule
+            if type(exc).__name__ == "CatalogException":
+                return None
+            raise
+    finally:
+        con.close()
+    return None if row is None else str(row[0])
 
 
 def _change(
@@ -724,7 +839,7 @@ def document_passages(*, doc_id: str, space_id: str, path: Path | None = None) -
         if doc is None:
             raise ValueError("document_not_found")
         raw = con.execute(
-            f"SELECT idx, page, section, kind, tbl, tbl_row, text FROM {_PASSAGES} "
+            f"SELECT idx, page, section, kind, tbl, tbl_row, text, para FROM {_PASSAGES} "
             "WHERE doc_id = ? ORDER BY idx",
             [doc_id],
         ).fetchall()
@@ -742,7 +857,7 @@ def document_passages(*, doc_id: str, space_id: str, path: Path | None = None) -
                 "passage": int(r[0]),
                 "page": r[1],
                 "section": r[2] or "",
-                "location": _place(r[1], r[2], r[3], r[4], r[5]),
+                "location": _place(r[1], r[2], r[3], r[4], r[5], r[7]),
                 "text": r[6],
             }
             for r in raw
@@ -835,6 +950,28 @@ def begin(
         )
         rules = [rules[index] for _score, index in ranked]
     return AskRules(sent={f"R{n}": rule for n, rule in enumerate(rules, 1)})
+
+
+#: This ask's prompt carries quoted document text: the model call declares egress ``docs``.
+_DOCS_SENT: ContextVar[bool] = ContextVar("company_rules_docs_sent", default=False)
+
+
+def docs_sent() -> bool:
+    """True while an ask that sent company rules is calling the model."""
+    return _DOCS_SENT.get()
+
+
+@contextmanager
+def sending(rules: AskRules | None) -> Iterator[None]:
+    """Mark the model calls inside as carrying document text, when rules were sent."""
+    if rules is None or not rules.sent:
+        yield
+        return
+    token = _DOCS_SENT.set(True)
+    try:
+        yield
+    finally:
+        _DOCS_SENT.reset(token)
 
 
 def _xml(text: str) -> str:
@@ -978,6 +1115,20 @@ def on_disagree(rules: AskRules | None, args: Mapping[str, Any]) -> dict[str, An
         "statements": [""] * len(named),
         "closest": "",
     }
+
+
+def dispatch_disagree(state: Any, args: Mapping[str, Any]) -> tuple[str, bool, bool]:
+    """The ``rules_disagree`` tool for an ask loop: (payload, is_error, done)."""
+    if getattr(state, "picked", ""):
+        # The person already said which rule applies; asking again would never end.
+        body = {"error": "already_picked: answer the reading the person picked"}
+        return json.dumps(body), True, False
+    disagree = on_disagree(getattr(state, "rules", None), args)
+    if disagree is None:
+        body = {"error": "rule_ids_not_sent: name two ids from <company_rules>"}
+        return json.dumps(body), True, False
+    state.asked = disagree
+    return json.dumps({"asked": True}), False, True
 
 
 def _citation(rule: dict[str, Any]) -> dict[str, Any]:

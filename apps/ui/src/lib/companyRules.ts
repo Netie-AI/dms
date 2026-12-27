@@ -92,6 +92,9 @@ export function fileHref(rule: Pick<RuleCitationItem, "href">): string {
   return `/api${rule.href}`;
 }
 
+export const STEWARD_ONLY =
+  "Only a steward can change company rules. Ask a steward of this Space to do it.";
+
 /** The sentence a refusal carries, else one plain fallback. */
 export async function refusalSentence(res: Response, fallback: string): Promise<string> {
   try {
@@ -100,6 +103,9 @@ export async function refusalSentence(res: Response, fallback: string): Promise<
     if (detail && typeof detail === "object") {
       const message = (detail as Record<string, unknown>).message;
       if (typeof message === "string" && message) return message;
+      // With sign-in on, the sign-in layer refuses a change by a member who is
+      // no steward before the rules route runs, with a code and no sentence.
+      if ((detail as Record<string, unknown>).code === "role_forbidden") return STEWARD_ONLY;
     }
   } catch {
     /* not JSON */

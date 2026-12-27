@@ -17,11 +17,13 @@ from typing import Any
 from cortex_client import compliance_gate
 from dms_core.control_plane.onto_data import ontology_data_store
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.space_access import person_email, person_role
 from dms_api.wiring import (
     approve_company_rule,
     company_rule_document_file,
@@ -68,17 +70,29 @@ class ReviseIn(BaseModel):
     passage: int | None = Field(default=None, ge=0)
 
 
+STEWARD_ONLY = {
+    "code": "steward_grant_required",
+    "message": "Only a steward can change company rules. Ask a steward of this Space to do it.",
+}
+
+
 def _steward(settings: Any) -> str:
+    """Who changes the rule: the signed-in steward, else the deployment's steward.
+
+    With ``DMS_SSO=1`` the person signed in must hold the steward (or admin) role;
+    ``space_access`` has already checked they are a member of the rule's Space.
+    Their sign-in email is what "Approved by" shows. Without sign-in the
+    deployment's steward grant decides, as before.
+    """
     actor = "" if settings.dms_actor_user_id is None else str(settings.dms_actor_user_id).strip()
     if not ontology_data_store().holds_steward_grant(role=settings.dms_actor_role, actor_id=actor):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "code": "steward_grant_required",
-                "message": "Only a steward can change company rules. Ask a steward to do it.",
-            },
-        )
-    return actor
+        raise HTTPException(status_code=403, detail=dict(STEWARD_ONLY))
+    role = person_role()
+    if role is None:
+        return actor
+    if role not in {"steward", "admin"}:
+        raise HTTPException(status_code=403, detail=dict(STEWARD_ONLY))
+    return person_email() or actor
 
 
 def _http(exc: BaseException) -> HTTPException:
@@ -126,7 +140,11 @@ async def upload_rule_document(
             status_code=422, content={"detail": {"code": exc.code, "message": exc.sentence}}
         )
     try:
-        return propose_company_rules(space_id=space_id, filename=name, data=raw, actor=actor)
+        # Reading, the model and the store run off the event loop: one upload
+        # never holds up another person's request.
+        return await run_in_threadpool(
+            propose_company_rules, space_id=space_id, filename=name, data=raw, actor=actor
+        )
     except (ValueError, RuntimeError) as exc:
         raise _http(exc) from None
 
