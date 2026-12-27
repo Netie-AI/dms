@@ -1001,3 +1001,47 @@ def test_the_script_claims_nothing_about_who_wrote_it() -> None:
     for claim in ("written by", "people", "not by ai", "human"):
         assert claim not in head, claim
     assert "ships with the app" in head
+
+
+# ---------------------------------------------------------------- recheck 2026-12-27
+
+
+def _refused_at_ask(env: dict[str, Any], desk: _Desk) -> None:
+    """Abstained in the one plain sentence: no rows, no figure, no forecast block."""
+    assert env["abstained"] is True, (env["text"], env.get("assumptions"))
+    assert env["text"] == forecast_ask.REFUSED_TEXT
+    assert env["rows"] == [] and env["values"] == []
+    assert "forecast_request" not in env
+    assert forecast_ask.REFUSED_REASON in env["assumptions"]
+    assert desk.model.answer_calls == 0
+
+
+PROJECTED_SQL = (
+    "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) + INTERVAL 12 MONTH AS month, "
+    "SUM(CAST(amount AS DOUBLE)) * 1.1 AS sales FROM bronze.sales "
+    "WHERE CAST(sold_on AS DATE) BETWEEN DATE '2024-02-01' AND DATE '2024-04-30' "
+    "GROUP BY 1 ORDER BY 1"
+)
+SHIFTED_SQL = (
+    "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) + INTERVAL 1 YEAR AS month, "
+    "SUM(CAST(amount AS DOUBLE)) AS sales FROM bronze.sales GROUP BY 1 ORDER BY 1"
+)
+
+
+@pytest.mark.parametrize("sql", [PROJECTED_SQL, SHIFTED_SQL], ids=["last_year_x1.1", "shifted"])
+def test_projected_months_are_not_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    """Recheck 1. Months the table does not hold are made up, not history."""
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, sql=sql)
+    _refused_at_ask(desk.ask(), desk)
+
+
+def test_table_months_check_reads_cells_only() -> None:
+    span = {"first_month": "2022-01", "last_month": "2025-01"}
+    inside = [{"month": "2024-12-01", "sales": 1.0}, {"month": "2025-01", "sales": 2.0}]
+    assert forecast_ask.months_in_table(inside, "month", span)
+    later = [*inside, {"month": "2025-02-01", "sales": 3.0}]
+    assert not forecast_ask.months_in_table(later, "month", span)
+    assert not forecast_ask.months_in_table(inside, "month", {})

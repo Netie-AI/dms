@@ -220,6 +220,48 @@ def serves_history(state: Any) -> bool:
     return monthly_history(getattr(state, "rows", None), declared)
 
 
+def months_in_table(
+    rows: Sequence[Mapping[str, Any]], month_column: str, span: Mapping[str, Any]
+) -> bool:
+    """Every month in the rows lies between the table's own first and last month.
+
+    ``span`` is what ``ml_studio.read_dates`` read from the table. A month after the
+    table's last date is a projected row, not history (last year's months moved a
+    year ahead, a month column shifted forward). No span read: not shown.
+    """
+    from dms_executor.ml_forecast_script import year_month
+
+    first, last = year_month(span.get("first_month")), year_month(span.get("last_month"))
+    if first is None or last is None:
+        return False
+    for row in rows:
+        ym = year_month(row.get(month_column))
+        if ym is None or not first <= ym <= last:
+            return False
+    return True
+
+
+def check_table_dates(state: Any) -> None:
+    """Drop a declared history whose months the table does not hold. Then it is refused.
+
+    Runs once, after the model's last statement and before the answer is served. It
+    reads the first and last date of the table under the declared month, with the
+    same grant and PII checks as the forecast run. When the dates cannot be read, or
+    a month in the rows lies outside them, the declaration is dropped: ``refused``
+    then gives the one plain sentence and no rows are served.
+    """
+    if not serves_history(state):
+        return
+    from dms_executor.ml_studio import read_dates
+
+    declared = state.forecast_declared
+    month = str(declared["month_column"])
+    span, why = read_dates(str(getattr(state, "space_id", "") or ""), str(state.sql or ""), month)
+    if why or not months_in_table(state.rows or [], month, span):
+        state.forecast_declared = None
+        _DECLARED.set(None)
+
+
 def refused(state: Any) -> bool:
     """The model said future months, and the rows that came back are no declared history."""
     if not enabled():

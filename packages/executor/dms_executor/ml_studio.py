@@ -550,7 +550,23 @@ def read_dates(space_id: str, sql: str, month_column: str) -> tuple[dict[str, An
     if None in days:
         # The column holds months only: no day, so no part month can be found.
         days = [None, None]
-    return {"column": column, "sql": span_sql, "first_day": days[0], "last_day": days[1]}, None
+        first, last = row.get("first_cell"), row.get("last_cell")
+    return {
+        "column": column,
+        "sql": span_sql,
+        "first_day": days[0],
+        "last_day": days[1],
+        "first_month": _month_label(first),
+        "last_month": _month_label(last),
+    }, None
+
+
+def _month_label(value: Any) -> str | None:
+    """A date or ``YYYY-MM`` text cell as ``YYYY-MM``, or None when it is neither."""
+    from dms_executor.ml_forecast_script import year_month
+
+    ym = year_month(value) if value is not None else None
+    return f"{ym[0]:04d}-{ym[1]:02d}" if ym else None
 
 
 def _iso_day(value: Any) -> str | None:
@@ -614,6 +630,8 @@ def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
             exp.alias_(exp.Max(this=dated.copy()), "last_day"),
             exp.alias_(exp.Count(this=dated.copy()), "dated_rows"),
             exp.alias_(exp.Count(this=column.copy()), "valued_rows"),
+            exp.alias_(exp.Min(this=column.copy()), "first_cell"),
+            exp.alias_(exp.Max(this=column.copy()), "last_cell"),
         ],
     )
     for key in ("group", "having", "order", "limit", "offset", "qualify", "distinct", "with"):

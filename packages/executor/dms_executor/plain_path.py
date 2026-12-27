@@ -418,6 +418,9 @@ def run_plain(
                 # The model has not seen what the remembered statement was refused for.
                 state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
+        if state.rows:
+            # A declared history's months must be months the table holds.
+            forecast_ask.check_table_dates(state)
         if state.rows and forecast_ask.serves_history(state):
             # A declared forecast's history: the server words it, the model is not asked.
             forecast_ask.write_history_answer(state)
