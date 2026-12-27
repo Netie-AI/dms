@@ -15,6 +15,7 @@ from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
 from dms_core.skills.runner import enabled as skill_runner_enabled
+from dms_core.slides import enabled as slides_enabled
 from fastapi import APIRouter
 
 from dms_api.routes import catalog, feedback, suite
@@ -54,4 +55,5 @@ def read_features() -> dict[str, bool]:
         "estate_catalog": catalog.enabled(),
         # APP-SWITCHER-01: on when DMS_SUITE_FILE names a file, not by the digit 1.
         "suite": suite.enabled(),
+        "slides": slides_enabled(),
     }

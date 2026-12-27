@@ -207,6 +207,13 @@ def _by_deck(request: Request, _body: dict[str, Any]) -> tuple[str, str] | None:
     return None if held is None else (str(held.get("space_id") or ""), str(held.get("maker") or ""))
 
 
+def _by_slides(request: Request, _body: dict[str, Any]) -> tuple[str, str] | None:
+    from dms_core.slides import load
+
+    held = load(_path(request, "run_id"))
+    return None if held is None else (str(held.get("space_id") or ""), str(held.get("maker") or ""))
+
+
 def _by_answers(_request: Request, body: dict[str, Any]) -> str | None:
     """The one Space every posted answer names. A document does not mix Spaces."""
     answers = body.get("answers")
@@ -304,6 +311,7 @@ _NO_SPACE_ON_ID = _closed("the id carries no Space yet")
 _SESSION, _SESSION_CHANGE = _draft(_by_session, "session_missing")
 _APP, _APP_CHANGE = _draft(_by_app, "app_missing")
 _DOC_RUN, _DOC_RUN_CHANGE = _draft(_by_doc_run, "run_not_found")
+_SLIDES, _SLIDES_CHANGE = _draft(_by_slides, "run_not_found")
 _DOCUMENT, _DOCUMENT_CHANGE = _draft(_by_document("document_id"), "document_unknown")
 _ENVELOPE, _ENVELOPE_CHANGE = _draft(_by_document("envelope_id"), "envelope_unknown")
 _SHARED, _SHARED_CHANGE = _draft(_by_document("disclosure_id"), "disclosure_unknown")
@@ -544,6 +552,9 @@ RULES: dict[str, Rule] = {
     ),
     "create_docs.create_docs_generate": _DOC_RUN_CHANGE,
     "create_docs.create_docs_edit": _DOC_RUN_CHANGE,
+    "slides.start_slides": SPACE,
+    "slides.change_slides": _SLIDES_CHANGE,
+    "slides.slides_file": _SLIDES,
     "studio_workflows.recommend_actions": SPACE,
     "studio_workflows.create_docs_runs": SPACE,
     "studio_workflows.download_deck": _found(_by_deck, "run_not_found"),

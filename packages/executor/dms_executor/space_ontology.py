@@ -1464,6 +1464,16 @@ def _count_outside_subquery(node: exp.Expression) -> bool:
     return False
 
 
+def _is_scalar_query(node: exp.Expression) -> bool:
+    """True when ``node`` is or wraps a scalar SELECT (Subquery or bare paren)."""
+    if node.find(exp.Subquery) is not None:
+        return True
+    cur: exp.Expression | None = node
+    while isinstance(cur, exp.Paren):
+        cur = cur.this
+    return isinstance(cur, exp.Select)
+
+
 def _times_outer_count(root: exp.Expression) -> bool:
     """A scalar subquery multiplied by the outer row count. One wrong figure.
 
@@ -1475,9 +1485,70 @@ def _times_outer_count(root: exp.Expression) -> bool:
         left, right = mul.this, mul.expression
         if not isinstance(left, exp.Expression) or not isinstance(right, exp.Expression):
             continue
-        if left.find(exp.Subquery) is not None and _count_outside_subquery(right):
+        if _is_scalar_query(left) and _count_outside_subquery(right):
             return True
-        if right.find(exp.Subquery) is not None and _count_outside_subquery(left):
+        if _is_scalar_query(right) and _count_outside_subquery(left):
+            return True
+    return False
+
+
+def _fromless_select(node: exp.Expression) -> exp.Select | None:
+    """Outermost FROM-less Select wrapping a WHERE conjunct, else None."""
+    cur: exp.Expression | None = node
+    while isinstance(cur, (exp.Paren, exp.Subquery, exp.Not, exp.Alias)):
+        nxt = cur.this
+        if nxt is None:
+            return None
+        cur = nxt
+    if isinstance(cur, exp.Select) and not (cur.args.get("from") or cur.args.get("from_")):
+        return cur
+    return None
+
+
+def _in_query(node: exp.Expression) -> exp.Expression | None:
+    """The subquery of ``col IN (SELECT ...)``, else None (a value list is not one)."""
+    if not isinstance(node, exp.In):
+        return None
+    q = node.args.get("query")
+    if isinstance(q, exp.Expression):
+        return q
+    exprs = list(node.expressions or [])
+    if len(exprs) != 1 or not isinstance(exprs[0], exp.Expression):
+        return None
+    inner: exp.Expression = exprs[0]
+    probe = inner
+    while isinstance(probe, (exp.Paren, exp.Subquery)):
+        probe = probe.this
+    if isinstance(probe, exp.Query):
+        return inner
+    return None
+
+
+def _in_projected_column(q: exp.Expression) -> str | None:
+    inner: exp.Expression = q
+    while isinstance(inner, (exp.Paren, exp.Subquery)):
+        inner = inner.this
+    if not isinstance(inner, exp.Select) or len(inner.expressions) != 1:
+        return None
+    proj = inner.expressions[0]
+    if isinstance(proj, exp.Alias):
+        proj = proj.this
+    return proj.name.lower() if isinstance(proj, exp.Column) else None
+
+
+def _mismatched_in_subquery(root: exp.Expression) -> bool:
+    """``col_a IN (SELECT col_b ...)`` with different column names. One wrong figure.
+
+    ``location_id IN (SELECT cctv_camera_id FROM locations)`` compares two ID
+    columns that are not the same key and can serve 0 for a true 5. A matching
+    key (same column name) is not this shape. ``IN (1, 2)`` is not a subquery.
+    """
+    for node in root.find_all(exp.In):
+        q = _in_query(node)
+        if q is None or not isinstance(node.this, exp.Column):
+            continue
+        proj = _in_projected_column(q)
+        if proj is not None and proj != node.this.name.lower():
             return True
     return False
 
@@ -1586,9 +1657,15 @@ def _one_base_read(root: exp.Expression) -> bool:
     A scalar subquery that reads the same CTE, a one-row constant beside the
     table, and ``WITH RECURSIVE`` that never names itself are this shape.
     A CTE joined to itself, a second multi-row FROM item, a self-referential
-    CTE, a set operation, or a scalar total multiplied by ``COUNT(*)`` is not.
+    CTE, a set operation, a scalar total multiplied by ``COUNT(*)``, or
+    ``col_a IN (SELECT col_b ...)`` with different column names is not.
     """
-    if root.find(*_SET_OPS) or _recursive_self(root) or _times_outer_count(root):
+    if (
+        root.find(*_SET_OPS)
+        or _recursive_self(root)
+        or _times_outer_count(root)
+        or _mismatched_in_subquery(root)
+    ):
         return False
     bases = _one_base_tables(root)
     return bases is not None and len(bases) == 1
@@ -2033,7 +2110,10 @@ class _JoinRule:
       predicate (``SUM(CASE WHEN d.name = 'North' ...)``) is not;
     * WHERE may hold only these subqueries, each over ONE table with no
       grouping or nesting: ``[NOT] EXISTS`` correlated only by verified-link
-      equalities; ``col IN (SELECT col ...)`` uncorrelated on a verified link;
+      equalities (every ``EXISTS`` anywhere in WHERE, including inside
+      CASE / AND / OR / IS / COALESCE / nested FROM-less SELECT, with no
+      verified-link tie is ``uncorrelated_subquery``);
+      ``col IN (SELECT col ...)`` uncorrelated on a verified link;
       ``col <op> (SELECT AGG(same col) ...)`` uncorrelated.
 
     Anything else refuses. Some correct SQL refuses too (``SELECT DISTINCT``
@@ -2202,36 +2282,57 @@ class _JoinRule:
                 raise _Refuse("correlated_subquery")
 
     def where_subquery(self, c: exp.Expression, root: Scope) -> exp.Select:
-        body = c.this if isinstance(c, exp.Not) else c
-        if isinstance(body, exp.Exists):
-            sub, inner = self._simple_inner(body.this)
-            if sub.find(exp.AggFunc):
-                raise _Refuse("subquery_shape")
-            inner_node = (id(inner), next(iter(_sources(inner))))
-            for proj in sub.expressions:
-                for col in proj.find_all(exp.Column):
-                    if self.col(col, inner)[0] != inner_node:
+        exists_nodes = list(c.find_all(exp.Exists))
+        if exists_nodes:
+            wrapper = _fromless_select(c)
+            last: exp.Select | None = None
+            for body in exists_nodes:
+                inner_sel = _inner_select(body.this)
+                if inner_sel is None:
+                    raise _Refuse("subquery_shape")
+                if not (inner_sel.args.get("from") or inner_sel.args.get("from_")):
+                    # EXISTS (SELECT 1) is one constant TRUE: it filters nothing.
+                    raise _Refuse("uncorrelated_subquery")
+                sub, inner = self._simple_inner(body.this)
+                if sub.find(exp.AggFunc):
+                    raise _Refuse("subquery_shape")
+                inner_node = (id(inner), next(iter(_sources(inner))))
+                for proj in sub.expressions:
+                    for col in proj.find_all(exp.Column):
+                        if self.col(col, inner)[0] != inner_node:
+                            raise _Refuse("correlated_subquery")
+                where = sub.args.get("where")
+                linked = False
+                for conj in _conjuncts(where.this if where is not None else None):
+                    owners = [self.col(x, inner) for x in conj.find_all(exp.Column)]
+                    nodes = {o[0] for o in owners}
+                    if nodes <= {inner_node}:
+                        continue
+                    if (
+                        len(nodes) != 2
+                        or inner_node not in nodes
+                        or not isinstance(conj, exp.EQ)
+                        or not isinstance(conj.this, exp.Column)
+                        or not isinstance(conj.expression, exp.Column)
+                    ):
                         raise _Refuse("correlated_subquery")
-            where = sub.args.get("where")
-            for conj in _conjuncts(where.this if where is not None else None):
-                owners = [self.col(x, inner) for x in conj.find_all(exp.Column)]
-                nodes = {o[0] for o in owners}
-                if nodes <= {inner_node}:
-                    continue
-                if (
-                    len(nodes) != 2
-                    or inner_node not in nodes
-                    or not isinstance(conj, exp.EQ)
-                    or not isinstance(conj.this, exp.Column)
-                    or not isinstance(conj.expression, exp.Column)
-                ):
-                    raise _Refuse("correlated_subquery")
-                (_na, ra), (_nb, rb) = self.col(conj.this, inner), self.col(conj.expression, inner)
-                self.link_for({(ra[0], ra[1], rb[0], rb[1])})
-            return sub
-        if isinstance(c, exp.In) and c.args.get("query") is not None:
+                    (_na, ra), (_nb, rb) = self.col(conj.this, inner), self.col(
+                        conj.expression, inner
+                    )
+                    self.link_for({(ra[0], ra[1], rb[0], rb[1])})
+                    linked = True
+                if not linked:
+                    # Not tied to the outer row by a verified link, the EXISTS is one
+                    # constant TRUE or FALSE: it filters nothing, and the second table
+                    # it reads answers for a relationship no link proves.
+                    raise _Refuse("uncorrelated_subquery")
+                last = sub
+            assert last is not None
+            return wrapper if wrapper is not None else last
+        in_q = _in_query(c) if isinstance(c, exp.In) else None
+        if in_q is not None:
             left = c.this
-            sub, inner = self._simple_inner(c.args["query"])
+            sub, inner = self._simple_inner(in_q)
             self._uncorrelated(sub, inner)
             if not isinstance(left, exp.Column) or len(sub.expressions) != 1:
                 raise _Refuse("subquery_shape")
@@ -2266,6 +2367,12 @@ class _JoinRule:
             if not isinstance(t.this, exp.Identifier):
                 # query('...'), read_csv(...): a table function can hide any join.
                 raise _Refuse("table_function")
+        # Constant UNNEST/VALUES/GENERATE_SERIES beside a table repeats that
+        # table's rows (JOIN-HOLE-01: a joined listing served 6 for a true 3).
+        # One-table UNNEST(column) is not that. One-read checks it before
+        # returning; the join path checks it after CTE so
+        # ``WITH r AS (VALUES ...)`` stays ``cte_over_join``.
+        why = row_source_why(root_expr)
         # One physical table is not one read. A CTE self-join names that table
         # once and joins the CTE to itself; it takes these same checks.
         # A scalar reread and a one-row constant are not joins. Nor is a one-row
@@ -2273,7 +2380,13 @@ class _JoinRule:
         # still proves every SELECT has one multi-row source over one base table.
         inside = _one_row_selects(root_expr)
         counted = [t for t in tables if not _within(t, inside)]
-        if len(counted) <= 1 and _one_base_read(root_expr):
+        if (
+            len(counted) <= 1
+            and _one_base_read(root_expr)
+            and root_expr.find(exp.Exists) is None
+        ):
+            if why:
+                raise _Refuse(why)
             return
         # UNION ALL SELECT 0 changes the rows and can be wrong. Show the SQL.
         if len(tables) <= 1 and _rowset_reconfirm(root_expr):
@@ -2298,6 +2411,8 @@ class _JoinRule:
             re_scopes = traverse_scope(inlined)
             _JoinRule(self.onto, self.violations, self.columns_of, re_scopes).check(inlined)
             return
+        if why:
+            raise _Refuse(why)
         root = self.scope_of.get(id(root_expr))
         if root is None:
             raise _Refuse("scope")
@@ -2457,6 +2572,24 @@ class _JoinRule:
                     ra = _real(root, na[1], ca, self.columns_of)
                     rb = _real(root, nb[1], cb, self.columns_of)
                     spelled.append((na, ra, nb, rb))
+                for node in {item[0] for item in spelled} | {item[2] for item in spelled}:
+                    shape = self.shape(node)
+                    if shape is None or shape.kind != "grouped":
+                        continue
+                    joined_real = set()
+                    for na, ra, nb, rb in spelled:
+                        if na == node:
+                            joined_real.add(ra[1])
+                        if nb == node:
+                            joined_real.add(rb[1])
+                    unique = {k for k in self.keys.get(shape.base, set()) if k}
+                    if unique and unique <= joined_real:
+                        continue
+                    raise _Refuse(
+                        "grouped_join_not_on_key "
+                        f"({self.label(node, root)} is grouped; "
+                        "join on every grouping key)"
+                    )
                 link = self.link_for({(ra[0], ra[1], rb[0], rb[1]) for _na, ra, _nb, rb in spelled})
                 na, ra, nb, rb = spelled[0]
                 parent, child = (na, nb) if ra[0] == link.to_object.lower() else (nb, na)
@@ -2509,8 +2642,13 @@ class _JoinRule:
         cur: exp.Expression = col
         parent = col.parent
         while parent is not None and parent is not select:
-            if isinstance(parent, (exp.Predicate, exp.Group, exp.Order, exp.Ordered)):
+            if isinstance(parent, (exp.Predicate, exp.Group)):
                 return True
+            # ORDER BY is safe only as the statement's own ordering (the walk
+            # reaches the SELECT) or a window's. Inside an aggregate,
+            # COUNT(d.name ORDER BY s.name), sqlglot wraps the argument in
+            # exp.Order, so treating Order as immediately safe skipped the fan
+            # trap and served 4 for a true 2 (JOIN-HOLE-01 verifier).
             if isinstance(parent, (exp.Min, exp.Max)):
                 # DuckDB min(x, n) / max(x, n) return a list: not idempotent.
                 return not parent.expressions
@@ -2535,6 +2673,8 @@ class _JoinRule:
                     exp.Alias,
                     exp.Paren,
                     exp.Tuple,
+                    exp.Order,
+                    exp.Ordered,
                     exp.Coalesce,
                     exp.Nullif,
                     exp.Binary,
@@ -2596,6 +2736,64 @@ class _JoinRule:
             )
 
 
+def _unwrap_payload(node: exp.Expression) -> exp.Expression:
+    cur: exp.Expression = node
+    while isinstance(cur, (exp.Paren, exp.Alias)) and cur.this is not None:
+        cur = cur.this
+    return cur
+
+
+def _expands_table_column(node: exp.Expression) -> bool:
+    """True for UNNEST/EXPLODE of a column, including LATERAL UNNEST(col)."""
+    if isinstance(node, exp.Lateral) and isinstance(node.this, exp.Expression):
+        return _expands_table_column(node.this)
+    if not isinstance(node, (exp.Unnest, exp.Explode)):
+        return False
+    parts: list[exp.Expression] = []
+    if node.this is not None:
+        parts.append(node.this)
+    parts.extend(node.expressions or [])
+    return bool(parts) and all(isinstance(_unwrap_payload(p), exp.Column) for p in parts)
+
+
+def row_source_why(root_expr: exp.Expression) -> str | None:
+    """Why a statement may add rows no table holds, or None.
+
+    VALUES, UNNEST of a constant, GENERATE_SERIES/RANGE and LATERAL that is
+    not UNNEST(column) are rows from no table. A generator that is the whole
+    query (``SELECT UNNEST([1, 2])``, ``FROM generate_series(1, 2)``) does not
+    multiply another table's rows. Beside a stored table it does:
+    ``SELECT s.name, UNNEST([1, 2]) FROM schools s JOIN districts d`` served 6
+    for a true 3 (JOIN-HOLE-01 verifier).
+
+    One-table ``UNNEST(column)`` expands a column that table already holds
+    (``SELECT name, UNNEST(tags) FROM schools``) and is not this. The same
+    UDTF beside two stored tables still is: the join's rows repeat.
+    """
+    gens = list(root_expr.find_all(exp.UDTF))
+    series = list(root_expr.find_all(exp.GenerateSeries))
+    if not gens and not series:
+        return None
+    cte_names = {
+        str(cte.alias_or_name).lower()
+        for cte in root_expr.find_all(exp.CTE)
+        if cte.alias_or_name
+    }
+    stored = [
+        t
+        for t in root_expr.find_all(exp.Table)
+        if isinstance(t.this, exp.Identifier)
+        and (t.db or t.catalog or t.name.lower() not in cte_names)
+    ]
+    if not stored:
+        return None
+    if series or len(stored) > 1:
+        return "row_generator"
+    if all(_expands_table_column(g) for g in gens):
+        return None
+    return "row_generator"
+
+
 def _ancestors(node: exp.Expression) -> list[exp.Expression]:
     out: list[exp.Expression] = []
     parent = node.parent
@@ -2635,6 +2833,9 @@ def unverified_join_reason(
     if len(roots) != 1:
         return f"{REASON_UNVERIFIED_JOIN}:statements"
     root = roots[0]
+    from dms_executor.sql_parse import rewrite_duckdb_table_form
+
+    rewrite_duckdb_table_form(root)
     try:
         scopes = traverse_scope(root)
     except Exception:  # noqa: BLE001

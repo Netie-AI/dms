@@ -95,6 +95,13 @@ python scripts\create_deck_engine_e2e.py --live --out out\create-deck-live
 DeepSeek: by the 2026-08-22 decision DMS model calls never reach DeepSeek. Do not add it to a role
 list that DMS uses.
 
+## Slides from a chat (`DMS_SLIDES`)
+
+`dms_core.slides` uses the same engine and the same judge, and one more route: `POST /preview`, which
+returns the check report and a picture of every slide. Order of work: collect (SQL runs again), compose
+(no model), preview, then the design turn. Requires `DMS_SLIDES=1`, `DMS_CREATE_DECK_ENGINE=1` and
+`DECK_ENGINE_URL`. The in-repo engine (`scripts/run_deck_engine.py`) has no `/preview`.
+
 ## Known gaps
 
 - The shared Create judge (`create_generator._NUM`) treats CJK as word characters, so a figure glued

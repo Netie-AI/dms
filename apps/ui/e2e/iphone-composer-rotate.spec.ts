@@ -133,21 +133,23 @@ test("the cap is reached: a very long draft at 320 wide is exactly 148px tall an
   expect(s.clipped, "past the cap the text scrolls inside the box").toBe(true);
 });
 
-test("at lg the composer is the person's: a dragged height survives a resize, and widening from a phone leaves no inline height", async ({ page }) => {
+test("at lg the composer grows with its text and goes back to one line when it is empty", async ({ page }) => {
   await open(page, "cream");
   await page.setViewportSize({ width: 1280, height: 800 });
-  const box = page.getByPlaceholder(/Ask/);
-  await box.fill(DRAFT);
-  await box.evaluate((el: HTMLTextAreaElement) => (el.style.height = "200px"));
-  await page.setViewportSize({ width: 1100, height: 800 });
   await settle(page);
-  expect(await box.evaluate((el: HTMLTextAreaElement) => el.style.height), "resize-y drag lost").toBe("200px");
+  const box = page.getByPlaceholder(/Ask/);
+  const one = (await read(page)).h;
+  await box.fill(DRAFT.repeat(2));
+  const grown = await read(page);
+  expect(grown.clipped).toBe(false);
+  expect(grown.h).toBeGreaterThan(one);
   await page.setViewportSize(PORTRAIT);
   await settle(page);
-  expect(await box.evaluate((el: HTMLTextAreaElement) => el.style.height)).not.toBe("");
+  await box.fill("");
   await page.setViewportSize({ width: 1280, height: 800 });
   await settle(page);
   expect(await box.evaluate((el: HTMLTextAreaElement) => el.style.height), "phone height left at lg").toBe("");
+  expect((await read(page)).h).toBe(one);
 });
 
 test("a rotation does not move focus or lose the caret", async ({ page }) => {

@@ -35,6 +35,14 @@ const HEX = /#[0-9a-fA-F]{3,8}\b/g;
 const RGB = /\b(?:rgba?|hsla?)\([^)]*\)/g;
 const NAMED = /:\s*[^;{}]*(?<![\w-])(white|black|red|green|blue|gray|grey|silver|navy|teal|orange|yellow|purple|pink)\b/g;
 
+/** Colours that are not the app's own: what is beside a deck that fills the screen, and the swatch of each look a deck can have. */
+const OF_A_DECK: Record<string, Set<string>> = {
+  "src/components/slides/slides.css": new Set(["#000"]),
+  "src/components/slides/SlidesStudio.tsx": new Set([
+    "#ffffff", "#12a184", "#f4f6f8", "#123a63", "#f7f2ea", "#b4472e", "#e1251b", "#101614", "#35d0a5",
+  ]),
+};
+
 function norm(colour: string): string {
   return colour.toLowerCase().replace(/\s+/g, " ").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
 }
@@ -95,7 +103,7 @@ export function cssProblems(file: string, css: string): string[] {
   const plain = stripComments(css);
   if (!tokens) {
     for (const c of [...(plain.match(HEX) ?? []), ...(plain.match(RGB) ?? [])]) {
-      if (!colours.has(norm(c))) bad.push(`${where}: colour ${c} is not a Crew token`);
+      if (!colours.has(norm(c)) && !OF_A_DECK[where]?.has(norm(c))) bad.push(`${where}: colour ${c} is not a Crew token`);
     }
     for (const m of plain.matchAll(NAMED)) bad.push(`${where}: named colour ${m[1]}`);
   }
@@ -146,7 +154,7 @@ export function codeProblems(file: string, code: string): string[] {
   if (/(?<![\w-])italic(?![\w-])/.test(code.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, ""))) bad.push(`${where}: italic`);
   const colours = allowedColours();
   for (const m of code.matchAll(/\[(#[0-9a-fA-F]{3,8})\]|["'`](#[0-9a-fA-F]{3,8})["'`]/g)) {
-    if (!colours.has(norm(m[1] ?? m[2]))) bad.push(`${where}: colour ${m[0]}`);
+    if (!colours.has(norm(m[1] ?? m[2])) && !OF_A_DECK[where]?.has(norm(m[1] ?? m[2]))) bad.push(`${where}: colour ${m[0]}`);
   }
   for (const m of code.matchAll(/(?<![\w-])(?:[a-z0-9]+:)*(bg-gradient-[a-z-]+|gradient\()/g)) bad.push(`${where}: ${m[1]}`);
   for (const m of code.matchAll(/(?<=["'`\s])(?:[a-z0-9]+:)*shadow(-(?:sm|md|lg|xl|2xl|inner))?(?=["'`\s])/g)) {

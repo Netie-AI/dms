@@ -538,6 +538,9 @@ def execute_sql(
     real_as_of = sql_has_reserved_as_of(sql)
     if product and real_as_of:
         raise ReservedParamError(RESERVED_PARAM_AS_OF)
+    from dms_executor.sql_loop import align_star_union_sql
+
+    sql = align_star_union_sql(sql, SERVING_DIALECT)
     con = connect_readonly(path)
     try:
         before, before_tz = _read_con_clock(con)

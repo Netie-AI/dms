@@ -3015,6 +3015,23 @@ def execute_space_sql(
     return _run_validated(validate_space_sql(sql, catalog), catalog)
 
 
+def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecutionResult:
+    """Run the SQL that an answer showed once more, the way that answer ran.
+
+    ``sql_used`` is always in the serving dialect. In a MySQL Space the model wrote MySQL, so the
+    text goes back to MySQL first: read as it is, its "type" would be a text there, and read as
+    the serving dialect, a GROUP BY that only MySQL allows is refused.
+    """
+    if _read_dialect(catalog) != mysql_dialect.MYSQL:
+        return execute_space_sql(sql, catalog)
+    try:
+        back = sqlglot.transpile(sql, read=SERVING_DIALECT, write=mysql_dialect.MYSQL)
+        return execute_space_sql("; ".join(back), catalog)
+    except (InplaceQueryError, sqlglot.errors.SqlglotError):
+        plan = {**catalog["mysql_dialect"], "read": SERVING_DIALECT}
+        return execute_space_sql(sql, {**catalog, "mysql_dialect": plan})
+
+
 def _run_validated(
     qualified_tree: exp.Expression, catalog: Mapping[str, Any]
 ) -> InplaceExecutionResult:
@@ -3120,7 +3137,9 @@ def _run_validated(
         con = open_lake(Path(wh))
         try:
             with _statement_limit(con):
-                cur = con.execute(normalized_sql)
+                from dms_executor.sql_loop import align_star_union_sql
+
+                cur = con.execute(align_star_union_sql(normalized_sql))
                 cols = distinct_names([str(d[0]) for d in (cur.description or [])])
                 raw_rows = cur.fetchmany(FETCH_CAP + 1)
                 if len(raw_rows) > FETCH_CAP:
@@ -3384,7 +3403,9 @@ def _run_validated(
                 )
 
         mem.execute("SET enable_external_access = false")
-        final_sql = work_tree.sql(dialect=SERVING_DIALECT)
+        from dms_executor.sql_loop import align_star_union_sql
+
+        final_sql = align_star_union_sql(work_tree.sql(dialect=SERVING_DIALECT))
         with _statement_limit(mem):
             cur = mem.execute(final_sql)
             cols = distinct_names([str(d[0]) for d in (cur.description or [])])

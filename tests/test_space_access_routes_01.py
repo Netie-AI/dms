@@ -85,6 +85,8 @@ def app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
     # Switches the search above cannot see: settings fields, and a name ending in PATH.
     for name in ("DMS_FORECAST_PATH", "DMS_MCP", "DMS_MCP_V2", "DMS_CONNECT_API"):
         patch.setenv(name, "1")
+    # Slides are mounted only where a deck engine is named.
+    patch.setenv("DECK_ENGINE_URL", "http://127.0.0.1:1")
     patch.delenv("DATABASE_URL", raising=False)
     patch.delenv("DMS_TENANT_ID", raising=False)
     patch.setenv("DMS_ACTOR_USER_ID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")

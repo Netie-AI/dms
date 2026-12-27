@@ -1580,6 +1580,9 @@ def repeated_input_reason(
     verified many-to-one join in ``sql``, so a trip may read Place as its origin and again
     as its destination. Empty, which is every other caller, changes nothing.
     """
+    from dms_executor.sql_loop import align_star_union_sql
+
+    sql = align_star_union_sql(sql, dialect or SERVING_DIALECT)
     try:
         # The statement runs on the serving engine: no dialect means its dialect.
         roots = [r for r in sqlglot.parse(sql, read=dialect or SERVING_DIALECT) if r is not None]

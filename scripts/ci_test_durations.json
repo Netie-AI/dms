@@ -650,6 +650,7 @@
   "tests/test_ui_chip_typo_01.py": 1.1,
   "tests/test_unanswerable_1088.py": 9.3,
   "tests/test_unicode_ident.py": 3.7,
+  "tests/test_union_all_column_order_01.py": 6.0,
   "tests/test_universal_connectors_nl113.py": 2.9,
   "tests/test_unseen_filter_shapes_876.py": 64.4,
   "tests/test_upload_mixed_types_01.py": 5.3,
