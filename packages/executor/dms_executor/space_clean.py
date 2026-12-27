@@ -62,6 +62,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from dms_core.pii import column_is_pii
 from dms_core.pipelines import PromoteReceipt
 
 from dms_executor.demo_warehouse import connect_file, connect_serving, warehouse_path
@@ -195,7 +196,8 @@ PROBLEMS: dict[str, tuple[str, str]] = {
 
 
 def enabled() -> bool:
-    return os.environ.get(FLAG, "").strip() == "1"
+    """The exact digit 1. ``" 1"``, ``true`` and ``on`` stay off."""
+    return os.environ.get(FLAG, "") == "1"
 
 
 class CleanProblem(Exception):
@@ -279,11 +281,7 @@ def _stripped(col: str) -> str:
 
 def _number(col: str) -> str:
     """The number a text value holds, or NULL. Commas only in thousands places."""
-    s = _stripped(col)
-    return (
-        f"CASE WHEN regexp_matches({s}, '^[+-]?([0-9]{{1,3}}(,[0-9]{{3}})+|[0-9]+)(\\.[0-9]+)?$') "
-        f"THEN TRY_CAST(replace({s}, ',', '') AS DECIMAL(38,{MAX_SCALE})) END"
-    )
+    return _number_of(_stripped(col))
 
 
 _SLASH = "'^[0-9]{1,2}[/.-][0-9]{1,2}[/.-][0-9]{4}$'"
@@ -374,61 +372,100 @@ def _count(con: Any, rel: str) -> int:
     return int(row[0]) if row else 0
 
 
-def _text_metrics(c: str) -> list[tuple[str, str]]:
-    num = _number(c)
-    t = f"trim({c})"
-    filled = f"{t} <> ''"
-    iso = f"TRY_CAST({t} AS DATE)"
-    slash = f"regexp_matches({t}, {_SLASH})"
-    first = f"TRY_CAST(regexp_extract({t}, '^([0-9]{{1,2}})', 1) AS INTEGER)"
-    second = f"TRY_CAST(regexp_extract({t}, '^[0-9]{{1,2}}[/.-]([0-9]{{1,2}})', 1) AS INTEGER)"
+def _number_of(s: str, target: str = "DOUBLE") -> str:
+    """The number in a value already trimmed and stripped of its currency mark.
+
+    The look reads through DOUBLE: it only asks "is this a number, is it below
+    0", and a DECIMAL(38, s) cast is many times slower. Apply casts to the exact
+    type the column needs.
+    """
+    return (
+        f"CASE WHEN regexp_matches({s}, '^[+-]?([0-9]{{1,3}}(,[0-9]{{3}})+|[0-9]+)(\\.[0-9]+)?$') "
+        f"THEN TRY_CAST(replace({s}, ',', '') AS {target}) END"
+    )
+
+
+Metrics = tuple[list[str], list[str], list[tuple[str, str]]]
+
+
+def _text_metrics(c: str, a: str) -> Metrics:
+    """(first level, second level, aggregates) of one text column.
+
+    Each derived value is written once, in a nested select, and named ``a_*``.
+    Inlined (an alias is inlined too), the number reading appeared a dozen
+    times per column, and a statement over 32 columns took seconds to plan.
+    """
+    v, t, s, n, d, sl, f1, f2, lw = (
+        f"{a}_{k}" for k in ("v", "t", "s", "n", "d", "sl", "f1", "f2", "lw")
+    )
+    first = [
+        f"{c} AS {v}",
+        f"trim({c}) AS {t}",
+        f"{_stripped(c)} AS {s}",
+    ]
+    second = [
+        v,
+        t,
+        f"{_number_of(s)} AS {n}",
+        f"TRY_CAST({t} AS DATE) AS {d}",
+        f"regexp_matches({t}, {_SLASH}) AS {sl}",
+        f"CASE WHEN regexp_matches({t}, {_SLASH}) THEN "
+        f"TRY_CAST(regexp_extract({t}, '^([0-9]{{1,2}})', 1) AS INTEGER) END AS {f1}",
+        f"CASE WHEN regexp_matches({t}, {_SLASH}) THEN "
+        f"TRY_CAST(regexp_extract({t}, '^[0-9]{{1,2}}[/.-]([0-9]{{1,2}})', 1) AS INTEGER) END AS {f2}",
+        f"lower({t}) AS {lw}",
+    ]
     words = ", ".join(_lit(w) for w in CANCELLED_WORDS)
-    padded = f"{filled} AND {c} <> {t}"
-    return [
-        ("blank", f"count_if({c} IS NULL OR {t} = '')"),
+    filled = f"{t} <> ''"
+    padded = f"{filled} AND {v} <> {t}"
+    bad = _impossible_date(d)
+    both = f"{sl} AND {f1} <= 12 AND {f2} <= 12 AND {f1} <> {f2}"
+    return first, second, [
+        ("blank", f"count_if({v} IS NULL OR {t} = '')"),
         ("filled", f"count_if({filled})"),
         ("padded", f"count_if({padded})"),
-        ("padded_ex", f"min({c}) FILTER (WHERE {padded})"),
-        ("num", f"count_if({filled} AND {num} IS NOT NULL)"),
+        ("padded_ex", f"min({v}) FILTER (WHERE {padded})"),
+        ("num", f"count_if({filled} AND {n} IS NOT NULL)"),
         # A value with a currency mark or a comma shows the fix best; a plain one otherwise.
-        ("num_ex", f"min({t}) FILTER (WHERE {num} IS NOT NULL AND NOT regexp_matches({t}, '^[+-]?[0-9]+$'))"),
-        ("num_any_ex", f"min({t}) FILTER (WHERE {num} IS NOT NULL)"),
+        ("num_ex", f"min({t}) FILTER (WHERE {n} IS NOT NULL AND NOT regexp_matches({t}, '^[+-]?[0-9]+$'))"),
+        ("num_any_ex", f"min({t}) FILTER (WHERE {n} IS NOT NULL)"),
         ("lead0", f"count_if(regexp_matches({t}, '^[+-]?0[0-9]'))"),
-        ("neg", f"count_if({num} < 0)"),
-        ("neg_ex", f"min({t}) FILTER (WHERE {num} < 0)"),
-        ("iso", f"count_if({filled} AND {iso} IS NOT NULL)"),
-        ("iso_ex", f"min({t}) FILTER (WHERE {iso} IS NOT NULL AND NOT {_impossible_date(iso)})"),
-        ("iso_bad", f"count_if({_impossible_date(iso)})"),
-        ("iso_bad_ex", f"min({t}) FILTER (WHERE {_impossible_date(iso)})"),
-        ("slash", f"count_if({slash})"),
-        ("day_only", f"count_if({slash} AND {first} > 12)"),
-        ("month_only", f"count_if({slash} AND {second} > 12)"),
-        ("both_ex", f"min({t}) FILTER (WHERE {slash} AND {first} <= 12 AND {second} <= 12 AND {first} <> {second})"),
-        ("slash_ex", f"min({t}) FILTER (WHERE {slash})"),
-        ("cancel", f"count_if(lower({t}) IN ({words}))"),
-        ("cancel_ex", f"min({t}) FILTER (WHERE lower({t}) IN ({words}))"),
-        ("maxlen", f"max(length({c}))"),
+        ("neg", f"count_if({n} < 0)"),
+        ("neg_ex", f"min({t}) FILTER (WHERE {n} < 0)"),
+        ("iso", f"count_if({filled} AND {d} IS NOT NULL)"),
+        ("iso_ex", f"min({t}) FILTER (WHERE {d} IS NOT NULL AND NOT {bad})"),
+        ("iso_bad", f"count_if({bad})"),
+        ("iso_bad_ex", f"min({t}) FILTER (WHERE {bad})"),
+        ("slash", f"count_if({sl})"),
+        ("day_only", f"count_if({sl} AND {f1} > 12)"),
+        ("month_only", f"count_if({sl} AND {f2} > 12)"),
+        ("both_ex", f"min({t}) FILTER (WHERE {both})"),
+        ("slash_ex", f"min({t}) FILTER (WHERE {sl})"),
+        ("cancel", f"count_if({lw} IN ({words}))"),
+        ("cancel_ex", f"min({t}) FILTER (WHERE {lw} IN ({words}))"),
+        ("maxlen", f"max(length({v}))"),
     ]
 
 
-def _value_metrics(col: Column, c: str) -> list[tuple[str, str]]:
+def _value_metrics(col: Column, c: str, a: str) -> Metrics:
     if col.family == "text":
-        return _text_metrics(c)
-    out = [("blank", f"count_if({c} IS NULL)"), ("filled", f"count_if({c} IS NOT NULL)")]
+        return _text_metrics(c, a)
+    v = f"{a}_v"
+    out = [("blank", f"count_if({v} IS NULL)"), ("filled", f"count_if({v} IS NOT NULL)")]
     if col.family in {"number", "float"}:
-        out += [("neg", f"count_if({c} < 0)"), ("neg_ex", f"CAST(min({c}) AS VARCHAR)")]
+        out += [("neg", f"count_if({v} < 0)"), ("neg_ex", f"CAST(min({v}) AS VARCHAR)")]
     if col.family == "float":
         out += [
-            ("nonfinite", f"count_if(isinf({c}) OR isnan({c}))"),
-            ("nonfinite_ex", f"CAST(min({c}) FILTER (WHERE isinf({c}) OR isnan({c})) AS VARCHAR)"),
+            ("nonfinite", f"count_if(isinf({v}) OR isnan({v}))"),
+            ("nonfinite_ex", f"CAST(min({v}) FILTER (WHERE isinf({v}) OR isnan({v})) AS VARCHAR)"),
         ]
     if col.family == "date":
-        bad = _impossible_date(c)
+        bad = _impossible_date(v)
         out += [
             ("date_bad", f"count_if({bad})"),
-            ("date_bad_ex", f"CAST(min({c}) FILTER (WHERE {bad}) AS VARCHAR)"),
+            ("date_bad_ex", f"CAST(min({v}) FILTER (WHERE {bad}) AS VARCHAR)"),
         ]
-    return out
+    return [f"{c} AS {v}"], [v], out
 
 
 _EXAMPLES = ("_ex",)
@@ -448,8 +485,43 @@ def _merge(into: dict[str, Any], key: str, value: Any) -> None:
 Progress = Callable[[dict[str, Any]], None]
 
 
+class _Held:
+    """A borrowed serving cursor. ``close`` gives it back to the lease, not the lake."""
+
+    def __init__(self, con: Any) -> None:
+        self._con = con
+
+    def execute(self, *args: Any) -> Any:
+        return self._con.execute(*args)
+
+    def close(self) -> None:
+        return None
+
+
+class _Lease:
+    """One serving lease for a table's look, opened when first used.
+
+    Opening the lake file is the slow part, so the many small reads of one
+    table share one lease. ``let_go`` returns it; the next read opens again.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self._con: Any = None
+
+    def open(self) -> _Held:
+        if self._con is None:
+            self._con = connect_serving(self.path)
+        return _Held(self._con)
+
+    def let_go(self) -> None:
+        if self._con is not None:
+            con, self._con = self._con, None
+            con.close()
+
+
 def _read_stats(
-    path: Path,
+    rd: _Lease,
     schema: str,
     table: str,
     cols: list[Column],
@@ -463,7 +535,7 @@ def _read_stats(
     stats: dict[str, dict[str, Any]] = {c.name: {} for c in checked}
     slices = [""]
     if base and rows > SCAN_SLICE_ROWS:
-        con = connect_serving(path)
+        con = rd.open()
         try:
             row = con.execute(f"SELECT max(rowid) FROM {rel}").fetchone()
         finally:
@@ -476,17 +548,27 @@ def _read_stats(
         ]
     read = 0
     for where in slices:
-        con = connect_serving(path)
+        con = rd.open()
         try:
             for start in range(0, len(checked), COLUMNS_PER_READ):
                 batch = checked[start : start + COLUMNS_PER_READ]
                 names: list[tuple[str, str]] = []
                 parts: list[str] = []
-                for col in batch:
-                    for key, sql in _value_metrics(col, _q(col.name)):
+                one: list[str] = []
+                two: list[str] = []
+                for j, col in enumerate(batch):
+                    first, second, aggs = _value_metrics(col, _q(col.name), f"_m{j}")
+                    one.extend(first)
+                    two.extend(second)
+                    for key, sql in aggs:
+                        if key.endswith(_EXAMPLES):
+                            continue  # read after, only where there is something to show
                         names.append((col.name, key))
                         parts.append(sql)
-                got = con.execute(f"SELECT {', '.join(parts)} FROM {rel} {where}").fetchone()
+                got = con.execute(
+                    f"SELECT {', '.join(parts)} FROM (SELECT {', '.join(two)} "
+                    f"FROM (SELECT {', '.join(one)} FROM {rel} {where}))"
+                ).fetchone()
                 for (name, key), value in zip(names, got or (), strict=False):
                     _merge(stats[name], key, value)
             if where:
@@ -496,11 +578,60 @@ def _read_stats(
                 read = rows
         finally:
             con.close()
+            if len(slices) > 1:
+                # Between slices of a big table an ingest waiting for the lake gets in.
+                rd.let_go()
         progress({"step": "reading", "rows_read": read})
+    _read_examples(rd, rel, checked, stats)
     return stats
 
 
-def _distincts(path: Path, rel: str, cols: list[Column]) -> dict[str, int]:
+#: The count an example belongs to. An example is read only when its count is not 0.
+_EXAMPLE_OF = {
+    "padded_ex": "padded",
+    "num_ex": "num",
+    "num_any_ex": "num",
+    "neg_ex": "neg",
+    "iso_ex": "iso",
+    "iso_bad_ex": "iso_bad",
+    "both_ex": "slash",
+    "slash_ex": "slash",
+    "cancel_ex": "cancel",
+    "nonfinite_ex": "nonfinite",
+    "date_bad_ex": "date_bad",
+}
+
+
+def _read_examples(
+    rd: _Lease, rel: str, cols: list[Column], stats: dict[str, dict[str, Any]]
+) -> None:
+    """One before example per defect found. A filtered ``min`` per column is slow to
+    plan, so only the ones with something to show are asked for."""
+    wanted: list[tuple[int, Column, list[tuple[str, str]], list[str], list[str]]] = []
+    for j, col in enumerate(cols):
+        first, second, aggs = _value_metrics(col, _q(col.name), f"_m{j}")
+        need = [
+            (k, sql) for k, sql in aggs
+            if k in _EXAMPLE_OF and int(stats[col.name].get(_EXAMPLE_OF[k]) or 0)
+        ]
+        if need:
+            wanted.append((j, col, need, first, second))
+    for start in range(0, len(wanted), COLUMNS_PER_READ):
+        batch = wanted[start : start + COLUMNS_PER_READ]
+        one = [x for _j, _c, _n, first, _s in batch for x in first]
+        two = [x for _j, _c, _n, _f, second in batch for x in second]
+        names = [(col.name, k) for _j, col, need, _f, _s in batch for k, _sql in need]
+        parts = [sql for _j, _c, need, _f, _s in batch for _k, sql in need]
+        con = rd.open()
+        got = con.execute(
+            f"SELECT {', '.join(parts)} FROM (SELECT {', '.join(two)} "
+            f"FROM (SELECT {', '.join(one)} FROM {rel}))"
+        ).fetchone()
+        for (name, key), value in zip(names, got or (), strict=False):
+            _merge(stats[name], key, value)
+
+
+def _distincts(rd: _Lease, rel: str, cols: list[Column]) -> dict[str, int]:
     out: dict[str, int] = {}
     checked = [c for c in cols if not c.lineage and c.family in {"text", "number"}]
     for start in range(0, len(checked), COLUMNS_PER_READ):
@@ -508,7 +639,7 @@ def _distincts(path: Path, rel: str, cols: list[Column]) -> dict[str, int]:
         sql = ", ".join(
             f"approx_count_distinct(trim(CAST({_q(c.name)} AS VARCHAR)))" for c in batch
         )
-        con = connect_serving(path)
+        con = rd.open()
         try:
             got = con.execute(f"SELECT {sql} FROM {rel}").fetchone() or ()
         finally:
@@ -522,12 +653,12 @@ def _business(cols: list[Column]) -> list[Column]:
     return [c for c in cols if not c.lineage]
 
 
-def _duplicates(path: Path, rel: str, cols: list[Column]) -> tuple[int, str | None]:
+def _duplicates(rd: _Lease, rel: str, cols: list[Column]) -> tuple[int, str | None]:
     biz = _business(cols)
     if not biz:
         return 0, None
     keys = ", ".join(_q(c.name) for c in biz)
-    con = connect_serving(path)
+    con = rd.open()
     try:
         row = con.execute(f"SELECT COUNT(*) - COUNT(DISTINCT hash({keys})) FROM {rel}").fetchone()
         extra = int(row[0]) if row else 0
@@ -544,7 +675,7 @@ def _duplicates(path: Path, rel: str, cols: list[Column]) -> tuple[int, str | No
     return extra, example
 
 
-def _case_variants(path: Path, rel: str, col: str) -> tuple[int, str | None, str | None]:
+def _case_variants(rd: _Lease, rel: str, col: str) -> tuple[int, str | None, str | None]:
     c = _q(col)
     sql = f"""
         SELECT COALESCE(SUM(n - top), 0), first(other ORDER BY n DESC), first(keep ORDER BY n DESC)
@@ -559,7 +690,7 @@ def _case_variants(path: Path, rel: str, col: str) -> tuple[int, str | None, str
              GROUP BY k HAVING COUNT(*) > 1
           )
     """
-    con = connect_serving(path)
+    con = rd.open()
     try:
         row = con.execute(sql).fetchone()
     finally:
@@ -569,14 +700,14 @@ def _case_variants(path: Path, rel: str, col: str) -> tuple[int, str | None, str
     return int(row[0] or 0), row[1], row[2]
 
 
-def _all_different(path: Path, rel: str, col: Column, cols: list[Column]) -> bool:
+def _all_different(rd: _Lease, rel: str, col: Column, cols: list[Column]) -> bool:
     """Each filled value belongs to one row. Exact repeats of a row count once:
     they are set aside as repeats, and the key is whole without them."""
     c = _q(col.name)
     expr = f"trim({c})" if col.family == "text" else c
     where = f"trim({c}) <> ''" if col.family == "text" else f"{c} IS NOT NULL"
     rows = ", ".join(_q(x.name) for x in _business(cols))
-    con = connect_serving(path)
+    con = rd.open()
     try:
         row = con.execute(
             f"SELECT COUNT(DISTINCT {expr}), COUNT(DISTINCT hash({rows})) FROM {rel} WHERE {where}"
@@ -592,22 +723,23 @@ def _fmt_number(value: Any) -> str | None:
     return format(Decimal(str(value)).normalize(), "f")
 
 
-def _example_number(path: Path, raw: str | None) -> str | None:
+def _example_number(rd: _Lease, raw: str | None) -> str | None:
     if raw is None:
         return None
-    con = connect_serving(path)
+    con = rd.open()
     try:
-        row = con.execute(f"SELECT {_number('v')} FROM (SELECT {_lit(raw)} AS v)").fetchone()
+        exact = _number_of(_stripped("v"), f"DECIMAL(38,{MAX_SCALE})")
+        row = con.execute(f"SELECT {exact} FROM (SELECT {_lit(raw)} AS v)").fetchone()
     finally:
         con.close()
     return _fmt_number(row[0]) if row else None
 
 
-def _example_date(path: Path, raw: str | None, order: str | None) -> str | None:
+def _example_date(rd: _Lease, raw: str | None, order: str | None) -> str | None:
     if raw is None:
         return None
     expr = _ordered_date("v", order) if order else "TRY_CAST(trim(v) AS DATE)"
-    con = connect_serving(path)
+    con = rd.open()
     try:
         row = con.execute(f"SELECT CAST({expr} AS VARCHAR) FROM (SELECT {_lit(raw)} AS v)").fetchone()
     finally:
@@ -616,7 +748,7 @@ def _example_date(path: Path, raw: str | None, order: str | None) -> str | None:
 
 
 def _findings(
-    path: Path,
+    rd: _Lease,
     rel: str,
     cols: list[Column],
     rows: int,
@@ -627,13 +759,13 @@ def _findings(
     if rows == 0:
         return out
     progress({"step": "repeats", "rows_read": rows})
-    extra, example = _duplicates(path, rel, cols)
+    extra, example = _duplicates(rd, rel, cols)
     if extra:
         out.append(
             Finding("duplicate_rows", "duplicate_rows", None, extra, example, None, "set_aside")
         )
     progress({"step": "values", "rows_read": rows})
-    distinct = _distincts(path, rel, cols)
+    distinct = _distincts(rd, rel, cols)
     for col in _business(cols):
         s = stats.get(col.name, {})
         name = col.name
@@ -647,7 +779,7 @@ def _findings(
             and key_like
             and (col.family != "text" or int(s.get("maxlen") or 0) <= KEY_MAX_LENGTH)
             and col.family in {"text", "number"}
-            and _all_different(path, rel, col, cols)
+            and _all_different(rd, rel, col, cols)
         ):
             out.append(
                 Finding(f"blank_key:{name}", "blank_key", name, blank, None, None, "set_aside")
@@ -671,7 +803,7 @@ def _findings(
                 out.append(
                     Finding(
                         f"number_as_text:{name}", "number_as_text", name, filled, raw,
-                        _example_number(path, raw), "fix",
+                        _example_number(rd, raw), "fix",
                         detail={"not_read": filled - num},
                     )
                 )
@@ -681,7 +813,7 @@ def _findings(
                     Finding(
                         f"mixed_date_order:{name}", "mixed_date_order", name, slash, both, None,
                         "ask",
-                        choices={o: _example_date(path, both, o) or "" for o in ORDERS},
+                        choices={o: _example_date(rd, both, o) or "" for o in ORDERS},
                         detail={
                             "day_first_only": int(s.get("day_only") or 0),
                             "month_first_only": int(s.get("month_only") or 0),
@@ -695,7 +827,7 @@ def _findings(
                 out.append(
                     Finding(
                         f"date_as_text:{name}", "date_as_text", name, filled, raw,
-                        _example_date(path, raw, None), "fix",
+                        _example_date(rd, raw, None), "fix",
                         detail={"not_read": filled - iso},
                     )
                 )
@@ -721,7 +853,7 @@ def _findings(
                     )
                 )
             if not (numeric or datey) and many < KEY_SHARE * filled:
-                changed, other, keep = _case_variants(path, rel, name)
+                changed, other, keep = _case_variants(rd, rel, name)
                 if changed:
                     out.append(
                         Finding(
@@ -752,20 +884,44 @@ def _findings(
     return out
 
 
+_DATE_KINDS = frozenset({"date_as_text", "mixed_date_order", "impossible_dates"})
+
+
+def _withhold(f: Finding, table: str) -> Finding:
+    """A personal value is not shown as an example. The count and the fix stay."""
+    shown = [v for v in (f.before, f.after, *f.choices.values()) if v]
+    if f.column is None:
+        # A repeated row's example spans columns; any personal one hides it all.
+        personal = bool(f.before) and column_is_pii("", [f.before], table=table)
+    elif f.kind in _DATE_KINDS:
+        # Any date can look like a birth date by its value alone. The question
+        # "day first or month first" cannot be answered without seeing one, so a
+        # date is withheld when its column is named as personal (a birth date).
+        personal = column_is_pii(f.column, [], table=table)
+    else:
+        personal = column_is_pii(f.column, shown, table=table)
+    if personal:
+        f.before = f.after = None
+        f.choices = {k: "" for k in f.choices}
+        f.detail["example_withheld"] = "personal"
+    return f
+
+
 def scan_table(path: Path, grant: str, *, progress: Progress | None = None) -> dict[str, Any]:
     """Every finding on one granted table. Reads only; writes nothing."""
     tell: Progress = progress or (lambda _p: None)
-    con = connect_serving(path)
+    rd = _Lease(path)
     try:
+        con = rd.open()
         schema, table, base = _resolve(con, grant)
         cols = _columns(con, schema, table)
         rel = _rel(schema, table)
         rows = _count(con, rel)
+        tell({"step": "counted", "rows_read": 0, "rows_total": rows})
+        stats = _read_stats(rd, schema, table, cols, rows, base, tell)
+        found = [_withhold(f, table) for f in _findings(rd, rel, cols, rows, stats, tell)]
     finally:
-        con.close()
-    tell({"step": "counted", "rows_read": 0, "rows_total": rows})
-    stats = _read_stats(path, schema, table, cols, rows, base, tell)
-    found = _findings(path, rel, cols, rows, stats, tell)
+        rd.let_go()
     return {
         "table": grant,
         "relation": f"{schema}.{table}",
@@ -942,19 +1098,31 @@ def _apply_sql(
             if "number_as_text" in kinds:
                 num = _number(old)
                 c = _q(col.name)
+                decimals = f"length(split_part({_stripped(c)}, '.', 2))"
                 got = con.execute(
-                    f"SELECT max(length(split_part({_stripped(c)}, '.', 2))) "
-                    f"FILTER (WHERE {_number(c)} IS NOT NULL), max(abs({_number(c)})) FROM {rel}"
+                    f"SELECT max({decimals}) FILTER (WHERE {_number(c)} IS NOT NULL "
+                    f"AND {decimals} <= {MAX_SCALE}), max(abs({_number(c)})) FROM {rel}"
                 ).fetchone() or (0, 0)
-                scale = min(int(got[0] or 0), MAX_SCALE)
-                if scale:
-                    target = f"DECIMAL(38,{scale})"
-                elif got[1] is not None and Decimal(str(got[1])) >= Decimal(2) ** 62:
-                    target = "DECIMAL(38,0)"
+                scale = int(got[0] or 0)
+                biggest = float(got[1] or 0)
+                # The narrowest exact type the column fits. DECIMAL(38, s) casts are
+                # far slower than DECIMAL(18, s), so 38 digits only when needed.
+                if scale == 0:
+                    target = "BIGINT" if biggest < 2.0**62 else "DECIMAL(38,0)"
+                elif biggest < 10.0 ** (17 - scale):
+                    target = f"DECIMAL(18,{scale})"
                 else:
-                    target = "BIGINT"
-                new = f"TRY_CAST({num} AS {target})"
+                    target = f"DECIMAL(38,{scale})"
+                new = _number_of(_stripped(old), target)
                 aside.append((f"trim({old}) <> '' AND {num} IS NULL", "not_a_number", col.name))
+                # More decimals than a fix keeps would change the value: set aside, not rounded.
+                aside.append(
+                    (
+                        f"{num} IS NOT NULL AND length(split_part({_stripped(old)}, '.', 2)) > {MAX_SCALE}",
+                        "too_many_decimals",
+                        col.name,
+                    )
+                )
             elif "mixed_date_order" in kinds:
                 order = kinds["mixed_date_order"].choice or ""
                 new = as_date = _ordered_date(old, order)
@@ -1031,8 +1199,10 @@ def _run_apply(
             f"CREATE TEMP TABLE _dms_clean_src AS SELECT *, row_number() OVER () AS {_ORD} FROM {rel}"
         )
     scored_sql, _aside, fixed = _apply_sql(con, rel, cols, fixes, run_id)
-    con.execute("DROP VIEW IF EXISTS _dms_clean_scored")
-    con.execute(f"CREATE TEMP VIEW _dms_clean_scored AS {scored_sql}")
+    # Scored once, then read three times. As a view the window over every column and
+    # every conversion ran again for each read. Past the memory limit it spills.
+    con.execute("DROP TABLE IF EXISTS _dms_clean_scored")
+    con.execute(f"CREATE TEMP TABLE _dms_clean_scored AS {scored_sql}")
     out_cols = ", ".join(
         f"{_q(f'__dms_new_{i}')} AS {_q(c.name)}" for i, c in enumerate(cols)
     )
@@ -1077,7 +1247,7 @@ def _run_apply(
             changed.append(
                 {"id": f.id, "kind": f.kind, "column": name, "rows_changed": int(got[2 * j] or 0)}
             )
-    con.execute("DROP VIEW IF EXISTS _dms_clean_scored")
+    con.execute("DROP TABLE IF EXISTS _dms_clean_scored")
     con.execute("DROP VIEW IF EXISTS _dms_clean_src")
     con.execute("DROP TABLE IF EXISTS _dms_clean_src")
     counts: dict[str, int] = {}

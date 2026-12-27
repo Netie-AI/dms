@@ -9,6 +9,7 @@ OpenVault reference in both cases. Nothing here stores, logs or returns a passwo
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from collections.abc import Callable, Sequence
@@ -409,7 +410,22 @@ def copy_source(
         last_error_at=None,
         copied=rows,
     )
+    _clean_again(cfg, rows, path)
     return {"tables": rows, "read_at": _stamp(started)}
+
+
+def _clean_again(cfg: InplaceSourceConfig, rows: list[dict[str, Any]], path: Path | None) -> None:
+    """SPACE-CLEAN-01: a fresh copy gets the fixes the person approved (DMS_SPACE_CLEAN)."""
+    from dms_executor import space_clean
+
+    if not space_clean.enabled():
+        return
+    try:
+        space_clean.after_copy(cfg.space_id, [str(r["table"]) for r in rows], path=path)
+    except Exception as exc:  # noqa: BLE001 - the copy itself is whole; the page shows the receipt
+        logging.getLogger(__name__).warning(
+            "clean after copy %s: %s", cfg.source_id, type(exc).__name__
+        )
 
 
 def _login(cfg: InplaceSourceConfig, login: Login) -> tuple[str, str]:

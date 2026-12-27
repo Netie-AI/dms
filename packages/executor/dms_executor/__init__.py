@@ -36,6 +36,7 @@ from dms_executor import onto_objects as onto_objects  # dms#280, for wiring
 from dms_executor import onto_review as onto_review  # dms#283, for wiring
 from dms_executor import onto_view as onto_view  # dms#284, for wiring
 from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
+from dms_executor import space_clean as space_clean  # SPACE-CLEAN-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,
     build_abstain,

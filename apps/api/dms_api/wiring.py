@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -3503,3 +3503,142 @@ def rows_again(ask: Any, *, space_id: str, sql: str, caller: str | None) -> dict
     )
     masked = dms_executor.verified_queries.mask_served_rows(found["sql_used"], found["rows"])
     return {"ok": True, "rows": masked, "row_count": len(masked)}
+
+
+# --- SPACE-CLEAN-01 (PRD 1b): see, apply and undo fixes on a Space's tables -------
+
+
+class SpaceCleanRefused(Exception):
+    """A clean step that did nothing: ``problem`` is the sentence to show."""
+
+    def __init__(self, problem: dict[str, Any], status: int = 409) -> None:
+        super().__init__(str(problem.get("code") or "failed"))
+        self.problem = problem
+        self.status = status
+
+
+def space_clean_enabled() -> bool:
+    enabled: bool = dms_executor.space_clean.enabled()
+    return enabled
+
+
+def _clean_refused(code: str, status: int) -> SpaceCleanRefused:
+    return SpaceCleanRefused(dms_executor.space_clean.CleanProblem(code).to_dict(), status)
+
+
+def _clean_call(run: Callable[[Any], Any]) -> Any:
+    sc = dms_executor.space_clean
+    try:
+        return run(sc)
+    except sc.CleanProblem as exc:
+        status = 404 if exc.code in {"table_missing", "scan_unknown"} else 409
+        raise SpaceCleanRefused(exc.to_dict(), status) from None
+    except dms_executor.promote.LakeBusy:
+        raise _clean_refused("lake_busy", 409) from None
+
+
+def space_clean_tables(space_id: str) -> list[str]:
+    """The tables this Space may read: the only ones it may clean."""
+    return sorted(bench_grantable(space_id))
+
+
+def _clean_granted(space_id: str, table: str) -> None:
+    if table not in set(bench_grantable(space_id)):
+        raise _clean_refused("not_granted", 404)
+
+
+def _clean_lake() -> Path:
+    path: Path = bench_warehouse()
+    if not path.is_file():
+        raise _clean_refused("no_lake", 404)
+    return path
+
+
+def space_clean_start(space_id: str, tables: list[str]) -> dict[str, Any]:
+    chosen = list(dict.fromkeys(tables)) if tables else space_clean_tables(space_id)
+    for table in chosen:
+        _clean_granted(space_id, table)
+    lake = _clean_lake()
+    started: dict[str, Any] = _clean_call(
+        lambda sc: sc.start_scan(lake, space_id=space_id, tables=chosen)
+    )
+    return started
+
+
+def space_clean_status(space_id: str, job_id: str) -> dict[str, Any]:
+    got: dict[str, Any] = _clean_call(lambda sc: sc.scan_status(job_id, space_id=space_id))
+    return got
+
+
+def space_clean_view(space_id: str, table: str) -> dict[str, Any]:
+    """One table on the page: the latest look, what is applied, the figure, the receipt."""
+    _clean_granted(space_id, table)
+    lake = _clean_lake()
+
+    def run(sc: Any) -> dict[str, Any]:
+        held = sc.read_state(lake, space_id, table)
+        applied = None
+        if held is not None:
+            applied = {
+                "state": held.get("state"),
+                "run_id": held.get("run_id"),
+                "fixes": held.get("fixes") or [],
+                "new_findings": held.get("pending") or [],
+                "applied_at": held.get("applied_at"),
+                "undone_at": held.get("undone_at"),
+                "actor": held.get("actor"),
+            }
+        return {
+            "table": table,
+            "scan": sc.last_scan(space_id, table),
+            "applied": applied,
+            "figure": sc.figure(lake, space_id=space_id, grant=table),
+            "receipt": sc.receipt(lake, space_id=space_id, grant=table),
+        }
+
+    out: dict[str, Any] = _clean_call(run)
+    return out
+
+
+def space_clean_apply(
+    space_id: str, table: str, *, chosen: list[str], choices: dict[str, str], actor: str
+) -> dict[str, Any]:
+    _clean_granted(space_id, table)
+    lake = _clean_lake()
+
+    def run(sc: Any) -> dict[str, Any]:
+        scan = sc.last_scan(space_id, table)
+        if scan is None:
+            raise sc.CleanProblem("scan_first")
+        before = sc.figure(lake, space_id=space_id, grant=table)
+        out: dict[str, Any] = sc.apply_fixes(
+            lake,
+            space_id=space_id,
+            grant=table,
+            scan=scan,
+            chosen=chosen,
+            choices=choices,
+            actor=actor,
+        )
+        out["figure_before"] = before
+        out["figure_after"] = sc.figure(lake, space_id=space_id, grant=table)
+        out["receipt"] = sc.receipt(lake, space_id=space_id, grant=table)
+        return out
+
+    applied: dict[str, Any] = _clean_call(run)
+    return applied
+
+
+def space_clean_undo(space_id: str, table: str, *, actor: str) -> dict[str, Any]:
+    _clean_granted(space_id, table)
+    lake = _clean_lake()
+
+    def run(sc: Any) -> dict[str, Any]:
+        before = sc.figure(lake, space_id=space_id, grant=table)
+        out: dict[str, Any] = sc.undo(lake, space_id=space_id, grant=table, actor=actor)
+        out["figure_before"] = before
+        out["figure_after"] = sc.figure(lake, space_id=space_id, grant=table)
+        return out
+
+    undone: dict[str, Any] = _clean_call(run)
+    return undone
