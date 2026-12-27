@@ -523,6 +523,16 @@ def _phone_shaped(match: re.Match[str]) -> bool:
     return len(digits) == 12 and _valid_yymmdd(digits[:6])
 
 
+#: Hex digits written as letters: an id has no run of digits for a masker to read as a
+#: phone or an account, so the envelope's scan never rewrites part of it.
+_ID_LETTERS = str.maketrans("0123456789abcdef", "ghijklmnopabcdef")
+
+
+def _new_id(prefix: str) -> str:
+    """``cr_`` / ``rd_`` and 16 letters, from a random UUID."""
+    return f"{prefix}_{uuid.uuid4().hex[:16].translate(_ID_LETTERS)}"
+
+
 def _place(page: Any, section: Any, kind: Any, tbl: Any, row: Any, para: Any = None) -> str:
     from dms_core.skills.documents import Passage
 
@@ -846,7 +856,7 @@ def propose_from_document(
                 else NO_RULES_IN_FILE.format(name=name)
             ),
         }
-    doc_id = f"rd_{uuid.uuid4().hex[:16]}"
+    doc_id = _new_id("rd")
     stamp = _now()
     who = (actor or "").strip() or None
     retired = 0
@@ -985,7 +995,7 @@ def _finish_save(
             "supersedes, created_at, actor)",
             [
                 [
-                    f"cr_{uuid.uuid4().hex[:16]}",
+                    _new_id("cr"),
                     sid,
                     doc_id,
                     item.passage,
@@ -1669,7 +1679,7 @@ def revise_rule(
     if len(said) < 3 or len(said) > QUOTE_MAX:
         raise ValueError("quote_length")
     db = _db(path)
-    new_id = f"cr_{uuid.uuid4().hex[:16]}"
+    new_id = _new_id("cr")
     with _LOCK:
         con = _connect(db, write=True)
         try:

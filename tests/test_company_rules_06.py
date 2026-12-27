@@ -609,3 +609,13 @@ def test_rules_left_out_are_counted_above_the_figure_and_one_can_be_named(
     assert len(_sent(named)) == 12
     assert {r["rule_id"] for r in rules} >= {missing["rule_id"]}
     assert resp.json()["rows"] == [{"sales": 1370}]
+
+
+def test_rule_and_file_ids_hold_no_digit_run_the_envelope_scan_could_rewrite() -> None:
+    """A random ``cr_<hex>`` once held ``7247584583``; the envelope read it as a phone."""
+    from dms_core.pii import mask_unknown_keys
+
+    ids = [company_rules._new_id(p) for p in ("cr", "rd") for _ in range(500)]
+    assert all(not any(c.isdigit() for c in i) for i in ids)
+    cited = [{"rule_id": i} for i in ids]
+    assert mask_unknown_keys({"rules": cited})["rules"] == cited
