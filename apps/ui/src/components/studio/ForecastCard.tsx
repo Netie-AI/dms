@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Readout, type Point } from "@/components/SimpleChart";
 import { formatCellValue } from "@/lib/formatCellValue";
+import { useMedia } from "@/lib/viewport";
 import type { AnswerEnvelope } from "@/lib/types";
 import { MlSteps, monthLabel, monthSpan, type MlStep } from "./MlSteps";
 
@@ -370,7 +371,19 @@ export function ForecastCardView({
           open={made}
           onToggle={(e) => setMade((e.currentTarget as HTMLDetailsElement).open)}
         >
-          <summary className="flex min-h-11 cursor-pointer items-center text-sm font-medium text-[var(--color-ink)] lg:min-h-9">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-sm font-medium text-[var(--color-ink)] lg:min-h-9 [&::-webkit-details-marker]:hidden">
+            <svg
+              data-testid="forecast-made-arrow"
+              data-open={made ? "true" : "false"}
+              aria-hidden="true"
+              focusable="false"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              className={`shrink-0 transition-transform motion-reduce:transition-none ${made ? "rotate-90" : ""}`}
+            >
+              <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
             How it was made
           </summary>
           <MlSteps steps={run?.steps ?? []} open={open && !error} />
@@ -629,20 +642,66 @@ export function labelledMonths(count: number, every: number): number[] {
 }
 
 /**
+ * How each mark of the chart is drawn. The chart and its legend both read these, so a
+ * legend mark is a short piece of the very line it names: same colour, width and dashes.
+ */
+export const MARKS = {
+  history: { stroke: "var(--color-ink)", width: 2, dash: undefined },
+  tested: { stroke: "var(--color-accent)", width: 2, dash: "2 3" },
+  forecast: { stroke: "var(--color-accent)", width: 2.5, dash: "7 4" },
+  heldOut: { fill: "var(--color-paper-2)" },
+  range: { fill: "var(--color-accent-soft)" },
+} as const;
+
+type LineMark = (typeof MARKS)["history" | "tested" | "forecast"];
+
+/** A legend mark: a small SVG piece of the chart's own line, or of its shaded area. */
+function LegendMark({ name, line, fill }: { name: string; line?: LineMark; fill?: string }) {
+  return (
+    <svg
+      data-mark={`legend-${name}`}
+      aria-hidden="true"
+      focusable="false"
+      width="24"
+      height="10"
+      viewBox="0 0 24 10"
+      className="mr-1 inline-block shrink-0 align-middle"
+    >
+      {fill ? <rect x="0" y="0" width="24" height="10" fill={fill} stroke="var(--color-line)" strokeWidth="1" /> : null}
+      {line ? (
+        <line x1="1" x2="23" y1="5" y2="5" stroke={line.stroke} strokeWidth={line.width} strokeDasharray={line.dash} />
+      ) : null}
+    </svg>
+  );
+}
+
+/** The hint under the chart. A touch screen taps; a mouse points; a keyboard uses the arrows. */
+export function chartHint(touch: boolean): string {
+  return touch
+    ? "Tap the chart to read a month."
+    : "Point at the chart or use the arrow keys to read each month.";
+}
+
+/**
  * History, the months used to test the models, and when a model beat the best
- * simple guess, the forecast and its range. SVG in the page. Hover or the arrow keys pick a
- * month; the readout under the chart states that month's figures.
+ * simple guess, the forecast and its range. SVG in the page. Hover, a tap or the arrow keys
+ * pick a month; the readout under the chart states that month's figures.
  */
 export function ForecastChart({
   rows,
   drawn,
   widthPx,
+  touch,
 }: {
   rows: ForecastRow[];
   drawn: boolean;
   /** The drawn width in CSS pixels before the page measures it. Tests and print views. */
   widthPx?: number;
+  /** A touch screen. Read from the screen's pointer when not given; tests give it. */
+  touch?: boolean;
 }) {
+  const coarse = useMedia("(pointer: coarse)", false);
+  const onTouch = touch ?? coarse;
   const shown = drawn ? rows : rows.filter((r) => r.part !== "forecast");
   const [picked, setPicked] = useState<number | null>(null);
   const [width, setWidth] = useState<number | null>(widthPx ?? null);
@@ -734,6 +793,7 @@ export function ForecastChart({
         aria-label={`Monthly history${heldIdx.length ? ", months used to test it" : ""}${drawn ? ", forecast and range" : ""}. Use the left and right arrow keys to read each month.`}
         onKeyDown={onKey}
         onMouseMove={onMove}
+        onClick={onMove}
         onMouseLeave={() => setPicked(null)}
       >
         {heldIdx.length ? (
@@ -757,20 +817,33 @@ export function ForecastChart({
             </g>
           ))}
         </g>
-        {drawn && band ? <polygon data-mark="range" points={band} fill="var(--color-accent-soft)" /> : null}
-        <polyline data-mark="history" points={line((r) => r.actual)} fill="none" stroke="var(--color-ink)" strokeWidth="2" />
+        {drawn && band ? <polygon data-mark="range" points={band} fill={MARKS.range.fill} /> : null}
+        <polyline
+          data-mark="history"
+          points={line((r) => r.actual)}
+          fill="none"
+          stroke={MARKS.history.stroke}
+          strokeWidth={MARKS.history.width}
+        />
         {drawn ? (
           <polyline
             data-mark="tested"
             points={line((r) => r.forecast, (r) => r.part === "held_out")}
             fill="none"
-            stroke="var(--color-accent)"
-            strokeWidth="2"
-            strokeDasharray="2 3"
+            stroke={MARKS.tested.stroke}
+            strokeWidth={MARKS.tested.width}
+            strokeDasharray={MARKS.tested.dash}
           />
         ) : null}
         {drawn && forecastLine ? (
-          <polyline data-mark="forecast" points={forecastLine} fill="none" stroke="var(--color-accent)" strokeWidth="2.5" strokeDasharray="7 4" />
+          <polyline
+            data-mark="forecast"
+            points={forecastLine}
+            fill="none"
+            stroke={MARKS.forecast.stroke}
+            strokeWidth={MARKS.forecast.width}
+            strokeDasharray={MARKS.forecast.dash}
+          />
         ) : null}
         {shown.map((r, i) =>
           labelled.has(i) ? (
@@ -784,12 +857,32 @@ export function ForecastChart({
         ) : null}
       </svg>
       <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--color-ink-muted)]" data-testid="forecast-legend">
-        <span>━ History</span>
-        {heldIdx.length ? <span>▒ Months used to test it</span> : null}
-        {drawn ? <span>┅ Tested forecast</span> : null}
-        {drawn ? <span>╍ Forecast, shaded range</span> : <span>No forecast line: see the sentence above</span>}
+        <span className="inline-flex items-center">
+          <LegendMark name="history" line={MARKS.history} />
+          History
+        </span>
+        {heldIdx.length ? (
+          <span className="inline-flex items-center">
+            <LegendMark name="held-out" fill={MARKS.heldOut.fill} />
+            Months used to test it
+          </span>
+        ) : null}
+        {drawn ? (
+          <span className="inline-flex items-center">
+            <LegendMark name="tested" line={MARKS.tested} />
+            Tested forecast
+          </span>
+        ) : null}
+        {drawn ? (
+          <span className="inline-flex items-center">
+            <LegendMark name="forecast" line={MARKS.forecast} fill={MARKS.range.fill} />
+            Forecast, shaded range
+          </span>
+        ) : (
+          <span>No forecast line: see the sentence above</span>
+        )}
       </p>
-      <Readout point={current} hint="Point at the chart or use the arrow keys to read each month." />
+      <Readout point={current} hint={chartHint(onTouch)} />
     </div>
   );
 }

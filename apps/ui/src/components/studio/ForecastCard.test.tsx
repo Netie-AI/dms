@@ -341,3 +341,100 @@ describe("ForecastChart", () => {
     );
   });
 });
+
+/** 24 months of history, the last 3 used to test it, then 3 forecast months. */
+function drawnRows(): ForecastRow[] {
+  const out: ForecastRow[] = months(24).map((r, i) =>
+    i >= 21 ? { ...r, part: "held_out", forecast: (r.actual as number) + 10 } : r,
+  );
+  for (const month of ["2024-01", "2024-02", "2024-03"]) {
+    out.push({ month, part: "forecast", actual: null, forecast: 1700, low: 1600, high: 1800 });
+  }
+  return out;
+}
+
+/** The attributes of the first element in ``html`` that carries ``data-mark="<mark>"``. */
+function attrsOf(html: string, mark: string, tag = "[a-z]+"): Record<string, string> {
+  const found = html.match(new RegExp(`<(${tag})\\b[^>]*data-mark="${mark}"[^>]*>`));
+  expect(found, mark).not.toBeNull();
+  return Object.fromEntries([...(found as RegExpMatchArray)[0].matchAll(/([a-z-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+}
+
+/** The inside of the legend mark ``name``: one small SVG. */
+function legendMark(html: string, name: string): string {
+  const found = html.match(new RegExp(`<svg[^>]*data-mark="legend-${name}"[^>]*>(.*?)</svg>`));
+  expect(found, name).not.toBeNull();
+  return (found as RegExpMatchArray)[1];
+}
+
+function lineIn(svg: string): Record<string, string> {
+  const found = svg.match(/<line\b[^>]*>/);
+  expect(found).not.toBeNull();
+  return Object.fromEntries([...(found as RegExpMatchArray)[0].matchAll(/([a-z-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+}
+
+describe("last repair: the page", () => {
+  it("draws each legend mark as a small SVG piece of its own line, no letters", () => {
+    const html = renderToStaticMarkup(<ForecastChart rows={drawnRows()} drawn widthPx={1100} />);
+    const legend = html.slice(html.indexOf('data-testid="forecast-legend"'));
+    // No box-drawing or block letters: a page without a fitting font shows them as empty boxes.
+    expect(legend).not.toMatch(/[─-▟]/);
+    for (const name of ["history", "tested", "forecast"]) {
+      const chart = attrsOf(html, name, "polyline");
+      const mark = lineIn(legendMark(html, name));
+      expect(mark.stroke, name).toBe(chart.stroke);
+      expect(mark["stroke-width"], name).toBe(chart["stroke-width"]);
+      expect(mark["stroke-dasharray"], name).toBe(chart["stroke-dasharray"]);
+    }
+    // History is solid; the two forecast lines keep their own dashes.
+    expect(lineIn(legendMark(html, "history"))["stroke-dasharray"]).toBeUndefined();
+    expect(lineIn(legendMark(html, "tested"))["stroke-dasharray"]).toBe("2 3");
+    expect(lineIn(legendMark(html, "forecast"))["stroke-dasharray"]).toBe("7 4");
+    // The shaded areas: the test months' band and the forecast's range.
+    const band = html.match(/<g data-mark="held-out"><rect[^>]*fill="([^"]+)"/);
+    expect(band).not.toBeNull();
+    expect(legendMark(html, "held-out")).toContain(`fill="${(band as RegExpMatchArray)[1]}"`);
+    expect(legendMark(html, "forecast")).toContain(`fill="${attrsOf(html, "range", "polygon").fill}"`);
+    // The words stay, and the marks are hidden from a screen reader.
+    expect(text(legend)).toContain("History");
+    expect(text(legend)).toContain("Months used to test it");
+    expect(text(legend)).toContain("Tested forecast");
+    expect(text(legend)).toContain("Forecast, shaded range");
+    for (const name of ["history", "held-out", "tested", "forecast"]) {
+      expect(attrsOf(html, `legend-${name}`, "svg")["aria-hidden"]).toBe("true");
+    }
+  });
+
+  it("with no line drawn the legend has only the history mark", () => {
+    const html = renderToStaticMarkup(<ForecastChart rows={months(24)} drawn={false} />);
+    expect(html).toContain('data-mark="legend-history"');
+    expect(html).not.toContain('data-mark="legend-forecast"');
+    expect(text(html)).toContain("No forecast line: see the sentence above");
+  });
+
+  it('"How it was made" has an arrow that turns when it opens', () => {
+    const closed = renderToStaticMarkup(<ForecastCardView run={run()} error={null} />);
+    const arrow = (html: string) => {
+      const found = html.match(/<summary[^>]*>\s*<svg[^>]*data-testid="forecast-made-arrow"[^>]*>/);
+      expect(found).not.toBeNull();
+      return (found as RegExpMatchArray)[0];
+    };
+    expect(arrow(closed)).toContain('data-open="false"');
+    expect(arrow(closed)).not.toMatch(/class="[^"]*\brotate-90\b/);
+    const opened = renderToStaticMarkup(<ForecastCardView run={run()} error={null} startOpen />);
+    expect(arrow(opened)).toContain('data-open="true"');
+    expect(arrow(opened)).toMatch(/class="[^"]*\brotate-90\b/);
+    expect(arrow(opened)).toContain('aria-hidden="true"');
+    // The words a person reads stay the same.
+    expect(text(opened)).toContain("How it was made");
+  });
+
+  it("on a touch screen the hint reads: Tap the chart to read a month.", () => {
+    const touch = text(renderToStaticMarkup(<ForecastChart rows={months(24)} drawn={false} touch />));
+    expect(touch).toContain("Tap the chart to read a month.");
+    expect(touch).not.toContain("arrow keys");
+    const mouse = text(renderToStaticMarkup(<ForecastChart rows={months(24)} drawn={false} touch={false} />));
+    expect(mouse).toContain("Point at the chart or use the arrow keys to read each month.");
+    expect(mouse).not.toContain("Tap the chart");
+  });
+});
