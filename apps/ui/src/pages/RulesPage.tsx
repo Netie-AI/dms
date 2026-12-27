@@ -141,7 +141,7 @@ export function RulesPage() {
           busy={busy}
           onClose={() => setConflict(null)}
           onChoose={(resolve, starts) =>
-            void act(() => approveWithChoice(conflict.newRule.rule_id, resolve, starts))
+            void act(() => approveWithChoice(conflict.newRule.rule_id, resolve, starts, conflict))
           }
         />
       ) : null}
@@ -244,6 +244,11 @@ export function RuleRow({
         {rule.status === "approved" && rule.approved_by ? ` by ${rule.approved_by}` : ""}
         {laterWords(rule) ? `. ${laterWords(rule)}` : ""}
       </p>
+      {rule.status === "proposed" && rule.not_compared ? (
+        <p data-testid="rule-not-compared" className="mt-1 text-xs text-[var(--color-danger)]">
+          {rule.not_compared}
+        </p>
+      ) : null}
       {canChange ? (
         <div className="mt-2 flex flex-wrap gap-2">
           {rule.status === "proposed" ? (

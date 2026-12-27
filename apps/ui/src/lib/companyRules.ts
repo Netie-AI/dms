@@ -38,6 +38,10 @@ export type ProposedRule = RuleCitationItem & {
   /** A rule that counts from a later day, or stops on a later day. */
   starts_at?: string;
   ends_at?: string;
+  /** Said before approval: no model compared this rule with the approved ones. */
+  not_compared?: string;
+  /** Said after approval, for the same reason. */
+  note?: string;
 };
 
 export type RuleFile = { doc_id: string; file: string; version: number };
@@ -102,10 +106,11 @@ export function notUsedLine(rules: Pick<RuleCitationItem, "file" | "location" | 
   return `Not used in this answer: ${each.join("; ")}`;
 }
 
-/** The day part of a stored time, for "from 5 January 2027". */
+/** The day part of a stored time, for "from 5 January 2027". The server writes the
+ * time in the company's time zone, so its own date is the day the steward chose. */
 export function dayWords(iso: string | undefined): string {
   if (!iso) return "";
-  const day = new Date(iso);
+  const day = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(day.getTime())) return iso.slice(0, 10);
   return day.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 }
@@ -175,16 +180,26 @@ export type RuleConflictDetail = {
   newRule: ProposedRule;
   live: ProposedRule[];
   canKeepBoth: boolean;
+  /** Sent back with the choice: it acts on exactly the rules the steward saw. */
+  shown: string[];
+  compared: string[];
 };
+
+function ids(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
 
 export function ruleConflict(res: Refusal): RuleConflictDetail | null {
   const d = res.detail;
   if (!d || d.code !== "rule_conflict" || !d.new || !Array.isArray(d.live)) return null;
+  const live = d.live as ProposedRule[];
   return {
     message: res.error,
     newRule: d.new as ProposedRule,
-    live: d.live as ProposedRule[],
+    live,
     canKeepBoth: d.can_keep_both === true,
+    shown: Array.isArray(d.shown) ? ids(d.shown) : live.map((r) => r.rule_id),
+    compared: ids(d.compared),
   };
 }
 
@@ -263,13 +278,19 @@ export function approveWithChoice(
   ruleId: string,
   resolve: "use_new" | "keep_old" | "keep_both",
   starts?: string,
+  seen?: Pick<RuleConflictDetail, "shown" | "compared">,
 ): Promise<Result<ProposedRule>> {
   return call(
     `/v1/studio/rules/${encodeURIComponent(ruleId)}/approve`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ resolve, starts: starts || null }),
+      body: JSON.stringify({
+        resolve,
+        starts: starts || null,
+        shown: seen ? seen.shown : null,
+        compared: seen ? seen.compared : null,
+      }),
     },
     "The change was refused. Reload and try again.",
   );
