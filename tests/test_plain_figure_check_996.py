@@ -360,5 +360,5 @@ def test_a_long_result_is_a_sentence_not_a_row_dump() -> None:
 
     assert text.startswith("I found 8 results; the table lists all of them.")
     assert "C1 (amt due: 10)" in text and "C2" not in text and ";  " not in text
-    assert "amt due 360" in text
+    assert "amt due from 10 to 80" in text and "360" not in text
     assert numbers_backed(text, rows)

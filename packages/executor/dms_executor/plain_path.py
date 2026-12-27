@@ -76,6 +76,7 @@ from dms_executor import (
     row_state,
 )
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.join_adds import AddsOnce, proof
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.parse_coverage import Finding, lake_finding
@@ -1287,6 +1288,10 @@ class _Loop:
         self.owners: dict[str, frozenset[str]] = {}
         self.result: dict[str, Any] | None = None
         self.sql: str | None = None
+        # The rows come from a month join or a labelled list: no column is added up.
+        self.joined_or_listed = False
+        # After a join, a column is added up only when this proves that nothing repeats.
+        self.adds_once: AddsOnce | None = proof(self)
         self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
         self.ask_back = False
@@ -2151,7 +2156,12 @@ def _compose(state: _Loop, chat: Chat) -> float:
 
     masked = state.rows_masked if state.rows_masked is not None else []
     preview = _compose_rows_preview(masked)
-    stats = build_summary_stats(masked)
+    stats = build_summary_stats(
+        masked,
+        sql=state.sql or "",
+        joined_or_listed=state.joined_or_listed,
+        adds_once=state.adds_once,
+    )
     # A preview is display-only and says so: the stored result keeps every row.
     count_tag = (
         f"\n<row_count>{len(masked)}</row_count>\n"
@@ -2258,7 +2268,14 @@ def _answer_ok(state: _Loop) -> bool:
     if "DMSMASK_" in text:
         state.failed = "mask_token_leak"
         return False
-    if not _numbers_in_rows(text, state.rows or [], question=state.question):
+    if not _numbers_in_rows(
+        text,
+        state.rows or [],
+        question=state.question,
+        sql=state.sql or "",
+        joined_or_listed=state.joined_or_listed,
+        adds_once=state.adds_once,
+    ):
         state.failed = "figure_not_in_rows"
         return False
     return True
@@ -5732,11 +5749,24 @@ def _joined_answer(state: _Loop) -> str:
 
 
 def _numbers_in_rows(
-    text: str, rows: Sequence[Mapping[str, Any]], question: str = ""
+    text: str,
+    rows: Sequence[Mapping[str, Any]],
+    question: str = "",
+    *,
+    sql: str = "",
+    joined_or_listed: bool = False,
+    adds_once: AddsOnce | None = None,
 ) -> bool:
     from dms_executor.plain_figures import numbers_backed
 
-    return numbers_backed(text, rows, question=question)
+    return numbers_backed(
+        text,
+        rows,
+        question=question,
+        sql=sql,
+        joined_or_listed=joined_or_listed,
+        adds_once=adds_once,
+    )
 
 
 def _learned_examples(question: str, *, space_id: str | None, asker: str | None) -> str:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import json
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,8 +32,10 @@ from dms_executor.plain_figures import (
     _date_year_in_measure_position,
     _word_form_year_in_text,
     _year_word_forms,
-    first_unbacked_literal,
     settle,
+)
+from dms_executor.plain_figures import (
+    first_unbacked_literal as _first_unbacked_literal,
 )
 from dms_executor.reconfirm import direct_abstain_reason
 
@@ -67,6 +70,11 @@ def test_year_in_filename_accepts_date_suffixes() -> None:
     assert _year_in_filename("orders_2023_q1.csv", "2023")
     assert not _year_in_filename("orders_202403.csv", "2023")
 
+
+# The statement the rows came from. A column is added up only when it shows it may be
+# (REPEAT-TOTAL-01), and these sentences state the total of one table.
+_SQL = "select order_date, total from orders"
+first_unbacked_literal = partial(_first_unbacked_literal, sql=_SQL)
 
 _DATE_ROWS = [
     {"order_date": datetime.date(2023, 3, 15), "total": Decimal("12.50")},
@@ -491,6 +499,7 @@ def _settle_text(
         mapped={"masker": _NoMask()},
         rows=rows if rows is not None else _DATE_ROWS,
         rows_masked=None,
+        sql=_SQL,
         question="",
         failed="",
         answer="",

@@ -1011,7 +1011,7 @@ def insights(
         rows = tile["rows"][-INSIGHT_ROWS:] if tile["kind"] == "series" else tile["rows"]
         rows = [{k: _plain(v) for k, v in r.items()} for r in rows[:INSIGHT_ROWS]]
         masked = [pp._mask_row(masker, r) for r in rows]
-        shown[tile["id"]] = (rows, masked)
+        shown[tile["id"]] = (rows, masked, str(tile.get("sql") or ""))
         body = json.dumps(masked, default=str, ensure_ascii=False)
         parts.append(f'<tile id="{tile["id"]}" title="{tile["title"]}">\n{pp._xml(body)}\n</tile>')
     tried = []
@@ -1044,15 +1044,17 @@ def insights(
         if not isinstance(item, Mapping) or item.get("tile") not in shown:
             dropped += 1
             continue
-        rows, masked = shown[str(item["tile"])]
+        rows, masked, sql = shown[str(item["tile"])]
         said = {k: str(item.get(k) or "").strip() for k in ("headline", "because", "do_next")}
         text = {k: str(masker.unmask(v)) for k, v in said.items()}
         whole = " ".join((text["headline"], text["because"]))
         if (
             not all(said.values())
             or "DMSMASK_" in json.dumps(text)
-            or pf.first_unbacked_literal(whole, rows, masked_rows=masked) is not None
-            or pf.first_unbacked_literal(text["do_next"], rows, _DAYS, masked_rows=masked)
+            or pf.first_unbacked_literal(whole, rows, masked_rows=masked, sql=sql) is not None
+            or pf.first_unbacked_literal(
+                text["do_next"], rows, _DAYS, masked_rows=masked, sql=sql
+            )
             is not None
             or pf.unread_digit(f"{whole} {text['do_next']}", rows) is not None
         ):
@@ -1069,7 +1071,7 @@ def insights(
         if text["headline"] in heads or len(text["headline"]) > MAX_HEADLINE:
             dropped += 1
             continue
-        backed = _quantities_backed(said, rows, masked, call)
+        backed = _quantities_backed(said, rows, masked, call, sql=sql)
         if not backed:
             # As on the ask path, a point the check could not read is not served.
             unread += backed is None
@@ -1094,6 +1096,8 @@ def _quantities_backed(
     rows: Sequence[Mapping[str, Any]],
     masked: Sequence[Mapping[str, Any]],
     call: pp.Chat,
+    *,
+    sql: str = "",
 ) -> bool | None:
     """Whether the rows back every quantity a model reads in this point, in digits or in
     words. None when the reader gave no list. It sees the masked text only."""
@@ -1109,7 +1113,7 @@ def _quantities_backed(
         if value in small and value in stated:
             stated.remove(value)
     claims = f"{said['headline']} {said['because']}"
-    return pf.unbacked_quantity(stated, claims, rows, masked_rows=masked) is None
+    return pf.unbacked_quantity(stated, claims, rows, masked_rows=masked, sql=sql) is None
 
 
 #: Counts of days or people an action may name ("call the top 3 this week").

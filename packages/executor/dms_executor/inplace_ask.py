@@ -245,6 +245,8 @@ class _InplaceState(_Loop):
             space_id=space_id,
             unmask_columns=set(base_unmask),
         )
+        # The keys of a connected database are not measured for this: nothing after a join.
+        self.adds_once = None
         self.catalog = catalog
         self.space_id: str = space_id
         self.caller_person_id = caller_person_id
@@ -990,7 +992,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
 
     masked = state.rows_masked if state.rows_masked is not None else []
     shown_rows = _compose_rows_preview(masked)
-    stats = build_summary_stats(masked)
+    stats = build_summary_stats(
+        masked, sql=state.sql or "", joined_or_listed=state.joined_or_listed
+    )
     state.messages.append(
         {
             "role": "user",
