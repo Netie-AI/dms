@@ -160,6 +160,9 @@ WRONG = {
     "beside_a_looked_up_name": f"SELECT s.supplier_name AS name, COUNT(*) AS n FROM {SUP} s "
     f"LEFT JOIN {TOWN} t ON t.town = s.town LEFT JOIN {ORD} o "
     "ON o.supplier_id = s.supplier_id AND o.status = 'Open' WHERE s.late = 1 GROUP BY 1",
+    "open_or_none_at_all": f"SELECT s.supplier_name AS name, COUNT(*) AS n FROM {SUP} s "
+    f"LEFT JOIN {ORD} o ON o.supplier_id = s.supplier_id AND o.status = 'Open' "
+    "WHERE s.late = 1 AND (o.status = 'Open' OR o.order_id IS NULL) GROUP BY 1",
     "written_the_other_way": f"SELECT s.supplier_name AS name, COUNT(*) AS n FROM {ORD} o "
     f"RIGHT JOIN {SUP} s ON o.supplier_id = s.supplier_id AND o.status = 'Open' "
     "WHERE s.late = 1 GROUP BY 1",
@@ -311,9 +314,12 @@ def test_the_prompt_asks_for_the_key_and_not_the_star() -> None:
         ),
         ("{} GROUP BY s.label ORDER BY COUNT(*) DESC LIMIT 1", [("Eon",)]),
         ("{} GROUP BY s.label HAVING COUNT(*) > 1", [("Eon",)]),
+        # Aldi has one order, Boron none: they share the second place, and Eon is first.
+        (", COUNT(*) AS n {} GROUP BY s.label ORDER BY n DESC LIMIT 2", None),
         (", COUNT(*) AS n {} WHERE s.closed_on IS NULL GROUP BY s.label", None),
     ],
-    ids=["star", "key", "most_orders", "more_than_one", "still_active"],
+    ids=["star", "key", "most_orders", "more_than_one", "shared_last_place",
+         "still_active"],
 )
 def test_a_connected_database_is_checked_where_it_is(
     rig: Any,  # noqa: F811
@@ -322,6 +328,7 @@ def test_a_connected_database_is_checked_where_it_is(
     counted: str,
     rows: list[tuple[Any, ...]] | None,
 ) -> None:
+    from dms_executor import inplace_query
     from dms_executor.inplace_ask import run_inplace_ask
     from fixtures.trading_company import build_trading_company_space
     from test_text_money_947 import _Writer
@@ -362,6 +369,7 @@ def test_a_connected_database_is_checked_where_it_is(
             " FROM buy_db.suppliers s LEFT JOIN buy_db.orders o ON o.supplier = s.supplier"
         )
     ]
+    inplace_query.reset_inplace_cache()
     env = run_inplace_ask(
         "orders for each supplier",
         warehouse=rig.lake,
@@ -372,6 +380,9 @@ def test_a_connected_database_is_checked_where_it_is(
         chat=model,
     )["envelope"]
     assert_envelope_valid(env)
+    # The check's own questions leave no rows behind, only the writer's statements do.
+    kept = [entry["sql_used"] for entry in inplace_query._DRILL_STORE.values()]
+    assert kept and all(sql == kept[0] for sql in kept), kept
     if rows is None:
         assert env["abstained"] is True and env["rows"] == [], env["text"]
         assert "Boron" not in env["text"]

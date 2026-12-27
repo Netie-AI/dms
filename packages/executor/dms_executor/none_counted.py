@@ -318,6 +318,8 @@ def _missing_wanted(
         for test in where.walk(prune=lambda n: isinstance(n, exp.Query)):
             if not isinstance(test, exp.Is) or not isinstance(test.expression, exp.Null):
                 continue
+            if isinstance(test.find_ancestor(exp.Or, exp.Select), exp.Or):
+                continue  # "open, or none at all" keeps the others too
             above = test.parent
             while isinstance(above, exp.Paren):
                 above = above.parent
@@ -386,30 +388,82 @@ def _same(
         after = root.sql(dialect=dialect or SERVING_DIALECT)
         for node, was in marked:
             node.set("this", was)
-        return sorted(map(repr, run(before))) == sorted(map(repr, run(after)))
+        return _plain(run(before)) == _plain(run(after))
 
     try:
-        if same():
-            return True
-        order = select.args.get("order")
-        if order is None or select.args.get("limit") is None:
-            return False
-        # Several may share the last place, and each run then picks another one of them.
-        # Settle that by name, from both ends: the same rows twice, so only the pick differed.
-        by = [e.unalias() for e in select.expressions if not e.find(exp.AggFunc)]
-        given = list(order.expressions)
-        try:
-            for down in (False, True):
-                ends = [exp.Ordered(this=e.copy(), desc=down) for e in by]
-                order.set("expressions", [*given, *ends])
-                if not by or not same():
-                    return False
-        finally:
-            order.set("expressions", given)
-        return True
+        reached = _reaches_the_cut(root, select, [node for node, _was in marked], counted,
+                                   dialect or SERVING_DIALECT, run)
+        return same() if reached is None else not reached
     except Exception as exc:  # noqa: BLE001 - see above
         log.info("none_counted_not_compared error=%s", type(exc).__name__)
         return False
+
+
+def _reaches_the_cut(
+    root: exp.Expression,
+    select: exp.Select,
+    stars: Sequence[exp.Expression],
+    counted: exp.Expression,
+    dialect: str,
+    run: Run,
+) -> bool | None:
+    """Ranked by the count and cut off: may a record without a match be among those shown?
+
+    Which of several with the same count is shown can change from run to run, so running the
+    statement again proves nothing. None when it is not such a rank, or when ORDER BY settles
+    every tie: running it again is then the better question.
+    """
+    order, limit = select.args.get("order"), select.args.get("limit")
+    if order is None or limit is None or not isinstance(limit.expression, exp.Literal):
+        return None
+    given = {e.alias.casefold(): e.unalias() for e in select.expressions if e.alias}
+
+    def meant(term: exp.Expression) -> exp.Expression:
+        what = term.this if isinstance(term, exp.Ordered) else term
+        if isinstance(what, exp.Column) and not what.table:
+            return given.get(what.name.casefold(), what)
+        if isinstance(what, exp.Literal) and not what.is_string:
+            return select.expressions[int(what.this) - 1].unalias()
+        return what
+
+    first, *then = order.expressions
+    if not any(meant(first) is star for star in stars):
+        return None
+    group = select.args.get("group")
+    settled = {meant(term).sql() for term in then}
+    if group is not None and group.expressions and (
+        {meant(term).sql() for term in group.expressions} <= settled
+    ):
+        return None
+
+    def asked(*extra: exp.Expression) -> exp.Select:
+        probe = select.copy()
+        for part in ("with", "with_"):
+            probe.set(part, None)
+        probe.set("expressions", [*probe.expressions, *extra])
+        _with_steps(probe, root, select)
+        return probe
+
+    size, star = int(limit.expression.this), stars[0].copy()
+    rows = run(asked(exp.alias_(star, "dms_star")).limit(size + 1).sql(dialect=dialect))
+    if len(rows) <= size:
+        return None  # nothing is cut off
+    if not (isinstance(first, exp.Ordered) and first.args.get("desc")):
+        return True  # the fewest first: a record with nothing belongs on top
+    last = sorted((row[-1] for row in rows), reverse=True)[size - 1]
+    more = asked()
+    for part in ("order", "limit", "offset"):
+        more.set(part, None)
+    more = more.having(exp.NEQ(this=star.copy(), expression=exp.Count(this=counted.copy())))
+    more = more.having(exp.GTE(this=star.copy(), expression=exp.Literal.number(last)))
+    return bool(run(more.limit(1).sql(dialect=dialect)))
+
+
+def _plain(rows: Sequence[Sequence[Any]]) -> list[str]:
+    """Rows to compare. A sum of decimals may differ in its last digits from run to run."""
+    return sorted(
+        repr([float(f"{v:.9g}") if isinstance(v, float) else v for v in row]) for row in rows
+    )
 
 
 def _alone(

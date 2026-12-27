@@ -846,7 +846,10 @@ def _handle_run_sql(
             state,
             res.sql_used,
             key,
-            lambda q: [list(dict(r).values()) for r in execute_space_sql(q, state.catalog).rows],
+            lambda q: [
+                list(dict(r).values())
+                for r in execute_space_sql(q, state.catalog, keep_rows=False).rows
+            ],
         )
         if nothing_there:
             return nothing_there
