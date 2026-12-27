@@ -2240,11 +2240,26 @@ _FIGURE_SCALE = {
 }
 
 
+def _ident_glue(text: str, start: int) -> bool:
+    """True when a suffixed token is glued to a preceding word by ``-`` or ``/``."""
+    return start > 0 and text[start - 1] in "-/"
+
+
 def _currency_before(text: str, start: int) -> bool:
-    """True when a currency mark sits immediately before ``text[start]``."""
+    """True when a currency mark sits immediately before ``text[start]``.
+
+    Uses ``_CURRENCY_MARK`` and the codes ``_ATTACHED_CURRENCY`` already spaces out
+    (EUR, GBP, AUD, and the rest). No second code list.
+    """
     left = text[:start]
     marks = list(_CURRENCY_MARK.finditer(left))
-    return bool(marks) and left[marks[-1].end() :].strip() == ""
+    if marks and left[marks[-1].end() :].strip() == "":
+        return True
+    stripped = left.rstrip()
+    if not stripped:
+        return False
+    attached = list(_ATTACHED_CURRENCY.finditer(stripped + "0"))
+    return bool(attached) and attached[-1].end() == len(stripped)
 
 
 def _verbatim_suffixed(question: str, rows: Sequence[Mapping[str, Any]]) -> set[str]:
@@ -2253,8 +2268,9 @@ def _verbatim_suffixed(question: str, rows: Sequence[Mapping[str, Any]]) -> set[
 
     def _take(blob: str) -> None:
         for match in _FIGURE_TOKEN.finditer(blob or ""):
-            if match.group(2):
-                found.add(match.group(0))
+            if not match.group(2) or _ident_glue(blob, match.start()):
+                continue
+            found.add(match.group(0))
 
     _take(question or "")
     _take(_space_currency(question or ""))
@@ -2273,11 +2289,14 @@ def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int, str]]
     """Numeric literals plus k/m/b amounts. Other digit+letter tokens are skipped.
 
     Lowercase k/m/b always scale. Uppercase K/M/B scale only after a currency mark
-    (``RM 250K``, ``$1.2M``), so ``4K`` is not 4000.
+    (``RM 250K``, ``$1.2M``), so ``4K`` is not 4000. A token glued to a word by
+    ``-`` or ``/`` (``SKU-250k``) is an identifier, not an amount.
     """
     out: list[tuple[str, Decimal | None, int, int, str]] = []
     for match in _FIGURE_TOKEN.finditer(text or ""):
         digits, suffix = match.group(1), match.group(2) or ""
+        if suffix and _ident_glue(text, match.start()):
+            continue
         parsed = _number(digits)
         if parsed is None:
             out.append((match.group(0), None, match.start(), match.end(), suffix))

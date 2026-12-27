@@ -169,6 +169,28 @@ def test_a_suffixed_token_in_a_row_is_backed() -> None:
     assert first_unbacked_literal("SKU 250k sold 7.", held, "What sold?") is None
 
 
+def test_sku_hyphen_suffixed_in_the_question_does_not_back_an_amount() -> None:
+    held = [{"n": 7}]
+    assert first_unbacked_literal("Sales were 250k.", held, "What about SKU-250k?") == "250k"
+
+
+def test_sku_hyphen_suffixed_in_a_cell_does_not_back_an_amount() -> None:
+    held = [{"sku": "SKU-250k", "n": 7}]
+    assert first_unbacked_literal("Sales were 250k.", held, "What sold?") == "250k"
+
+
+@pytest.mark.parametrize("text", ["SKU-250k sold 7.", "SKU/250k sold 7."])
+def test_sku_glued_suffixed_in_the_answer_is_not_an_amount(text: str) -> None:
+    held = [{"n": 7}]
+    assert first_unbacked_literal(text, held, "What sold?") is None
+
+
+def test_unbacked_eur_and_gbp_uppercase_suffixes_are_refused() -> None:
+    held = [{"n": 7}]
+    assert first_unbacked_literal("Sales were EUR250K.", held, "What were sales?") == "250K"
+    assert first_unbacked_literal("Sales were GBP 1.2M.", held, "What were sales?") == "1.2M"
+
+
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize(
     "text",
