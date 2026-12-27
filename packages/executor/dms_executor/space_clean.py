@@ -253,8 +253,19 @@ def _family(data_type: str) -> str:
     if t.startswith(("DOUBLE", "FLOAT", "REAL")):
         return "float"
     if t.startswith(
-        ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT",
-         "UINTEGER", "UBIGINT", "DECIMAL", "NUMERIC")
+        (
+            "TINYINT",
+            "SMALLINT",
+            "INTEGER",
+            "BIGINT",
+            "HUGEINT",
+            "UTINYINT",
+            "USMALLINT",
+            "UINTEGER",
+            "UBIGINT",
+            "DECIMAL",
+            "NUMERIC",
+        )
     ):
         return "number"
     if t.startswith(("DATE", "TIMESTAMP")):
@@ -265,8 +276,35 @@ def _family(data_type: str) -> str:
 #: Currency marks a number may start with. Only these: a code like ``A1`` or
 #: ``SKU 12`` is not a number, and stripping any letters would make it one.
 CURRENCY_MARKS = (
-    "RM", "MYR", "SGD", "S$", "USD", "US$", "$", "RMB", "CNY", "¥", "IDR", "Rp", "THB", "฿",
-    "EUR", "€", "GBP", "£", "JPY", "HKD", "HK$", "AUD", "A$", "INR", "₹", "PHP", "₱", "VND", "₫",
+    "RM",
+    "MYR",
+    "SGD",
+    "S$",
+    "USD",
+    "US$",
+    "$",
+    "RMB",
+    "CNY",
+    "¥",
+    "IDR",
+    "Rp",
+    "THB",
+    "฿",
+    "EUR",
+    "€",
+    "GBP",
+    "£",
+    "JPY",
+    "HKD",
+    "HK$",
+    "AUD",
+    "A$",
+    "INR",
+    "₹",
+    "PHP",
+    "₱",
+    "VND",
+    "₫",
 )
 _MARKS = "|".join(
     "".join(f"\\{ch}" if ch in "$.^*+?()[]{}|\\" else ch for ch in m)
@@ -362,9 +400,7 @@ def _columns(con: Any, schema: str, table: str) -> list[Column]:
         """,
         [schema, table],
     ).fetchall()
-    return [
-        Column(str(n), str(t), _family(str(t)), str(n) in LINEAGE_COLUMNS) for n, t in rows
-    ]
+    return [Column(str(n), str(t), _family(str(t)), str(n) in LINEAGE_COLUMNS) for n, t in rows]
 
 
 def _count(con: Any, rel: str) -> int:
@@ -412,7 +448,8 @@ def _text_metrics(c: str, a: str) -> Metrics:
         f"CASE WHEN regexp_matches({t}, {_SLASH}) THEN "
         f"TRY_CAST(regexp_extract({t}, '^([0-9]{{1,2}})', 1) AS INTEGER) END AS {f1}",
         f"CASE WHEN regexp_matches({t}, {_SLASH}) THEN "
-        f"TRY_CAST(regexp_extract({t}, '^[0-9]{{1,2}}[/.-]([0-9]{{1,2}})', 1) AS INTEGER) END AS {f2}",
+        f"TRY_CAST(regexp_extract({t}, '^[0-9]{{1,2}}[/.-]([0-9]{{1,2}})', 1) AS INTEGER) "
+        f"END AS {f2}",
         f"lower({t}) AS {lw}",
     ]
     words = ", ".join(_lit(w) for w in CANCELLED_WORDS)
@@ -420,31 +457,39 @@ def _text_metrics(c: str, a: str) -> Metrics:
     padded = f"{filled} AND {v} <> {t}"
     bad = _impossible_date(d)
     both = f"{sl} AND {f1} <= 12 AND {f2} <= 12 AND {f1} <> {f2}"
-    return first, second, [
-        ("blank", f"count_if({v} IS NULL OR {t} = '')"),
-        ("filled", f"count_if({filled})"),
-        ("padded", f"count_if({padded})"),
-        ("padded_ex", f"min({v}) FILTER (WHERE {padded})"),
-        ("num", f"count_if({filled} AND {n} IS NOT NULL)"),
-        # A value with a currency mark or a comma shows the fix best; a plain one otherwise.
-        ("num_ex", f"min({t}) FILTER (WHERE {n} IS NOT NULL AND NOT regexp_matches({t}, '^[+-]?[0-9]+$'))"),
-        ("num_any_ex", f"min({t}) FILTER (WHERE {n} IS NOT NULL)"),
-        ("lead0", f"count_if(regexp_matches({t}, '^[+-]?0[0-9]'))"),
-        ("neg", f"count_if({n} < 0)"),
-        ("neg_ex", f"min({t}) FILTER (WHERE {n} < 0)"),
-        ("iso", f"count_if({filled} AND {d} IS NOT NULL)"),
-        ("iso_ex", f"min({t}) FILTER (WHERE {d} IS NOT NULL AND NOT {bad})"),
-        ("iso_bad", f"count_if({bad})"),
-        ("iso_bad_ex", f"min({t}) FILTER (WHERE {bad})"),
-        ("slash", f"count_if({sl})"),
-        ("day_only", f"count_if({sl} AND {f1} > 12)"),
-        ("month_only", f"count_if({sl} AND {f2} > 12)"),
-        ("both_ex", f"min({t}) FILTER (WHERE {both})"),
-        ("slash_ex", f"min({t}) FILTER (WHERE {sl})"),
-        ("cancel", f"count_if({lw} IN ({words}))"),
-        ("cancel_ex", f"min({t}) FILTER (WHERE {lw} IN ({words}))"),
-        ("maxlen", f"max(length({v}))"),
-    ]
+    return (
+        first,
+        second,
+        [
+            ("blank", f"count_if({v} IS NULL OR {t} = '')"),
+            ("filled", f"count_if({filled})"),
+            ("padded", f"count_if({padded})"),
+            ("padded_ex", f"min({v}) FILTER (WHERE {padded})"),
+            ("num", f"count_if({filled} AND {n} IS NOT NULL)"),
+            # A value with a currency mark or a comma shows the fix best; a plain one otherwise.
+            (
+                "num_ex",
+                f"min({t}) FILTER (WHERE {n} IS NOT NULL "
+                f"AND NOT regexp_matches({t}, '^[+-]?[0-9]+$'))",
+            ),
+            ("num_any_ex", f"min({t}) FILTER (WHERE {n} IS NOT NULL)"),
+            ("lead0", f"count_if(regexp_matches({t}, '^[+-]?0[0-9]'))"),
+            ("neg", f"count_if({n} < 0)"),
+            ("neg_ex", f"min({t}) FILTER (WHERE {n} < 0)"),
+            ("iso", f"count_if({filled} AND {d} IS NOT NULL)"),
+            ("iso_ex", f"min({t}) FILTER (WHERE {d} IS NOT NULL AND NOT {bad})"),
+            ("iso_bad", f"count_if({bad})"),
+            ("iso_bad_ex", f"min({t}) FILTER (WHERE {bad})"),
+            ("slash", f"count_if({sl})"),
+            ("day_only", f"count_if({sl} AND {f1} > 12)"),
+            ("month_only", f"count_if({sl} AND {f2} > 12)"),
+            ("both_ex", f"min({t}) FILTER (WHERE {both})"),
+            ("slash_ex", f"min({t}) FILTER (WHERE {sl})"),
+            ("cancel", f"count_if({lw} IN ({words}))"),
+            ("cancel_ex", f"min({t}) FILTER (WHERE {lw} IN ({words}))"),
+            ("maxlen", f"max(length({v}))"),
+        ],
+    )
 
 
 def _value_metrics(col: Column, c: str, a: str) -> Metrics:
@@ -611,7 +656,8 @@ def _read_examples(
     for j, col in enumerate(cols):
         first, second, aggs = _value_metrics(col, _q(col.name), f"_m{j}")
         need = [
-            (k, sql) for k, sql in aggs
+            (k, sql)
+            for k, sql in aggs
             if k in _EXAMPLE_OF and int(stats[col.name].get(_EXAMPLE_OF[k]) or 0)
         ]
         if need:
@@ -741,7 +787,9 @@ def _example_date(rd: _Lease, raw: str | None, order: str | None) -> str | None:
     expr = _ordered_date("v", order) if order else "TRY_CAST(trim(v) AS DATE)"
     con = rd.open()
     try:
-        row = con.execute(f"SELECT CAST({expr} AS VARCHAR) FROM (SELECT {_lit(raw)} AS v)").fetchone()
+        row = con.execute(
+            f"SELECT CAST({expr} AS VARCHAR) FROM (SELECT {_lit(raw)} AS v)"
+        ).fetchone()
     finally:
         con.close()
     return str(row[0]) if row and row[0] is not None else None
@@ -790,8 +838,13 @@ def _findings(
                 raw = s.get("padded_ex")
                 out.append(
                     Finding(
-                        f"extra_spaces:{name}", "extra_spaces", name, padded, raw,
-                        raw.strip() if isinstance(raw, str) else None, "fix",
+                        f"extra_spaces:{name}",
+                        "extra_spaces",
+                        name,
+                        padded,
+                        raw,
+                        raw.strip() if isinstance(raw, str) else None,
+                        "fix",
                     )
                 )
             num, iso, slash = (int(s.get(k) or 0) for k in ("num", "iso", "slash"))
@@ -802,8 +855,13 @@ def _findings(
                 raw = s.get("num_ex") or s.get("num_any_ex")
                 out.append(
                     Finding(
-                        f"number_as_text:{name}", "number_as_text", name, filled, raw,
-                        _example_number(rd, raw), "fix",
+                        f"number_as_text:{name}",
+                        "number_as_text",
+                        name,
+                        filled,
+                        raw,
+                        _example_number(rd, raw),
+                        "fix",
                         detail={"not_read": filled - num},
                     )
                 )
@@ -811,7 +869,12 @@ def _findings(
                 both = s.get("both_ex") or s.get("slash_ex")
                 out.append(
                     Finding(
-                        f"mixed_date_order:{name}", "mixed_date_order", name, slash, both, None,
+                        f"mixed_date_order:{name}",
+                        "mixed_date_order",
+                        name,
+                        slash,
+                        both,
+                        None,
                         "ask",
                         choices={o: _example_date(rd, both, o) or "" for o in ORDERS},
                         detail={
@@ -826,30 +889,50 @@ def _findings(
                 raw = s.get("iso_ex")
                 out.append(
                     Finding(
-                        f"date_as_text:{name}", "date_as_text", name, filled, raw,
-                        _example_date(rd, raw, None), "fix",
+                        f"date_as_text:{name}",
+                        "date_as_text",
+                        name,
+                        filled,
+                        raw,
+                        _example_date(rd, raw, None),
+                        "fix",
                         detail={"not_read": filled - iso},
                     )
                 )
             if datey and int(s.get("iso_bad") or 0):
                 out.append(
                     Finding(
-                        f"impossible_dates:{name}", "impossible_dates", name,
-                        int(s["iso_bad"]), s.get("iso_bad_ex"), None, "set_aside",
+                        f"impossible_dates:{name}",
+                        "impossible_dates",
+                        name,
+                        int(s["iso_bad"]),
+                        s.get("iso_bad_ex"),
+                        None,
+                        "set_aside",
                     )
                 )
             if numeric and int(s.get("neg") or 0):
                 out.append(
                     Finding(
-                        f"negative_values:{name}", "negative_values", name, int(s["neg"]),
-                        s.get("neg_ex"), None, "name",
+                        f"negative_values:{name}",
+                        "negative_values",
+                        name,
+                        int(s["neg"]),
+                        s.get("neg_ex"),
+                        None,
+                        "name",
                     )
                 )
             if int(s.get("cancel") or 0):
                 out.append(
                     Finding(
-                        f"cancelled_lines:{name}", "cancelled_lines", name, int(s["cancel"]),
-                        s.get("cancel_ex"), None, "name",
+                        f"cancelled_lines:{name}",
+                        "cancelled_lines",
+                        name,
+                        int(s["cancel"]),
+                        s.get("cancel_ex"),
+                        None,
+                        "name",
                     )
                 )
             if not (numeric or datey) and many < KEY_SHARE * filled:
@@ -863,22 +946,37 @@ def _findings(
         if col.family in {"number", "float"} and int(s.get("neg") or 0):
             out.append(
                 Finding(
-                    f"negative_values:{name}", "negative_values", name, int(s["neg"]),
-                    s.get("neg_ex"), None, "name",
+                    f"negative_values:{name}",
+                    "negative_values",
+                    name,
+                    int(s["neg"]),
+                    s.get("neg_ex"),
+                    None,
+                    "name",
                 )
             )
         if col.family == "float" and int(s.get("nonfinite") or 0):
             out.append(
                 Finding(
-                    f"impossible_numbers:{name}", "impossible_numbers", name,
-                    int(s["nonfinite"]), s.get("nonfinite_ex"), None, "set_aside",
+                    f"impossible_numbers:{name}",
+                    "impossible_numbers",
+                    name,
+                    int(s["nonfinite"]),
+                    s.get("nonfinite_ex"),
+                    None,
+                    "set_aside",
                 )
             )
         if col.family == "date" and int(s.get("date_bad") or 0):
             out.append(
                 Finding(
-                    f"impossible_dates:{name}", "impossible_dates", name, int(s["date_bad"]),
-                    s.get("date_bad_ex"), None, "set_aside",
+                    f"impossible_dates:{name}",
+                    "impossible_dates",
+                    name,
+                    int(s["date_bad"]),
+                    s.get("date_bad_ex"),
+                    None,
+                    "set_aside",
                 )
             )
     return out
@@ -1041,9 +1139,7 @@ def _plan(cols: list[Column], fixes: list[Fix]) -> dict[str, Any]:
             raise CleanProblem("choice_needed", f.column)
     return {
         "dup": any(f.kind == "duplicate_rows" for f in fixes),
-        "by_column": {
-            c.name: [f for f in fixes if f.column == c.name] for c in cols
-        },
+        "by_column": {c.name: [f for f in fixes if f.column == c.name] for c in cols},
     }
 
 
@@ -1087,7 +1183,8 @@ def _apply_sql(
                     f"""
                     CREATE TEMP TABLE {m} AS
                     SELECT k, first(v ORDER BY n DESC, v) AS v FROM (
-                      SELECT lower(trim({_q(col.name)})) AS k, trim({_q(col.name)}) AS v, COUNT(*) AS n
+                      SELECT lower(trim({_q(col.name)})) AS k, trim({_q(col.name)}) AS v,
+                             COUNT(*) AS n
                         FROM {rel} WHERE trim({_q(col.name)}) <> '' GROUP BY 1, 2
                     ) GROUP BY k HAVING COUNT(*) > 1
                     """
@@ -1118,7 +1215,8 @@ def _apply_sql(
                 # More decimals than a fix keeps would change the value: set aside, not rounded.
                 aside.append(
                     (
-                        f"{num} IS NOT NULL AND length(split_part({_stripped(old)}, '.', 2)) > {MAX_SCALE}",
+                        f"{num} IS NOT NULL "
+                        f"AND length(split_part({_stripped(old)}, '.', 2)) > {MAX_SCALE}",
                         "too_many_decimals",
                         col.name,
                     )
@@ -1196,16 +1294,15 @@ def _run_apply(
         con.execute(f"CREATE TEMP VIEW _dms_clean_src AS SELECT *, rowid AS {_ORD} FROM {rel}")
     else:
         con.execute(
-            f"CREATE TEMP TABLE _dms_clean_src AS SELECT *, row_number() OVER () AS {_ORD} FROM {rel}"
+            f"CREATE TEMP TABLE _dms_clean_src AS "
+            f"SELECT *, row_number() OVER () AS {_ORD} FROM {rel}"
         )
     scored_sql, _aside, fixed = _apply_sql(con, rel, cols, fixes, run_id)
     # Scored once, then read three times. As a view the window over every column and
     # every conversion ran again for each read. Past the memory limit it spills.
     con.execute("DROP TABLE IF EXISTS _dms_clean_scored")
     con.execute(f"CREATE TEMP TABLE _dms_clean_scored AS {scored_sql}")
-    out_cols = ", ".join(
-        f"{_q(f'__dms_new_{i}')} AS {_q(c.name)}" for i, c in enumerate(cols)
-    )
+    out_cols = ", ".join(f"{_q(f'__dms_new_{i}')} AS {_q(c.name)}" for i, c in enumerate(cols))
     old_cols = ", ".join(_q(c.name) for c in cols)
     ks, kt = _split(kept)
     qs, qt = _split(aside_table)
@@ -1237,9 +1334,12 @@ def _run_apply(
             else:
                 parts.append(f"count_if({o} IS DISTINCT FROM CAST({n} AS VARCHAR))")
             parts.append(f"count_if({_filled(o)} AND {n} IS NULL)")
-        got = con.execute(
-            f"SELECT {', '.join(parts)} FROM _dms_clean_scored WHERE {_q(_REASON)} IS NULL"
-        ).fetchone() or ()
+        got = (
+            con.execute(
+                f"SELECT {', '.join(parts)} FROM _dms_clean_scored WHERE {_q(_REASON)} IS NULL"
+            ).fetchone()
+            or ()
+        )
         for j, (name, f, _old, _new) in enumerate(fixed):
             lost = int(got[2 * j + 1] or 0)
             if lost:
@@ -1309,7 +1409,9 @@ def _write(path: Path, run: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
         con.close()
 
 
-def _fixes_from(findings: list[dict[str, Any]], chosen: Iterable[str], choices: dict[str, str]) -> list[Fix]:
+def _fixes_from(
+    findings: list[dict[str, Any]], chosen: Iterable[str], choices: dict[str, str]
+) -> list[Fix]:
     by_id = {str(f["id"]): f for f in findings}
     out: list[Fix] = []
     for fid in dict.fromkeys(chosen):
@@ -1389,7 +1491,8 @@ def figure(path: Path, *, space_id: str, grant: str) -> dict[str, Any]:
         if held is not None and held.get("state") == "applied" and held.get("kept_table"):
             s, t = _split(str(held["kept_table"]))
             exists = con.execute(
-                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
+                "SELECT COUNT(*) FROM information_schema.tables "
+                "WHERE table_schema = ? AND table_name = ?",
                 [s, t],
             ).fetchone()
             if exists and int(exists[0]):
@@ -1409,7 +1512,9 @@ def receipt(path: Path, *, space_id: str, grant: str) -> dict[str, Any]:
 # --- a daily copy after Apply ------------------------------------------------------
 
 
-def after_copy(space_id: str, tables: Iterable[str], *, path: Path | None = None) -> list[dict[str, Any]]:
+def after_copy(
+    space_id: str, tables: Iterable[str], *, path: Path | None = None
+) -> list[dict[str, Any]]:
     """The same approved fixes on a fresh copy, and a fresh look for new kinds."""
     if not enabled():
         return []
@@ -1427,9 +1532,7 @@ def after_copy(space_id: str, tables: Iterable[str], *, path: Path | None = None
         try:
             fresh = scan_table(db, grant)
             pending = [f for f in fresh["findings"] if f["id"] not in seen]
-            done.append(
-                _write(db, _reapply(space_id, grant, fixes, pending, db))
-            )
+            done.append(_write(db, _reapply(space_id, grant, fixes, pending, db)))
             with _LOCK:
                 for f in fresh["findings"]:
                     f["new_since_apply"] = f["id"] not in seen
@@ -1446,8 +1549,13 @@ def _reapply(
     def run(con: Any) -> dict[str, Any]:
         out = _run_apply(con, db, space_id=space_id, grant=grant, fixes=fixes, expect_rows=None)
         _put_state(
-            con, space_id, grant, run_id=out["run_id"], pending=pending,
-            applied_at=_now(), actor="daily copy",
+            con,
+            space_id,
+            grant,
+            run_id=out["run_id"],
+            pending=pending,
+            applied_at=_now(),
+            actor="daily copy",
         )
         out["new_findings"] = pending
         return out
@@ -1520,7 +1628,9 @@ def start_scan(path: Path, *, space_id: str, tables: list[str]) -> dict[str, Any
                         f["new_since_apply"] = f["id"] not in seen
                 with _LOCK:
                     _LAST[(space_id, name)] = got
-                    entry.update(state="done", rows_read=got["rows"], rows_total=got["rows"], result=got)
+                    entry.update(
+                        state="done", rows_read=got["rows"], rows_total=got["rows"], result=got
+                    )
             except CleanProblem as exc:
                 with _LOCK:
                     entry.update(state="failed", problem=exc.to_dict())

@@ -72,7 +72,8 @@ def _lake(tmp_path: Path) -> Path:
         "CREATE SCHEMA bronze",
         MESSY,
         "CREATE TABLE bronze.qty (sku VARCHAR, qty DOUBLE, made DATE)",
-        "INSERT INTO bronze.qty VALUES ('k1', -2, DATE '2024-01-01'), ('k2', 'inf', DATE '1850-01-01'), "
+        "INSERT INTO bronze.qty VALUES ('k1', -2, DATE '2024-01-01'), "
+        "('k2', 'inf', DATE '1850-01-01'), "
         "('k3', 4, DATE '2024-03-01')",
         "CREATE TABLE bronze.empty (a VARCHAR, b INTEGER)",
         "CREATE TABLE bronze.secret (x VARCHAR)",
@@ -133,7 +134,11 @@ def test_a_look_finds_every_kind_with_column_example_and_rows(tmp_path: Path) ->
     assert found["blank_key:id"]["rows"] == 1
 
     spaces = found["extra_spaces:city name"]
-    assert (spaces["rows"], spaces["before"], spaces["after"]) == (2, " Kuala Lumpur", "Kuala Lumpur")
+    assert (spaces["rows"], spaces["before"], spaces["after"]) == (
+        2,
+        " Kuala Lumpur",
+        "Kuala Lumpur",
+    )
     case = found["letter_case:city name"]
     assert (case["rows"], case["before"], case["after"]) == (1, "KUALA LUMPUR", "Kuala Lumpur")
 
@@ -169,7 +174,10 @@ def test_a_look_finds_every_kind_with_column_example_and_rows(tmp_path: Path) ->
 def test_numbers_with_negatives_and_impossible_values_are_found(tmp_path: Path) -> None:
     lake = _lake(tmp_path)
     found = _by_id(space_clean.scan_table(lake, "bronze.qty"))
-    assert found["negative_values:qty"]["rows"] == 1 and found["negative_values:qty"]["action"] == "name"
+    assert (
+        found["negative_values:qty"]["rows"] == 1
+        and found["negative_values:qty"]["action"] == "name"
+    )
     assert found["impossible_numbers:qty"]["rows"] == 1
     assert found["impossible_dates:made"]["rows"] == 1
 
@@ -226,23 +234,37 @@ def test_dates_that_read_two_ways_are_asked_not_guessed(tmp_path: Path) -> None:
     chosen, _ = _all_fixes(scan)
     with pytest.raises(space_clean.CleanProblem) as got:
         space_clean.apply_fixes(
-            lake, space_id=SPACE, grant="bronze.orders", scan=scan, chosen=chosen, choices={},
+            lake,
+            space_id=SPACE,
+            grant="bronze.orders",
+            scan=scan,
+            chosen=chosen,
+            choices={},
             actor="s",
         )
     assert got.value.to_dict()["said"] == "Some dates can be read two ways, so nothing was changed."
     kept, _aside = space_clean.output_names(SPACE, "orders")
-    assert _rows(lake, f"SELECT COUNT(*) FROM information_schema.tables WHERE table_name = '{kept.split('.')[1]}'") == [(0,)]
+    assert _rows(
+        lake,
+        f"SELECT COUNT(*) FROM information_schema.tables WHERE table_name = '{kept.split('.')[1]}'",
+    ) == [(0,)]
 
 
 def test_month_first_sets_aside_the_dates_it_cannot_read(tmp_path: Path) -> None:
     lake = _lake(tmp_path)
     scan = space_clean.scan_table(lake, "bronze.orders")
     out = space_clean.apply_fixes(
-        lake, space_id=SPACE, grant="bronze.orders", scan=scan,
-        chosen=["mixed_date_order:ship date"], choices={"mixed_date_order:ship date": "month_first"},
+        lake,
+        space_id=SPACE,
+        grant="bronze.orders",
+        scan=scan,
+        chosen=["mixed_date_order:ship date"],
+        choices={"mixed_date_order:ship date": "month_first"},
         actor="s",
     )
-    aside = _rows(lake, f"SELECT \"ship date\", _set_aside_reason FROM {out['aside_table']} ORDER BY 1")
+    aside = _rows(
+        lake, f'SELECT "ship date", _set_aside_reason FROM {out["aside_table"]} ORDER BY 1'
+    )
     assert ("25/12/2024", "date_not_month_first") in aside
     kept = dict(_rows(lake, f"SELECT id, \"ship date\" FROM {out['kept_table']} WHERE id = 'A3'"))
     assert str(kept["A3"]) == "2024-01-02"  # 01/02/2024, month first
@@ -254,7 +276,12 @@ def test_apply_balances_names_each_set_aside_row_and_leaves_the_source(tmp_path:
     scan = space_clean.scan_table(lake, "bronze.orders")
     chosen, choices = _all_fixes(scan)
     out = space_clean.apply_fixes(
-        lake, space_id=SPACE, grant="bronze.orders", scan=scan, chosen=chosen, choices=choices,
+        lake,
+        space_id=SPACE,
+        grant="bronze.orders",
+        scan=scan,
+        chosen=chosen,
+        choices=choices,
         actor="s",
     )
     assert out["rows_in"] == 20
@@ -267,11 +294,22 @@ def test_apply_balances_names_each_set_aside_row_and_leaves_the_source(tmp_path:
         ("not_a_number", "amount"): 1,
     }
     # Every set-aside row is there, as it was, with its reason.
-    aside = _rows(lake, f"SELECT id, amount, _set_aside_reason FROM {out['aside_table']} ORDER BY 3")
-    assert sorted(r[2] for r in aside) == ["blank_key", "duplicate_row", "impossible_date", "not_a_number"]
+    aside = _rows(
+        lake, f"SELECT id, amount, _set_aside_reason FROM {out['aside_table']} ORDER BY 3"
+    )
+    assert sorted(r[2] for r in aside) == [
+        "blank_key",
+        "duplicate_row",
+        "impossible_date",
+        "not_a_number",
+    ]
     assert ("A5", "abc", "not_a_number") in aside
 
-    kept = _rows(lake, f"SELECT id, \"city name\", amount, \"order-date\", \"ship date\", status, \"we\"\"ird\" FROM {out['kept_table']}")
+    kept = _rows(
+        lake,
+        'SELECT id, "city name", amount, "order-date", "ship date", status, "we""ird" '
+        f'FROM {out["kept_table"]}',
+    )
     assert len(kept) == 16
     by_id = {r[0]: r for r in kept}
     assert by_id["A1"][1] == "Kuala Lumpur" and str(by_id["A1"][2]) == "1234.50"
@@ -297,14 +335,23 @@ def test_undo_brings_back_the_earlier_figure_and_names_the_table_read(tmp_path: 
     scan = space_clean.scan_table(lake, "bronze.orders")
     chosen, choices = _all_fixes(scan)
     out = space_clean.apply_fixes(
-        lake, space_id=SPACE, grant="bronze.orders", scan=scan, chosen=chosen, choices=choices,
+        lake,
+        space_id=SPACE,
+        grant="bronze.orders",
+        scan=scan,
+        chosen=chosen,
+        choices=choices,
         actor="s",
     )
     after = space_clean.figure(lake, space_id=SPACE, grant="bronze.orders")
     assert after["table_read"] == out["kept_table"] and after["rows"] == 16
     space_clean.undo(lake, space_id=SPACE, grant="bronze.orders", actor="s")
     assert space_clean.figure(lake, space_id=SPACE, grant="bronze.orders") == before
-    assert _rows(lake, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema IN ('silver','quarantine')") == [(0,)]
+    assert _rows(
+        lake,
+        "SELECT COUNT(*) FROM information_schema.tables "
+        "WHERE table_schema IN ('silver','quarantine')",
+    ) == [(0,)]
     with pytest.raises(space_clean.CleanProblem) as got:
         space_clean.undo(lake, space_id=SPACE, grant="bronze.orders", actor="s")
     assert got.value.code == "nothing_to_undo"
@@ -317,8 +364,13 @@ def test_a_table_that_changed_after_the_look_is_not_applied(tmp_path: Path) -> N
     chosen, choices = _all_fixes(scan)
     with pytest.raises(space_clean.CleanProblem) as got:
         space_clean.apply_fixes(
-            lake, space_id=SPACE, grant="bronze.orders", scan=scan, chosen=chosen,
-            choices=choices, actor="s",
+            lake,
+            space_id=SPACE,
+            grant="bronze.orders",
+            scan=scan,
+            chosen=chosen,
+            choices=choices,
+            actor="s",
         )
     assert got.value.to_dict()["fix"] == "Press Look at the data again, then apply."
 
@@ -334,7 +386,12 @@ def test_a_daily_copy_gets_the_same_fixes_and_new_kinds_are_proposed(
     scan = space_clean.scan_table(lake, "bronze.orders")
     chosen, choices = _all_fixes(scan)
     space_clean.apply_fixes(
-        lake, space_id=SPACE, grant="bronze.orders", scan=scan, chosen=chosen, choices=choices,
+        lake,
+        space_id=SPACE,
+        grant="bronze.orders",
+        scan=scan,
+        chosen=chosen,
+        choices=choices,
         actor="s",
     )
     # The daily copy replaces the bronze table: new rows, and a new kind of defect
@@ -343,7 +400,8 @@ def test_a_daily_copy_gets_the_same_fixes_and_new_kinds_are_proposed(
         lake,
         "CREATE OR REPLACE TABLE bronze.orders AS SELECT * FROM bronze.orders "
         "UNION ALL SELECT * FROM (VALUES ('D1', 'KUALA LUMPUR ', 'RM 2,000.00', '2024-03-01', "
-        "'13/03/2024', ' paid', 'g')) v(id, \"city name\", amount, \"order-date\", \"ship date\", status, \"we\"\"ird\")",
+        "'13/03/2024', ' paid', 'g')) "
+        'v(id, "city name", amount, "order-date", "ship date", status, "we""ird")',
     )
 
     class _Cfg:
@@ -356,7 +414,7 @@ def test_a_daily_copy_gets_the_same_fixes_and_new_kinds_are_proposed(
     assert got["runs"] == 2 and got["receipt"]["source_rows"] == 21
     assert got["receipt"]["passed"] == 17
     kept, _ = space_clean.output_names(SPACE, "orders")
-    d1 = _rows(lake, f"SELECT \"city name\", amount, \"ship date\" FROM {kept} WHERE id = 'D1'")
+    d1 = _rows(lake, f'SELECT "city name", amount, "ship date" FROM {kept} WHERE id = \'D1\'')
     assert [(r[0], str(r[1]), str(r[2])) for r in d1] == [("Kuala Lumpur", "2000.00", "2024-03-13")]
     state = space_clean.read_state(lake, SPACE, "bronze.orders")
     assert state is not None and state["actor"] == "daily copy"
@@ -366,7 +424,9 @@ def test_a_daily_copy_gets_the_same_fixes_and_new_kinds_are_proposed(
     assert {f["id"]: f["new_since_apply"] for f in last["findings"]}["extra_spaces:status"] is True
 
 
-def test_a_copy_does_nothing_while_the_flag_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_copy_does_nothing_while_the_flag_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv(space_clean.FLAG, raising=False)
     lake = _lake(tmp_path)
     assert space_clean.after_copy(SPACE, ["orders"], path=lake) == []
@@ -378,7 +438,16 @@ def test_a_copy_does_nothing_while_the_flag_is_off(tmp_path: Path, monkeypatch: 
 def test_two_hundred_columns_with_odd_names(tmp_path: Path) -> None:
     lake = tmp_path / "wide.duckdb"
     names = [f"c {i}" for i in range(190)] + [
-        'quote"d', "dash-ed", "1st", "数量", "Jumlah (RM)", "select", "a.b", "émigré", "_src", "x y z"
+        'quote"d',
+        "dash-ed",
+        "1st",
+        "数量",
+        "Jumlah (RM)",
+        "select",
+        "a.b",
+        "émigré",
+        "_src",
+        "x y z",
     ]
     cols = ", ".join('"' + n.replace('"', '""') + '" VARCHAR' for n in names)
     _exec(lake, "CREATE SCHEMA bronze", f'CREATE TABLE bronze."wide one" ({cols})')
@@ -394,19 +463,30 @@ def test_two_hundred_columns_with_odd_names(tmp_path: Path) -> None:
     assert "number_as_text:数量" in found and "number_as_text:Jumlah (RM)" in found
     assert not any(f["column"] == "_src" for f in scan["findings"])
     out = space_clean.apply_fixes(
-        lake, space_id=SPACE, grant="bronze.wide one", scan=scan,
-        chosen=[f["id"] for f in scan["findings"]], choices={}, actor="s",
+        lake,
+        space_id=SPACE,
+        grant="bronze.wide one",
+        scan=scan,
+        chosen=[f["id"] for f in scan["findings"]],
+        choices={},
+        actor="s",
     )
     assert out["rows_kept"] == 5 and out["rows_set_aside"] == 0
     con = duckdb.connect(str(lake), read_only=True)
     try:
         schema, table = out["kept_table"].split(".", 1)
-        got = [r[0] for r in con.execute(
-            "SELECT column_name FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position",
-            [schema, table],
-        ).fetchall()]
+        got = [
+            r[0]
+            for r in con.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position",
+                [schema, table],
+            ).fetchall()
+        ]
         assert got == names
-        row = con.execute(f'SELECT "c 3", "数量" FROM {schema}."{table}" ORDER BY "数量"').fetchall()
+        row = con.execute(
+            f'SELECT "c 3", "数量" FROM {schema}."{table}" ORDER BY "数量"'
+        ).fetchall()
         assert row[0] == ("v1", 1 * 193)
     finally:
         con.close()
@@ -415,7 +495,9 @@ def test_two_hundred_columns_with_odd_names(tmp_path: Path) -> None:
 # --- a million rows inside the memory limit -------------------------------------------
 
 
-def test_a_million_rows_inside_the_memory_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_million_rows_inside_the_memory_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import resource
 
     lake = tmp_path / "big.duckdb"
@@ -432,7 +514,9 @@ def test_a_million_rows_inside_the_memory_limit(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setenv("DMS_LAKE_MEMORY_LIMIT", "256MB")
     seen: list[int] = []
     started = time.monotonic()
-    scan = space_clean.scan_table(lake, "bronze.big", progress=lambda p: seen.append(p.get("rows_read", 0)))
+    scan = space_clean.scan_table(
+        lake, "bronze.big", progress=lambda p: seen.append(p.get("rows_read", 0))
+    )
     assert scan["rows"] == 1_000_010
     reading = [r for r in seen if r]
     assert reading[0] == space_clean.SCAN_SLICE_ROWS and max(reading) == 1_000_010
@@ -442,8 +526,13 @@ def test_a_million_rows_inside_the_memory_limit(tmp_path: Path, monkeypatch: pyt
     assert found["extra_spaces:region"]["rows"] == 1001
     assert found["number_as_text:amount"]["rows"] == 1_000_010
     out = space_clean.apply_fixes(
-        lake, space_id=SPACE, grant="bronze.big", scan=scan,
-        chosen=[f["id"] for f in scan["findings"]], choices={}, actor="s",
+        lake,
+        space_id=SPACE,
+        grant="bronze.big",
+        scan=scan,
+        chosen=[f["id"] for f in scan["findings"]],
+        choices={},
+        actor="s",
     )
     assert out["rows_in"] == 1_000_010
     assert (out["rows_kept"], out["rows_set_aside"]) == (1_000_000, 10)
@@ -525,15 +614,24 @@ def test_route_look_apply_undo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             "bronze.qty": ("done", 3, 3),
         }
 
-        view = client.get(f"/v1/spaces/{SPACE}/clean/table", params={"table": "bronze.orders"}).json()
-        assert view["figure"] == {"table": "bronze.orders", "table_read": "bronze.orders", "rows": 20}
+        view = client.get(
+            f"/v1/spaces/{SPACE}/clean/table", params={"table": "bronze.orders"}
+        ).json()
+        assert view["figure"] == {
+            "table": "bronze.orders",
+            "table_read": "bronze.orders",
+            "rows": 20,
+        }
         assert view["receipt"]["state"] == "no_receipt_yet"
         ids = [f["id"] for f in view["scan"]["findings"]]
 
         res = client.post(
             f"/v1/spaces/{SPACE}/clean/apply",
-            json={"table": "bronze.orders", "fixes": ids,
-                  "choices": {"mixed_date_order:ship date": "day_first"}},
+            json={
+                "table": "bronze.orders",
+                "fixes": ids,
+                "choices": {"mixed_date_order:ship date": "day_first"},
+            },
         )
         assert res.status_code == 200, res.text
         body = res.json()
@@ -541,16 +639,22 @@ def test_route_look_apply_undo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         assert body["figure_before"]["rows"] == 20
         assert body["figure_after"]["table_read"] == body["kept_table"]
         assert body["figure_after"]["rows"] == body["rows_kept"] == 16
-        assert body["receipt"]["receipt"]["passed"] + body["receipt"]["receipt"]["quarantined"] == 20
+        assert (
+            body["receipt"]["receipt"]["passed"] + body["receipt"]["receipt"]["quarantined"] == 20
+        )
 
         res = client.post(f"/v1/spaces/{SPACE}/clean/undo", json={"table": "bronze.orders"})
         assert res.status_code == 200, res.text
         assert res.json()["figure_after"] == {
-            "table": "bronze.orders", "table_read": "bronze.orders", "rows": 20,
+            "table": "bronze.orders",
+            "table_read": "bronze.orders",
+            "rows": 20,
         }
 
 
-def test_route_refuses_in_one_plain_sentence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_route_refuses_in_one_plain_sentence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     lake = _lake(tmp_path)
     with _route_client(lake, monkeypatch) as client:
         res = client.get(f"/v1/spaces/{SPACE}/clean/table", params={"table": "bronze.secret"})
@@ -558,9 +662,14 @@ def test_route_refuses_in_one_plain_sentence(tmp_path: Path, monkeypatch: pytest
         assert res.json()["detail"]["said"] == "This Space cannot read that table."
         assert "not this space" not in res.text
 
-        res = client.post(f"/v1/spaces/{SPACE}/clean/apply", json={"table": "bronze.orders", "fixes": ["x"]})
+        res = client.post(
+            f"/v1/spaces/{SPACE}/clean/apply", json={"table": "bronze.orders", "fixes": ["x"]}
+        )
         assert res.status_code == 409
-        assert res.json()["detail"]["said"] == "DMS has not looked at this table since it last started."
+        assert (
+            res.json()["detail"]["said"]
+            == "DMS has not looked at this table since it last started."
+        )
 
         res = client.post(f"/v1/spaces/{SPACE}/clean/scans", json={"tables": ["bronze.secret"]})
         assert res.status_code == 404
@@ -588,7 +697,9 @@ def test_a_refused_gate_applies_nothing(tmp_path: Path, monkeypatch: pytest.Monk
 
     def gate(*, action: str, **_: Any) -> Any:
         calls.append(action)
-        return ComplianceDecision(allowed=action != "space_clean.apply", reason="policy_no", action=action)
+        return ComplianceDecision(
+            allowed=action != "space_clean.apply", reason="policy_no", action=action
+        )
 
     lake = _lake(tmp_path)
     with _route_client(lake, monkeypatch, gate=gate) as client:
@@ -599,4 +710,6 @@ def test_a_refused_gate_applies_nothing(tmp_path: Path, monkeypatch: pytest.Monk
         )
         assert res.status_code == 403
     assert "space_clean.apply" in calls and "space_clean.scan" in calls
-    assert _rows(lake, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'silver'") == [(0,)]
+    assert _rows(
+        lake, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'silver'"
+    ) == [(0,)]

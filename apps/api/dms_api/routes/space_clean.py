@@ -77,16 +77,6 @@ def _ready(space_id: str, store: Any, settings: Any) -> str:
     return actor
 
 
-def _gate(action: str, actor: str, cortex: Any, meta: dict[str, Any], *, mutation: bool) -> None:
-    decision = compliance_gate(
-        action=action,
-        actor=actor,
-        metadata={"task_id": action, **meta},
-        client=cortex,
-    )
-    enforce(decision, mutation=mutation)
-
-
 def _refused(exc: SpaceCleanRefused) -> JSONResponse:
     return JSONResponse(status_code=exc.status, content={"detail": exc.problem})
 
@@ -96,7 +86,13 @@ def clean_tables(
     space_id: str, settings: SettingsDep, cortex: CortexDep, store: SpaceStoreDep
 ) -> dict[str, Any] | JSONResponse:
     actor = _ready(space_id, store, settings)
-    _gate("space_clean.read", actor, cortex, {"space_id": space_id}, mutation=False)
+    decision = compliance_gate(
+        action="space_clean.read",
+        actor=actor,
+        metadata={"task_id": "space_clean.read", "space_id": space_id},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
     return {"space_id": space_id, "tables": space_clean_tables(space_id)}
 
 
@@ -105,13 +101,13 @@ def start_clean_scan(
     space_id: str, body: ScanIn, settings: SettingsDep, cortex: CortexDep, store: SpaceStoreDep
 ) -> dict[str, Any] | JSONResponse:
     actor = _ready(space_id, store, settings)
-    _gate(
-        "space_clean.scan",
-        actor,
-        cortex,
-        {"space_id": space_id, "tables": len(body.tables)},
-        mutation=False,
+    decision = compliance_gate(
+        action="space_clean.scan",
+        actor=actor,
+        metadata={"task_id": "space_clean.scan", "space_id": space_id, "tables": len(body.tables)},
+        client=cortex,
     )
+    enforce(decision, mutation=False)
     try:
         return space_clean_start(space_id, body.tables)
     except SpaceCleanRefused as exc:
@@ -123,7 +119,13 @@ def read_clean_scan(
     space_id: str, job_id: str, settings: SettingsDep, cortex: CortexDep, store: SpaceStoreDep
 ) -> dict[str, Any] | JSONResponse:
     actor = _ready(space_id, store, settings)
-    _gate("space_clean.read", actor, cortex, {"space_id": space_id}, mutation=False)
+    decision = compliance_gate(
+        action="space_clean.read",
+        actor=actor,
+        metadata={"task_id": "space_clean.read", "space_id": space_id},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
     try:
         return space_clean_status(space_id, job_id)
     except SpaceCleanRefused as exc:
@@ -139,7 +141,13 @@ def read_clean_table(
     table: str = Query(min_length=1, max_length=256),
 ) -> dict[str, Any] | JSONResponse:
     actor = _ready(space_id, store, settings)
-    _gate("space_clean.read", actor, cortex, {"space_id": space_id, "table": table}, mutation=False)
+    decision = compliance_gate(
+        action="space_clean.read",
+        actor=actor,
+        metadata={"task_id": "space_clean.read", "space_id": space_id, "table": table},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
     try:
         return space_clean_view(space_id, table)
     except SpaceCleanRefused as exc:
@@ -151,13 +159,18 @@ def apply_clean(
     space_id: str, body: ApplyIn, settings: SettingsDep, cortex: CortexDep, store: SpaceStoreDep
 ) -> dict[str, Any] | JSONResponse:
     actor = _ready(space_id, store, settings)
-    _gate(
-        "space_clean.apply",
-        actor,
-        cortex,
-        {"space_id": space_id, "table": body.table, "fixes": len(body.fixes)},
-        mutation=True,
+    decision = compliance_gate(
+        action="space_clean.apply",
+        actor=actor,
+        metadata={
+            "task_id": "space_clean.apply",
+            "space_id": space_id,
+            "table": body.table,
+            "fixes": len(body.fixes),
+        },
+        client=cortex,
     )
+    enforce(decision, mutation=True)
     try:
         return space_clean_apply(
             space_id, body.table, chosen=body.fixes, choices=body.choices, actor=actor
@@ -171,9 +184,13 @@ def undo_clean(
     space_id: str, body: UndoIn, settings: SettingsDep, cortex: CortexDep, store: SpaceStoreDep
 ) -> dict[str, Any] | JSONResponse:
     actor = _ready(space_id, store, settings)
-    _gate(
-        "space_clean.undo", actor, cortex, {"space_id": space_id, "table": body.table}, mutation=True
+    decision = compliance_gate(
+        action="space_clean.undo",
+        actor=actor,
+        metadata={"task_id": "space_clean.undo", "space_id": space_id, "table": body.table},
+        client=cortex,
     )
+    enforce(decision, mutation=True)
     try:
         return space_clean_undo(space_id, body.table, actor=actor)
     except SpaceCleanRefused as exc:
