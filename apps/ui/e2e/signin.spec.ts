@@ -37,6 +37,9 @@ async function install(page: Page) {
     if (server.endOnConnect && path === "/api/v1/studio/sources/sql") server.live = false;
     const signedIn = server.live && auth === `Bearer ${TOKEN}`;
 
+    if (path === "/api/v1/auth/providers") {
+      return json(route, 200, { sso: true, providers: [], guest_demo: { enabled: false, missing: [] } });
+    }
     if (path === "/api/v1/auth/login") {
       const body = JSON.parse(req.postData() || "{}") as { email?: string; password?: string };
       if (body.email === EMAIL && body.password === PASSWORD) {
@@ -139,7 +142,9 @@ test("signed out, only the sign-in screen shows and no data is asked for", async
   await expect(page.getByTestId("sql-source-form")).toHaveCount(0);
   // Dev StrictMode may ask twice; nothing but "who is this" is asked.
   expect(seen.length).toBeGreaterThan(0);
-  expect(seen.every((s) => s.path === "/api/v1/auth/me")).toBe(true);
+  expect(seen.every((s) => s.path === "/api/v1/auth/me" || s.path === "/api/v1/auth/providers")).toBe(
+    true,
+  );
 });
 
 test("a wrong password is refused in words", async ({ page }) => {

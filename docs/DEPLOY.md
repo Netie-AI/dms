@@ -419,6 +419,22 @@ The file holds one `tenant <DMS_TENANT_ID> <company name>` line, then one `user 
 
 With `DMS_SSO=1`, the UI shows a sign-in screen and loads nothing until a person signs in. Every call then carries that person's session, chat included. A Studio SQL connect works for a signed-in steward or admin, and the gate event names that person rather than the deployment. Signed out, it is 401. Sign out ends the session on the server too (`POST /v1/auth/logout`).
 
+**OIDC (Google, Microsoft Entra, Okta).** Optional. `GET /v1/auth/providers` lists which providers are configured (env *names* that are still missing, never secret values). The login page only shows buttons for configured providers. Each provider needs `DMS_OIDC_<NAME>_CLIENT_ID` and either `DMS_OIDC_<NAME>_CLIENT_SECRET` or `DMS_OIDC_<NAME>_CRED_REF` (OpenVault). Entra also needs `DMS_OIDC_ENTRA_TENANT` (the directory UUID). Okta also needs `DMS_OIDC_OKTA_ISSUER` (`https://...`). Authorize uses PKCE S256, `state`, and `nonce`. Redirect URIs must be `https` (or loopback `http`). Optional `DMS_OIDC_REDIRECT_URIS` is a comma-separated allowlist; when set, only those exact URIs are sent to the IdP. Session cookies are HttpOnly, SameSite=Lax, and Secure when the request is HTTPS (`X-Forwarded-Proto` counts, so a trycloudflare tunnel is Secure).
+
+```
+DMS_OIDC_GOOGLE_CLIENT_ID=
+DMS_OIDC_GOOGLE_CLIENT_SECRET=          # or DMS_OIDC_GOOGLE_CRED_REF=oidc/google
+DMS_OIDC_ENTRA_CLIENT_ID=
+DMS_OIDC_ENTRA_TENANT=                  # directory UUID
+DMS_OIDC_ENTRA_CRED_REF=oidc/entra
+DMS_OIDC_OKTA_CLIENT_ID=
+DMS_OIDC_OKTA_ISSUER=https://example.okta.com/oauth2/default
+DMS_OIDC_OKTA_CRED_REF=oidc/okta
+# DMS_OIDC_REDIRECT_URIS=https://studio.example.com/api/v1/auth/oidc/google/callback
+```
+
+**Guest demo (off).** `DMS_GUEST_DEMO_ENABLED=1` (exact digit 1) and `DMS_GUEST_DEMO_SPACE_ID` (a Space UUID). Off, `POST /v1/auth/guest-demo` is 403 and the login page hides "Try Guest Demo". On, that button mints a 30-minute viewer session pinned to that Space. It cannot open another Space, `/v1/admin`, `/v1/gov`, `/v1/connect`, Studio SQL connect, or key routes (403 `guest_demo_forbidden`). Leave it unset on a customer install.
+
 What persists: people do, because they are read from the file at start. Sessions live in process memory for 12 hours, so a restart signs everyone out and they sign in again. No Postgres is needed for sign-in.
 
 Known gaps with SSO on: the Studio ask-stage stream (an EventSource) and the Gov "spend.csv" link cannot send a header, so they get 401. The stage stream turns itself off and the ask still answers.

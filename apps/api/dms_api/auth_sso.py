@@ -11,8 +11,14 @@ and may POST ``/v1/chat``. Viewer reads. Steward and admin may mutate. The
 service bearer keeps the deployment steward's calls.
 
 OIDC providers are Google, Microsoft Entra, and a generic Okta issuer.
-Client secrets are read by an OpenVault ``cred_ref`` (``load_vault_secret``).
-Nothing here has a default secret.
+Client secrets come from ``DMS_OIDC_<PROVIDER>_CLIENT_SECRET`` or an OpenVault
+``cred_ref`` (``load_vault_secret``). Nothing here has a default secret.
+Authorize uses PKCE S256, ``state``, and ``nonce``. Redirect URIs are checked
+before they are sent to the IdP.
+
+Guest demo (``DMS_GUEST_DEMO_ENABLED=1``, off otherwise) mints a short-lived
+viewer session pinned to ``DMS_GUEST_DEMO_SPACE_ID``. It cannot open another
+Space, admin, gov, connect, or key routes.
 """
 
 from __future__ import annotations
@@ -44,13 +50,31 @@ from starlette.responses import JSONResponse, Response
 logger = logging.getLogger(__name__)
 
 FLAG = "DMS_SSO"
+GUEST_FLAG = "DMS_GUEST_DEMO_ENABLED"
+GUEST_SPACE_FLAG = "DMS_GUEST_DEMO_SPACE_ID"
+SESSION_COOKIE = "dms_session"
+OIDC_STATE_COOKIE = "dms_oidc_state"
 ROLES = frozenset({"admin", "steward", "analyst", "viewer"})
 OIDC_PROVIDERS = ("google", "entra", "okta")
+OIDC_PROVIDER_LABELS = {"google": "Google", "entra": "Microsoft", "okta": "Okta"}
 PBKDF2_ROUNDS = 200_000
 _SESSION_TTL_S = 12 * 60 * 60
+_GUEST_TTL_S = 30 * 60
 _STATE_TTL_S = 10 * 60
 _MAX_STATES = 1000
 _TOKEN_MAX = 16_000
+_GUEST_EMAIL = "guest-demo@invalid"
+_GUEST_DENIED_PREFIXES = (
+    "/v1/admin",
+    "/v1/gov",
+    "/v1/connect",
+    "/v1/studio/sources",
+    "/v1/studio/skills",
+    "/v1/pipeline/webhooks",
+    "/v1/ready",
+    "/keys",
+    "/v1/keys",
+)
 
 _ROLE_RANK = {"viewer": 0, "analyst": 1, "steward": 2, "admin": 3}
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -60,6 +84,7 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 ALLOWED_GET_PATHS = frozenset(
     [
         "/health",
+        "/v1/auth/providers",
         *[
             f"/v1/auth/oidc/{name}/{step}"
             for name in OIDC_PROVIDERS
@@ -78,9 +103,10 @@ _DUMMY_SALT = b"dms-sso-dummy-salt"
 class AuthError(Exception):
     """A refusal. ``code`` is the only text a response may carry."""
 
-    def __init__(self, code: str, status: int = 401) -> None:
+    def __init__(self, code: str, status: int = 401, extra: dict[str, Any] | None = None) -> None:
         self.code = code
         self.status = status
+        self.extra = extra or {}
         super().__init__(code)
 
 
@@ -91,6 +117,8 @@ class Principal:
     tenant_id: str
     role: str
     kind: str  # "user" or "service"
+    guest_demo: bool = False
+    space_id: str | None = None
 
 
 @dataclass
@@ -107,6 +135,8 @@ class _Session:
     tenant_id: str
     role: str
     expires: float
+    guest_demo: bool = False
+    space_id: str | None = None
 
 
 @dataclass
@@ -115,6 +145,7 @@ class _State:
     redirect_uri: str
     nonce: str
     expires: float
+    code_verifier: str = ""
 
 
 @dataclass(frozen=True)
@@ -147,6 +178,24 @@ def enabled() -> bool:
     ``true``, ``yes``, ``on``, and a padded `` 1 `` stay off.
     """
     return os.environ.get(FLAG, "0") == "1"
+
+
+def guest_demo_enabled() -> bool:
+    """True only when ``DMS_GUEST_DEMO_ENABLED`` is exactly the digit ``1``."""
+    return os.environ.get(GUEST_FLAG, "0") == "1"
+
+
+def guest_demo_space_id() -> str | None:
+    """Configured demo Space id, or None when missing or not a UUID."""
+    raw = os.environ.get(GUEST_SPACE_FLAG, "").strip()
+    if _UUID.fullmatch(raw) is None:
+        return None
+    return raw
+
+
+def guest_path_forbidden(path: str) -> bool:
+    """True when a guest demo session must not call ``path``."""
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in _GUEST_DENIED_PREFIXES)
 
 
 def open_to_the_network(argv: Sequence[str]) -> bool:
@@ -279,7 +328,7 @@ def unauthenticated_get_allowed(path: str) -> bool:
 def anonymous_allowed(method: str, path: str) -> bool:
     if method == "GET" and path in ALLOWED_GET_PATHS:
         return True
-    return method == "POST" and path == "/v1/auth/login"
+    return method == "POST" and path in {"/v1/auth/login", "/v1/auth/guest-demo"}
 
 
 def _hash_password(password: str, salt: bytes | None = None) -> str:
@@ -436,28 +485,44 @@ def _bootstrap_line(text: str) -> None:
     raise AuthError("bootstrap_rejected", 422)
 
 
-def _issue(user: _User, tenant_id: str, role: str) -> dict[str, str]:
+def _issue(
+    user: _User,
+    tenant_id: str,
+    role: str,
+    *,
+    guest_demo: bool = False,
+    space_id: str | None = None,
+) -> dict[str, str]:
     raw = secrets.token_urlsafe(32)
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    ttl = _GUEST_TTL_S if guest_demo else _SESSION_TTL_S
+    pinned = space_id if guest_demo else None
     _sessions[digest] = _Session(
         user_id=user.user_id,
         tenant_id=tenant_id,
         role=role,
-        expires=_now() + _SESSION_TTL_S,
+        expires=_now() + ttl,
+        guest_demo=guest_demo,
+        space_id=pinned,
     )
-    if _session_store is not None:
+    if _session_store is not None and not guest_demo:
         try:
             expires = _sessions[digest].expires
             _session_store.put(digest, user.email, tenant_id, _password_mark(user), expires)
         except Exception as exc:  # noqa: BLE001 - signed in until the next restart
             logger.warning("session not kept: %s", type(exc).__name__)
-    return {
+    payload = {
         "token": raw,
         "token_type": "bearer",
         "role": role,
         "tenant_id": tenant_id,
         "user_id": user.user_id,
     }
+    if guest_demo:
+        payload["guest_demo"] = "true"
+        if pinned:
+            payload["space_id"] = pinned
+    return payload
 
 
 def login(*, email: str, password: str, company: str | None) -> dict[str, str]:
@@ -504,6 +569,8 @@ def principal_for_token(token: str) -> Principal | None:
         tenant_id=row.tenant_id,
         role=row.role,
         kind="user",
+        guest_demo=row.guest_demo,
+        space_id=row.space_id,
     )
 
 
@@ -548,6 +615,16 @@ def resolve_bearer(headers: Mapping[str, str]) -> Principal | None:
 
 
 def role_allows(principal: Principal, method: str, path: str) -> bool:
+    if principal.guest_demo:
+        if guest_path_forbidden(path):
+            return False
+        if method in {"GET", "HEAD", "OPTIONS"}:
+            return True
+        if method == "POST" and path == _LOGOUT_POST:
+            return True
+        if method == "POST":
+            return path == _ANALYST_POST or path.startswith(_ANALYST_POST + "/")
+        return False
     if method in {"GET", "HEAD", "OPTIONS"}:
         return True
     if principal.role in {"admin", "steward"}:
@@ -577,9 +654,137 @@ def _redirect_ok(url: str) -> bool:
     parts = urlsplit(url)
     if parts.username or parts.password:
         return False
+    allow = [
+        item.strip()
+        for item in os.environ.get("DMS_OIDC_REDIRECT_URIS", "").split(",")
+        if item.strip()
+    ]
+    if allow:
+        return url in allow
     if parts.scheme == "https" and parts.hostname:
         return True
     return parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost"}
+
+
+def _pkce_pair() -> tuple[str, str]:
+    """RFC 7636 S256. The verifier stays in process state; only the challenge is sent."""
+    verifier = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def session_cookie_secure(request: Request) -> bool:
+    """Secure cookies on HTTPS, including a reverse-proxy / trycloudflare hop."""
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+    if forwarded:
+        return forwarded == "https"
+    return request.url.scheme == "https"
+
+
+def attach_session_cookie(
+    response: Response, token: str, request: Request, *, guest_demo: bool = False
+) -> None:
+    """HttpOnly session cookie. The token value is not logged."""
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=_GUEST_TTL_S if guest_demo else _SESSION_TTL_S,
+        httponly=True,
+        samesite="lax",
+        secure=session_cookie_secure(request),
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/")
+
+
+def attach_oidc_state_cookie(response: Response, state: str, request: Request) -> None:
+    response.set_cookie(
+        OIDC_STATE_COOKIE,
+        state,
+        max_age=_STATE_TTL_S,
+        httponly=True,
+        samesite="lax",
+        secure=session_cookie_secure(request),
+        path="/",
+    )
+
+
+def clear_oidc_state_cookie(response: Response) -> None:
+    response.delete_cookie(OIDC_STATE_COOKIE, path="/")
+
+
+def resolve_request(request: Request) -> Principal | None:
+    """Bearer first, then the HttpOnly session cookie. Cookies are never the service bearer."""
+    found = resolve_bearer(request.headers)
+    if found is not None:
+        return found
+    token = request.cookies.get(SESSION_COOKIE, "").strip()
+    if not token:
+        return None
+    from dms_core.harness_sec import demo_key_denied
+
+    if demo_key_denied(token):
+        return None
+    return principal_for_token(token)
+
+
+def _oidc_secret_ready(prefix: str) -> bool:
+    secret = os.environ.get(f"{prefix}_CLIENT_SECRET", "").strip()
+    cred_ref = os.environ.get(f"{prefix}_CRED_REF", "").strip()
+    return bool(secret or cred_ref)
+
+
+def provider_missing(name: str) -> list[str]:
+    """Env var *names* this provider still needs. Never a secret value."""
+    key = name.strip().lower()
+    if key not in OIDC_PROVIDERS:
+        return []
+    prefix = f"DMS_OIDC_{key.upper()}"
+    missing: list[str] = []
+    if not os.environ.get(f"{prefix}_CLIENT_ID", "").strip():
+        missing.append(f"{prefix}_CLIENT_ID")
+    if not _oidc_secret_ready(prefix):
+        missing.append(f"{prefix}_CLIENT_SECRET")
+        missing.append(f"{prefix}_CRED_REF")
+    entra_tenant = os.environ.get("DMS_OIDC_ENTRA_TENANT", "").strip()
+    if key == "entra" and _UUID.fullmatch(entra_tenant) is None:
+        missing.append("DMS_OIDC_ENTRA_TENANT")
+    if key == "okta":
+        issuer = os.environ.get("DMS_OIDC_OKTA_ISSUER", "").strip().rstrip("/")
+        if not _https_issuer(issuer):
+            missing.append("DMS_OIDC_OKTA_ISSUER")
+    return missing
+
+
+def list_auth_providers() -> dict[str, Any]:
+    """Safe discovery for the login UI. No secret values, no cred_ref values."""
+    providers = []
+    for name in OIDC_PROVIDERS:
+        missing = provider_missing(name)
+        providers.append(
+            {
+                "id": name,
+                "label": OIDC_PROVIDER_LABELS[name],
+                "configured": not missing,
+                "missing": missing,
+            }
+        )
+    space_id = guest_demo_space_id()
+    guest_missing: list[str] = []
+    if guest_demo_enabled() and space_id is None:
+        guest_missing.append(GUEST_SPACE_FLAG)
+    return {
+        "sso": True,
+        "providers": providers,
+        "guest_demo": {
+            "enabled": guest_demo_enabled() and space_id is not None,
+            "missing": guest_missing,
+        },
+    }
 
 
 def provider_config(name: str) -> OidcProvider | None:
@@ -589,7 +794,7 @@ def provider_config(name: str) -> OidcProvider | None:
     prefix = f"DMS_OIDC_{key.upper()}"
     client_id = os.environ.get(f"{prefix}_CLIENT_ID", "").strip()
     cred_ref = os.environ.get(f"{prefix}_CRED_REF", "").strip()
-    if not client_id or not cred_ref:
+    if not client_id or not _oidc_secret_ready(prefix):
         return None
     if key == "google":
         issuer = "https://accounts.google.com"
@@ -639,16 +844,24 @@ def _trim_states() -> None:
         _states.pop(next(iter(_states)))
 
 
-def begin_oidc(provider: str, redirect_uri: str) -> str:
+def begin_oidc(provider: str, redirect_uri: str) -> tuple[str, str]:
+    """Return ``(authorize_url, state)``. ``state`` is also set as an HttpOnly cookie."""
     cfg = provider_config(provider)
     if cfg is None:
-        raise AuthError("oidc_not_configured", 404)
+        raise AuthError(
+            "oidc_not_configured",
+            404,
+            extra={"missing": provider_missing(provider)},
+        )
     if not _redirect_ok(redirect_uri):
         raise AuthError("oidc_redirect_rejected", 400)
     _trim_states()
     state = secrets.token_urlsafe(24)
     nonce = secrets.token_urlsafe(18)
-    _states[state] = _State(cfg.name, redirect_uri, nonce, _now() + _STATE_TTL_S)
+    verifier, challenge = _pkce_pair()
+    _states[state] = _State(
+        cfg.name, redirect_uri, nonce, _now() + _STATE_TTL_S, verifier
+    )
     query = urlencode(
         {
             "client_id": cfg.client_id,
@@ -657,22 +870,35 @@ def begin_oidc(provider: str, redirect_uri: str) -> str:
             "scope": "openid email",
             "state": state,
             "nonce": nonce,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
         }
     )
-    return f"{cfg.authorize_url}?{query}"
+    return f"{cfg.authorize_url}?{query}", state
 
 
-def _exchange_code(cfg: OidcProvider, code: str, redirect_uri: str, secret: str) -> dict[str, Any]:
+def _exchange_code(
+    cfg: OidcProvider,
+    code: str,
+    redirect_uri: str,
+    secret: str,
+    code_verifier: str = "",
+) -> dict[str, Any]:
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "client_id": cfg.client_id,
+    }
+    if code_verifier:
+        data["code_verifier"] = code_verifier
+    auth: tuple[str, str] | None = (cfg.client_id, secret) if secret else None
     try:
         with httpx.Client(timeout=10.0) as client:
             response = client.post(
                 cfg.token_url,
-                data={
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": redirect_uri,
-                },
-                auth=(cfg.client_id, secret),
+                data=data,
+                auth=auth,
             )
     except httpx.HTTPError as exc:
         raise AuthError("oidc_not_configured") from exc
@@ -705,8 +931,11 @@ def _fetch_jwks(url: str) -> dict[str, Any]:
 
 
 def _client_secret(cfg: OidcProvider) -> str:
+    env_secret = os.environ.get(f"DMS_OIDC_{cfg.name.upper()}_CLIENT_SECRET", "").strip()
+    if env_secret:
+        return env_secret
     loader = _secret_loader
-    if loader is None:
+    if loader is None or not cfg.cred_ref:
         raise AuthError("oidc_not_configured")
     try:
         secret = loader(cfg.cred_ref)
@@ -848,17 +1077,31 @@ def _upsert_sso(email: str, tenant_id: str, role: str) -> _User:
     return found
 
 
-def finish_oidc(provider: str, code: str, state: str) -> dict[str, str]:
+def finish_oidc(
+    provider: str,
+    code: str,
+    state: str,
+    cookie_state: str | None = None,
+) -> dict[str, str]:
+    if cookie_state:
+        if not state or not hmac.compare_digest(cookie_state, state):
+            raise AuthError("oidc_state_rejected")
     saved = _states.pop(state, None)
     if saved is None or saved.provider != provider or saved.expires <= _now():
         raise AuthError("oidc_state_rejected")
     if not code:
         raise AuthError("oidc_token_rejected")
+    if not saved.code_verifier:
+        raise AuthError("oidc_token_rejected")
     cfg = provider_config(provider)
     if cfg is None:
-        raise AuthError("oidc_not_configured", 404)
+        raise AuthError(
+            "oidc_not_configured",
+            404,
+            extra={"missing": provider_missing(provider)},
+        )
     secret = _client_secret(cfg)
-    body = _exchange_code(cfg, code, saved.redirect_uri, secret)
+    body = _exchange_code(cfg, code, saved.redirect_uri, secret, saved.code_verifier)
     id_token = body.get("id_token")
     if not isinstance(id_token, str):
         raise AuthError("oidc_token_rejected")
@@ -893,17 +1136,34 @@ def logout(headers: Mapping[str, str]) -> None:
     _sessions.pop(digest, None)
 
 
+def issue_guest_demo(*, space_id: str, tenant_id: str) -> dict[str, str]:
+    """Short-lived viewer session pinned to ``space_id``. Flag off is 403."""
+    if not guest_demo_enabled():
+        raise AuthError("guest_demo_disabled", 403)
+    if not space_id or _UUID.fullmatch(space_id) is None:
+        raise AuthError("guest_demo_space_unconfigured", 404)
+    if tenant_id not in _tenants:
+        provision_tenant(tenant_id, "Guest demo")
+    user = _upsert_sso(_GUEST_EMAIL, tenant_id, "viewer")
+    return _issue(user, tenant_id, "viewer", guest_demo=True, space_id=space_id)
+
+
 def me() -> dict[str, str]:
     principal = _principal.get()
     if principal is None:
         raise AuthError("auth_required")
-    return {
+    body = {
         "user_id": principal.user_id,
         "email": principal.email,
         "role": principal.role,
         "tenant_id": principal.tenant_id,
         "kind": principal.kind,
     }
+    if principal.guest_demo:
+        body["guest_demo"] = "true"
+        if principal.space_id:
+            body["space_id"] = principal.space_id
+    return body
 
 
 SIGN_IN_CHECK_DOWN = (
@@ -923,7 +1183,7 @@ class AuthRequiredMiddleware(BaseHTTPMiddleware):
         if anonymous_allowed(method, path):
             return await call_next(request)
         try:
-            principal = resolve_bearer(request.headers)
+            principal = resolve_request(request)
         except AuthError as exc:
             detail = {"code": exc.code, "message": SIGN_IN_CHECK_DOWN}
             return JSONResponse(status_code=exc.status, content={"detail": detail})
@@ -932,6 +1192,11 @@ class AuthRequiredMiddleware(BaseHTTPMiddleware):
                 status_code=401,
                 content={"detail": {"code": "auth_required"}},
                 headers={"WWW-Authenticate": "Bearer"},
+            )
+        if principal.guest_demo and guest_path_forbidden(path):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": {"code": "guest_demo_forbidden"}},
             )
         if not role_allows(principal, method, path):
             return JSONResponse(

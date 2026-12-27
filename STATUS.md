@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-27, OIDC PKCE + opt-in guest demo login
+**Tip:** `DMS_SSO=1` login lists configured Google / Entra / Okta (`GET /v1/auth/providers`, missing env names only). PKCE S256, state, nonce, redirect checks, HttpOnly cookies (Secure on HTTPS / `X-Forwarded-Proto`). `DMS_GUEST_DEMO_ENABLED=1` plus `DMS_GUEST_DEMO_SPACE_ID` is off by default; on, a 30-minute viewer session is pinned to that Space and cannot open admin, connect, or other Spaces. Live IdP unmeasured. Not PASS.
 **Last updated:** 2026-12-27, SQL Server driver in the API image
 **Tip:** API image installs `msodbcsql18` (`ACCEPT_EULA=Y`) + `unixodbc` and `pyodbc` (also a `dms-executor` dep) via Microsoft's config `.deb` (Debian 13 uses the 2025 signing key). Live / guest trial can connect to external SQL Server beside MySQL and PostgreSQL. Live Azure SQL unmeasured. Not PASS.
 **Last updated:** 2026-12-26, unlinked EXISTS join gate (JOIN-HOLE-01 remainder)
