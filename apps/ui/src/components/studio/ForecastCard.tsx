@@ -119,6 +119,9 @@ function remember(answerId: string, runId: string): void {
 /** One plain sentence for a failed request: what happened, what to do. */
 export function startError(status: number, detail: string): string {
   if (status === 429) return "Two forecasts are already running. Wait a moment, then ask again.";
+  if (status === 404 && detail === "space_not_found") {
+    return "This Space was not found, so no forecast was run. Open the Space again, then ask again.";
+  }
   if (status === 404) return "Forecasts are switched off here. Ask an administrator to turn them on.";
   if (status === 403) return `This forecast was not allowed (${detail || "refused"}). Ask an administrator.`;
   if (status === 422) return "The answer did not hold a usable history for a forecast. Ask again.";
@@ -539,10 +542,16 @@ export function pointText(row: ForecastRow): Point {
 
 const W = 640;
 const H = 220;
-const PAD_L = 56;
 const PAD_R = 8;
-/** Month labels are about this wide in chart units at font size 11. */
-const LABEL_W = 52;
+
+/**
+ * How much the chart's text, padding and label spacing grow at a drawn width, so text
+ * drawn at 11 chart units never shows smaller than 11 CSS pixels (a 390 px phone).
+ */
+export function chartScale(widthPx: number | null | undefined): number {
+  if (!widthPx || !Number.isFinite(widthPx) || widthPx <= 0) return 1;
+  return Math.max(1, W / widthPx);
+}
 
 /** Round steps for the value scale: 1, 2 or 5 times a power of ten. */
 export function valueTicks(lo: number, hi: number, count = 4): number[] {
@@ -573,19 +582,41 @@ export function labelledMonths(count: number, every: number): number[] {
   for (let i = count - 1; i >= 0; i -= every) out.unshift(i);
   return out;
 }
-const PAD_T = 18;
-const PAD_B = 26;
 
 /**
  * History, the held-out months the models were tested on, and when a model beat the
  * baseline, the forecast and its range. SVG in the page. Hover or the arrow keys pick a
  * month; the readout under the chart states that month's figures.
  */
-export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boolean }) {
+export function ForecastChart({
+  rows,
+  drawn,
+  widthPx,
+}: {
+  rows: ForecastRow[];
+  drawn: boolean;
+  /** The drawn width in CSS pixels before the page measures it. Tests and print views. */
+  widthPx?: number;
+}) {
   const shown = drawn ? rows : rows.filter((r) => r.part !== "forecast");
   const [picked, setPicked] = useState<number | null>(null);
+  const [width, setWidth] = useState<number | null>(widthPx ?? null);
   const svg = useRef<SVGSVGElement | null>(null);
+  useEffect(() => {
+    const el = svg.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver((entries) => setWidth(entries[0]?.contentRect.width ?? null));
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
   if (shown.length < 2) return null;
+  // Chart units grow on a narrow screen, so text stays at least 11 px when drawn.
+  const k = chartScale(width);
+  const fs = 11 * k;
+  const PAD_L = 56 * k;
+  const PAD_T = 18 * k;
+  const PAD_B = 26 * k;
+  const LABEL_W = 52 * k;
   const values = shown.flatMap((r) =>
     [r.actual, drawn ? r.forecast : null, drawn ? r.low : null, drawn ? r.high : null].filter(
       (v): v is number => typeof v === "number" && Number.isFinite(v),
@@ -620,7 +651,7 @@ export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boo
         .map((i) => `${x(i).toFixed(1)},${y((i === lastActual ? shown[i].actual : shown[i].forecast) as number).toFixed(1)}`)
         .join(" ")
     : "";
-  const tickEvery = Math.max(1, Math.ceil(LABEL_W / step), Math.ceil(shown.length / 6));
+  const tickEvery = Math.max(1, Math.ceil(LABEL_W / step), Math.ceil(shown.length / (6 / k)));
   const labelled = new Set(labelledMonths(shown.length, tickEvery));
   const scale = valueTicks(lo, hi);
   const current = picked != null ? pointText(shown[picked]) : null;
@@ -664,12 +695,12 @@ export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boo
           <g data-mark="held-out">
             <rect
               x={x(heldIdx[0]) - step / 2}
-              y={PAD_T - 14}
+              y={PAD_T - 14 * k}
               width={step * heldIdx.length}
-              height={H - PAD_T - PAD_B + 14}
+              height={H - PAD_T - PAD_B + 14 * k}
               fill="var(--color-paper-2)"
             />
-            <text x={x(heldIdx[0]) - step / 2 + 3} y={PAD_T - 4} fontSize="10" fill="var(--color-ink-muted)">
+            <text x={x(heldIdx[0]) - step / 2 + 3} y={PAD_T - 4 * k} fontSize={fs} fill="var(--color-ink-muted)">
               Held-out test
             </text>
           </g>
@@ -678,7 +709,7 @@ export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boo
           {scale.map((v) => (
             <g key={v}>
               <line x1={PAD_L} x2={W - PAD_R} y1={y(v)} y2={y(v)} stroke="var(--color-line)" strokeWidth="1" />
-              <text x={PAD_L - 6} y={y(v) + 4} fontSize="11" textAnchor="end" fill="var(--color-ink-muted)">
+              <text x={PAD_L - 6 * k} y={y(v) + 4 * k} fontSize={fs} textAnchor="end" fill="var(--color-ink-muted)">
                 {scaleLabel(v)}
               </text>
             </g>
@@ -701,7 +732,7 @@ export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boo
         ) : null}
         {shown.map((r, i) =>
           labelled.has(i) ? (
-            <text key={r.month} data-mark="month-label" x={x(i)} y={H - 8} fontSize="11" textAnchor={i === shown.length - 1 ? "end" : "middle"} fill="var(--color-ink-muted)">
+            <text key={r.month} data-mark="month-label" x={x(i)} y={H - 8 * k} fontSize={fs} textAnchor={i === shown.length - 1 ? "end" : "middle"} fill="var(--color-ink-muted)">
               {r.month}
             </text>
           ) : null,

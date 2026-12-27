@@ -44,7 +44,7 @@ DECLARED = {
     "months_ahead": 3,
 }
 REQUEST = {"month_column": "month", "value_column": "sales", "months_ahead": 3}
-HISTORY_TEXT = "Monthly history, 37 rows; the forecast is below."
+HISTORY_TEXT = "Monthly history, 37 rows. The forecast block is below."
 STEPS = [
     "read_history",
     "read_dates",
@@ -826,7 +826,7 @@ def test_a_closed_last_weekend_may_be_a_part_month_and_is_used(
     _flags(monkeypatch)
     desk = _Desk(tmp_path, monkeypatch, csv=_csv(last_end=29))
     env = desk.ask()
-    assert env["text"] == "Monthly history, 36 rows; the forecast is below."
+    assert env["text"] == "Monthly history, 36 rows. The forecast block is below."
     doc = desk.finish(desk.start(env).json()["run_id"])
     assert doc["status"] == "succeeded"
     assert doc["output"]["months"]["last"] == "2024-12"
@@ -883,7 +883,7 @@ def test_text_months_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     csv = ("\n".join(lines) + "\n").encode()
     desk = _Desk(tmp_path, monkeypatch, csv=csv, sql=sql, table="factory")
     env = desk.ask()
-    assert env["text"] == "Monthly history, 30 rows; the forecast is below.", env.get(
+    assert env["text"] == "Monthly history, 30 rows. The forecast block is below.", env.get(
         "assumptions"
     )
     doc = desk.finish(desk.start(env).json()["run_id"])
@@ -1314,6 +1314,36 @@ def test_a_group_of_four_records_is_still_refused(
     assert not (doc.get("output") or {}).get("forecast")
     assert not [r for r in doc.get("rows") or [] if r["part"] == "forecast"]
     assert doc["sentence"] == ml_studio._FORECAST_SAY["row_level_grain"]
+
+
+def test_more_than_twelve_months_says_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recheck 7. Asked for 24 months: the block goes 12 and the sentence says so."""
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, declare={**DECLARED, "months_ahead": 24})
+    env = desk.ask()
+    assert env["text"] == (
+        "Monthly history, 37 rows. The forecast block is below. A forecast goes at most "
+        "12 months ahead, so it shows 12 months, not 24."
+    )
+    assert env["forecast_request"]["months_ahead"] == 12
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert "months_ahead=12," in doc["call"]
+    assert len(doc["output"]["held_out"]["months"]) == 12
+    assert len(doc["output"]["forecast"]) in (0, 12)
+
+
+def test_a_forecast_below_zero_gets_a_note() -> None:
+    out = _run(_rows([2000.0 - 55.0 * i for i in range(36)]))
+    assert out["status"] == "forecast" and out["winner"] == "trend_line"
+    values = [p["value"] for p in out["forecast"]]
+    assert values[0] > 0 > values[1] > values[2]
+    assert ml_studio.part_month_notes(out) == [
+        f"The forecast is below zero for 2025-02 ({values[1]:,.2f}) and 2025-03 "
+        f"({values[2]:,.2f}). Check whether this measure can be negative before you use it."
+    ]
 
 
 def test_table_months_check_reads_cells_only() -> None:

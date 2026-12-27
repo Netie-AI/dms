@@ -83,10 +83,9 @@ _SCHEMA: dict[str, Any] = {
         "months_ahead": {
             "type": "integer",
             "minimum": 1,
-            "maximum": MAX_MONTHS_AHEAD,
             "description": (
                 "When future_months is true: how many months ahead the person asked "
-                "for. 3 when not said."
+                f"for, as asked, even above {MAX_MONTHS_AHEAD}. 3 when not said."
             ),
         },
     },
@@ -203,7 +202,7 @@ def parse(raw: Any) -> dict[str, Any] | None:
         len(names) == 2
         and isinstance(ahead, int)
         and not isinstance(ahead, bool)
-        and 1 <= ahead <= MAX_MONTHS_AHEAD
+        and ahead >= 1
     )
     if future is None:
         if not whole:
@@ -213,7 +212,11 @@ def parse(raw: Any) -> dict[str, Any] | None:
         return {"future_months": False}
     if not whole:
         return {"future_months": True}
-    return {"future_months": True, **names, "months_ahead": ahead}
+    out = {"future_months": True, **names, "months_ahead": min(int(ahead), MAX_MONTHS_AHEAD)}
+    if int(ahead) > MAX_MONTHS_AHEAD:
+        # Asked for more than the forecast goes: it goes to the limit and says so.
+        out["months_asked"] = int(ahead)
+    return out
 
 
 def _flag(raw: Any) -> bool | None:
@@ -313,15 +316,27 @@ def refused(state: Any) -> bool:
     return not serves_history(state)
 
 
-def history_sentence(rows: Sequence[Any]) -> str:
-    """The one fixed sentence above a served history. Written by the server, never the model."""
+def history_sentence(rows: Sequence[Any], asked: int | None = None) -> str:
+    """The fixed sentence above a served history. Written by the server, never the model.
+
+    ``asked`` is how many months ahead the model said the person asked for. More than
+    ``MAX_MONTHS_AHEAD``: the sentence says the forecast stops at that limit.
+    """
     count = len(rows)
-    return f"Monthly history, {count} {'row' if count == 1 else 'rows'}; the forecast is below."
+    noun = "row" if count == 1 else "rows"
+    text = f"Monthly history, {count} {noun}. The forecast block is below."
+    if asked is not None and asked > MAX_MONTHS_AHEAD:
+        text += (
+            f" A forecast goes at most {MAX_MONTHS_AHEAD} months ahead, so it shows "
+            f"{MAX_MONTHS_AHEAD} months, not {asked}."
+        )
+    return text
 
 
 def write_history_answer(state: Any) -> None:
     """Put the fixed sentence on the state in place of a model's answer. No model call."""
-    text = history_sentence(state.rows or [])
+    declared = getattr(state, "forecast_declared", None) or {}
+    text = history_sentence(state.rows or [], declared.get("months_asked"))
     state.answer = state.answer_src = text
     state.explanation = state.explanation_src = ""
     state.caveats = state.caveats_src = ""

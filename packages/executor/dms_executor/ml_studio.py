@@ -828,6 +828,13 @@ def part_month_notes(output: dict[str, Any]) -> list[str]:
             f"{item.get('month')} is far above the other months: {_whole(item.get('value'))} "
             f"against a usual {_whole(item.get('usual'))}."
         )
+    below = [p for p in output.get("forecast") or [] if float(p.get("value") or 0) < 0]
+    if output.get("status") == "forecast" and below:
+        months = _join([f"{p['month']} ({_fmt(p['value'])})" for p in below])
+        notes.append(
+            f"The forecast is below zero for {months}. Check whether this measure can be "
+            "negative before you use it."
+        )
     return notes
 
 

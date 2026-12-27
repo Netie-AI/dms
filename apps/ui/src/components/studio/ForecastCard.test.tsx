@@ -5,6 +5,7 @@ import {
   ForecastCard,
   ForecastCardView,
   ForecastChart,
+  chartScale,
   forecastRequest,
   labelledMonths,
   partMonths,
@@ -71,6 +72,7 @@ function run(overrides: Partial<ForecastRun> = {}): ForecastRun {
     ],
     model_rows: [
       { model: "Same month last year (baseline)", name: "same_month_last_year", role: "baseline", status: "ran", held_out_miss: 240, held_out_months: "2024-10 to 2024-12", picked: false },
+      { model: "Last month's value (baseline)", name: "last_month_value", role: "baseline", status: "ran", held_out_miss: 150, held_out_months: "2024-10 to 2024-12", picked: false },
       { model: "Straight trend line", name: "trend_line", role: "candidate", status: "ran", held_out_miss: 58.75, held_out_months: "2024-10 to 2024-12", picked: true },
       { model: "Trend plus month of year", name: "trend_and_season", role: "candidate", status: "skipped", held_out_miss: null, held_out_months: "2024-10 to 2024-12", picked: false, skipped_because: "needs 24 training months" },
     ],
@@ -146,6 +148,9 @@ describe("ForecastCard", () => {
     expect(out).toContain("Rows read 37");
     expect(out).toContain("2022-01 to 2024-12 (36 full months)");
     expect(out).toContain("Winner Straight trend line");
+    // Both baselines, each with its own miss in the model table.
+    expect(out).toContain("Baselines Same month last year (baseline) and Last month's value (baseline)");
+    expect(out).toContain("Last month's value (baseline) 150.00");
     expect(out).toContain("less than the baseline's 240.0");
     expect(out).toContain("Copy the code");
     // Table view: every month with its figures.
@@ -211,6 +216,10 @@ describe("ForecastCard", () => {
   it("each failure ends in one plain sentence", () => {
     expect(startError(429, "")).toBe("Two forecasts are already running. Wait a moment, then ask again.");
     expect(startError(404, "")).toContain("switched off");
+    // An unknown Space is not "switched off": it says what happened and what to do.
+    expect(startError(404, "space_not_found")).toBe(
+      "This Space was not found, so no forecast was run. Open the Space again, then ask again.",
+    );
     expect(startError(403, "gate_unavailable")).toContain("gate_unavailable");
     const out = text(renderToStaticMarkup(<ForecastCardView run={null} error={startError(429, "")} />));
     expect(out).toContain("Two forecasts are already running.");
@@ -252,6 +261,23 @@ describe("ForecastChart", () => {
       for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(52);
     }
     expect(labelledMonths(37, 7)).toEqual([1, 8, 15, 22, 29, 36]);
+  });
+
+  it("chart text is at least 11 px on a 390 px phone and unchanged on a laptop", () => {
+    expect(chartScale(undefined)).toBe(1);
+    expect(chartScale(1200)).toBe(1);
+    // 390 px screen, the card's padding leaves about 358 px for the chart.
+    for (const width of [358, 390]) {
+      const k = chartScale(width);
+      const html = renderToStaticMarkup(<ForecastChart rows={months(37)} drawn={false} widthPx={width} />);
+      const sizes = [...html.matchAll(/font-size="([0-9.]+)"/g)].map((m) => Number(m[1]));
+      expect(sizes.length).toBeGreaterThan(0);
+      for (const size of sizes) expect((size * width) / 640).toBeGreaterThanOrEqual(10.99);
+      const xs = [...html.matchAll(/data-mark="month-label" x="([0-9.]+)"/g)].map((m) => Number(m[1]));
+      for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(52 * k);
+    }
+    const wide = renderToStaticMarkup(<ForecastChart rows={months(37)} drawn={false} widthPx={1100} />);
+    expect(wide).toContain('font-size="11"');
   });
 
   it("names part months plainly, one day or many", () => {

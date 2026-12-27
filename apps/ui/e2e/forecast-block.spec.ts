@@ -28,7 +28,7 @@ const SQL =
 
 const ENVELOPE = {
   answer_id: "ans_forecast_e2e",
-  text: "Monthly history, 36 rows; the forecast is below.",
+  text: "Monthly history, 36 rows. The forecast block is below.",
   badge: "AI_SQL_RAN",
   abstained: false,
   assumptions: [],
