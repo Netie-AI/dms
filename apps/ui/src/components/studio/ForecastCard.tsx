@@ -24,9 +24,16 @@ const MAX_POLLS = 260;
 export type ForecastRequest = {
   month_column: string;
   value_column: string;
-  last_day_column: string;
   months_ahead: number;
   sql: string;
+};
+
+export type PartMonth = {
+  month: string;
+  edge: "start" | "end" | string;
+  day: string;
+  missing_days: number;
+  used: boolean;
 };
 
 export type ForecastRow = {
@@ -61,12 +68,9 @@ export type ForecastRun = {
     status?: string;
     reason?: string | null;
     rows_read?: number;
-    months?: {
-      first: string;
-      last: string;
-      count: number;
-      part_month_left_out?: { month: string; last_day: string } | null;
-    } | null;
+    months?: { first: string; last: string; count: number } | null;
+    part_months?: PartMonth[];
+    days_known?: boolean;
     baseline?: string;
     winner?: string | null;
     why?: string | null;
@@ -76,13 +80,17 @@ export type ForecastRun = {
   rows?: ForecastRow[];
   model_rows?: ModelRow[];
   notes?: string[];
+  /** Beside the score: the winner was picked on the months it is scored on. */
+  score_note?: string | null;
+  /** The table's own first and last date, read by the server. */
+  dates?: { column?: string; first_day?: string | null; last_day?: string | null } | null;
 };
 
 export function forecastRequest(envelope: AnswerEnvelope): ForecastRequest | null {
   const raw = (envelope as unknown as { forecast_request?: unknown }).forecast_request;
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  const names = ["month_column", "value_column", "last_day_column", "sql"] as const;
+  const names = ["month_column", "value_column", "sql"] as const;
   if (names.some((key) => typeof r[key] !== "string" || !r[key])) return null;
   if (typeof r.months_ahead !== "number") return null;
   return r as unknown as ForecastRequest;
@@ -149,7 +157,6 @@ async function startRun(
         sql: req.sql,
         month_column: req.month_column,
         value_column: req.value_column,
-        last_day_column: req.last_day_column,
         months_ahead: req.months_ahead,
       }),
     });
@@ -357,7 +364,7 @@ export function ForecastCardView({
             </div>
           ) : null}
 
-          {models.length > 0 ? <ModelTable models={models} /> : null}
+          {models.length > 0 ? <ModelTable models={models} note={run.score_note} /> : null}
 
           {run.sql ? (
             <div className="mt-3">
@@ -383,9 +390,7 @@ export function ForecastCardView({
               {showCode ? (
                 <div id={codeId} data-testid="forecast-code" className="mt-2 grid gap-3 lg:grid-cols-2">
                   <div className="min-w-0">
-                    <p className={KICKER}>
-                      Netie&apos;s fitting code, written by Netie, not by AI · {run.script.file}
-                    </p>
+                    <p className={KICKER}>{SCRIPT_LABEL} · {run.script.file}</p>
                     <p className="mt-1 break-all text-xs text-[var(--color-ink-muted)]">
                       sha256 {run.script.sha256}
                     </p>
@@ -424,15 +429,24 @@ export function ForecastCardView({
   );
 }
 
+/** Who wrote the code is not claimed; what is true is where it comes from and that it is fixed. */
+export const SCRIPT_LABEL =
+  "Netie's fitting code, shipped with the app. The AI does not write or change it while you ask.";
+
 const PART: Record<string, string> = {
   history: "History",
   held_out: "Held out (test)",
   forecast: "Forecast",
 };
 
-function ModelTable({ models }: { models: ModelRow[] }) {
+function ModelTable({ models, note }: { models: ModelRow[]; note?: string | null }) {
   return (
     <div className="mt-3 overflow-x-auto">
+      {note ? (
+        <p data-testid="forecast-score-note" className="mb-1 text-xs text-[var(--color-ink-muted)]">
+          {note}
+        </p>
+      ) : null}
       <table data-testid="forecast-models" className="w-full text-sm tabular-nums">
         <caption className={`${KICKER} text-left`}>Each model&apos;s average miss on the held-out months</caption>
         <thead>
@@ -467,7 +481,8 @@ function RunOutput({ run }: { run: ForecastRun }) {
   const lines: [string, string][] = [
     ["Rows read", String(out.rows_read ?? "")],
     ["Months", months ? `${months.first} to ${months.last} (${months.count} full months)` : "not reached"],
-    ["Part month left out", months?.part_month_left_out ? `${months.part_month_left_out.month}, data ends ${months.part_month_left_out.last_day}` : "none"],
+    ["Table's own dates", tableDates(run)],
+    ["Part months", partMonths(out.part_months)],
     ["Baseline", (run.model_rows ?? []).find((m) => m.role === "baseline")?.model ?? String(out.baseline ?? "")],
     ["Winner", (run.model_rows ?? []).find((m) => m.picked)?.model ?? "none: no forecast drawn"],
     ["Why", out.why ?? String(out.reason ?? "").replace(/_/g, " ")],
@@ -484,9 +499,27 @@ function RunOutput({ run }: { run: ForecastRun }) {
           </div>
         ))}
       </dl>
-      {(run.model_rows ?? []).length > 0 ? <ModelTable models={run.model_rows ?? []} /> : null}
+      {(run.model_rows ?? []).length > 0 ? <ModelTable models={run.model_rows ?? []} note={run.score_note} /> : null}
     </div>
   );
+}
+
+function tableDates(run: ForecastRun): string {
+  const d = run.dates;
+  if (!d) return "not reached";
+  if (!d.first_day || !d.last_day) return `${d.column ?? "the month column"} holds months, not days`;
+  return `${d.first_day} to ${d.last_day}, read by the server from ${d.column ?? "the table"}`;
+}
+
+export function partMonths(parts: PartMonth[] | undefined): string {
+  if (!parts || parts.length === 0) return "none";
+  return parts
+    .map((p) => {
+      const days = p.missing_days === 1 ? "1 day" : `${p.missing_days} days`;
+      const edge = p.edge === "start" ? `starts ${p.day}` : `ends ${p.day}`;
+      return `${p.month} (data ${edge}, ${days} short): ${p.used ? "may be a part month, used" : "left out"}`;
+    })
+    .join("; ");
 }
 
 /** What the readout says for one month: every figure of that row, as stored. */
@@ -502,8 +535,40 @@ export function pointText(row: ForecastRow): Point {
 
 const W = 640;
 const H = 220;
-const PAD_L = 8;
+const PAD_L = 56;
 const PAD_R = 8;
+/** Month labels are about this wide in chart units at font size 11. */
+const LABEL_W = 52;
+
+/** Round steps for the value scale: 1, 2 or 5 times a power of ten. */
+export function valueTicks(lo: number, hi: number, count = 4): number[] {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) return [];
+  const raw = (hi - lo) / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const norm = raw / mag;
+  const step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+  const out: number[] = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) {
+    out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  }
+  return out;
+}
+
+const SCALE = new Intl.NumberFormat("en-MY", { notation: "compact", maximumFractionDigits: 1 });
+
+export function scaleLabel(v: number): string {
+  return SCALE.format(v);
+}
+
+/**
+ * Which months get a label: the last one always, then every ``every``-th going back,
+ * so no two labels are closer than ``every`` months and none sits on another.
+ */
+export function labelledMonths(count: number, every: number): number[] {
+  const out: number[] = [];
+  for (let i = count - 1; i >= 0; i -= every) out.unshift(i);
+  return out;
+}
 const PAD_T = 18;
 const PAD_B = 26;
 
@@ -551,7 +616,9 @@ export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boo
         .map((i) => `${x(i).toFixed(1)},${y((i === lastActual ? shown[i].actual : shown[i].forecast) as number).toFixed(1)}`)
         .join(" ")
     : "";
-  const tickEvery = Math.max(1, Math.ceil(shown.length / 6));
+  const tickEvery = Math.max(1, Math.ceil(LABEL_W / step), Math.ceil(shown.length / 6));
+  const labelled = new Set(labelledMonths(shown.length, tickEvery));
+  const scale = valueTicks(lo, hi);
   const current = picked != null ? pointText(shown[picked]) : null;
 
   function onKey(e: KeyboardEvent<SVGSVGElement>) {
@@ -603,6 +670,16 @@ export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boo
             </text>
           </g>
         ) : null}
+        <g data-mark="value-scale">
+          {scale.map((v) => (
+            <g key={v}>
+              <line x1={PAD_L} x2={W - PAD_R} y1={y(v)} y2={y(v)} stroke="var(--color-line)" strokeWidth="1" />
+              <text x={PAD_L - 6} y={y(v) + 4} fontSize="11" textAnchor="end" fill="var(--color-ink-muted)">
+                {scaleLabel(v)}
+              </text>
+            </g>
+          ))}
+        </g>
         {drawn && band ? <polygon data-mark="range" points={band} fill="var(--color-accent-soft)" /> : null}
         <polyline data-mark="history" points={line((r) => r.actual)} fill="none" stroke="var(--color-ink)" strokeWidth="2" />
         {drawn ? (
@@ -619,8 +696,8 @@ export function ForecastChart({ rows, drawn }: { rows: ForecastRow[]; drawn: boo
           <polyline data-mark="forecast" points={forecastLine} fill="none" stroke="var(--color-accent)" strokeWidth="2.5" strokeDasharray="7 4" />
         ) : null}
         {shown.map((r, i) =>
-          i % tickEvery === 0 || i === shown.length - 1 ? (
-            <text key={r.month} x={x(i)} y={H - 8} fontSize="11" textAnchor={i === 0 ? "start" : i === shown.length - 1 ? "end" : "middle"} fill="var(--color-ink-muted)">
+          labelled.has(i) ? (
+            <text key={r.month} data-mark="month-label" x={x(i)} y={H - 8} fontSize="11" textAnchor={i === shown.length - 1 ? "end" : "middle"} fill="var(--color-ink-muted)">
               {r.month}
             </text>
           ) : null,

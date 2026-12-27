@@ -17,6 +17,7 @@ export type MlStep = {
 
 const LABELS: Record<string, string> = {
   read_history: "Read history",
+  read_dates: "Read the table's own first and last date",
   clean: "Clean",
   split: "Split off held-out months",
   "fit:same_month_last_year": "Fit: same month last year (baseline)",
@@ -66,10 +67,17 @@ export function stepResult(step: MlStep): string {
   switch (step.name) {
     case "read_history":
       return `${plain(r.rows_read)} rows read`;
+    case "read_dates":
+      return r.first_day && r.last_day
+        ? `${plain(r.first_day)} to ${plain(r.last_day)} in ${plain(r.column)}`
+        : `${plain(r.column)} holds months, not days`;
     case "clean": {
-      const part = r.part_month_left_out as { month?: string } | null | undefined;
-      const left = part?.month ? `, part month ${part.month} left out` : "";
-      return `${plain(r.full_months)} full months, ${plain(r.first)} to ${plain(r.last)}${left}`;
+      const parts = (r.part_months as { month?: string; used?: boolean }[] | undefined) ?? [];
+      const said = parts
+        .map((p) => (p.used ? `, ${p.month} may be a part month (used)` : `, part month ${p.month} left out`))
+        .join("");
+      const n = Number(r.full_months);
+      return `${plain(r.full_months)} ${n === 1 ? "month" : "months"}, ${plain(r.first)} to ${plain(r.last)}${said}`;
     }
     case "split":
       return `trained on ${plain(r.training_months)} months, held out ${plain(r.held_out_first)} to ${plain(r.held_out_last)}`;

@@ -4,18 +4,24 @@ import type { AnswerEnvelope } from "@/lib/types";
 import {
   ForecastCard,
   ForecastCardView,
+  ForecastChart,
   forecastRequest,
+  labelledMonths,
+  partMonths,
   pointText,
+  SCRIPT_LABEL,
   startError,
+  valueTicks,
+  type ForecastRow,
   type ForecastRun,
 } from "./ForecastCard";
 import { MlSteps, stepResult, type MlStep } from "./MlSteps";
 
-const SQL =
-  "SELECT DATE_TRUNC('month', sold_on) AS month, SUM(amount) AS sales, MAX(sold_on) AS last_day FROM bronze.sales GROUP BY 1";
+const SQL = "SELECT DATE_TRUNC('month', sold_on) AS month, SUM(amount) AS sales FROM bronze.sales GROUP BY 1";
 
 const STEPS: MlStep[] = [
   { name: "read_history", status: "done", started: "t0", ended: "t1", ms: 12.5, result: { rows_read: 37 } },
+  { name: "read_dates", status: "done", ms: 1, result: { column: "sold_on", first_day: "2022-01-01", last_day: "2025-01-14" } },
   {
     name: "clean",
     status: "done",
@@ -24,7 +30,7 @@ const STEPS: MlStep[] = [
       full_months: 36,
       first: "2022-01",
       last: "2024-12",
-      part_month_left_out: { month: "2025-01", last_day: "2025-01-14" },
+      part_months: [{ month: "2025-01", edge: "end", day: "2025-01-14", missing_days: 17, used: false }],
     },
   },
   { name: "split", status: "done", ms: 0.1, result: { training_months: 33, held_out_first: "2024-10", held_out_last: "2024-12" } },
@@ -39,12 +45,14 @@ function run(overrides: Partial<ForecastRun> = {}): ForecastRun {
     sql: SQL,
     sql_author: "model",
     script: { file: "ml_forecast_script.py", author: "netie", sha256: "ab12", source: "def forecast(rows):\n    return rows\n" },
-    call: "forecast(rows, month='month', value='sales', last_day='last_day', months_ahead=3)",
+    call: "forecast(rows, month='month', value='sales', months_ahead=3, first_day='2022-01-01', last_day='2025-01-14')",
     steps: STEPS,
     output: {
       status: "forecast",
       rows_read: 37,
-      months: { first: "2022-01", last: "2024-12", count: 36, part_month_left_out: { month: "2025-01", last_day: "2025-01-14" } },
+      months: { first: "2022-01", last: "2024-12", count: 36 },
+      part_months: [{ month: "2025-01", edge: "end", day: "2025-01-14", missing_days: 17, used: false }],
+      days_known: true,
       baseline: "same_month_last_year",
       winner: "trend_line",
       why: "Straight trend line missed 58.75 on average on the held-out months 2024-10 to 2024-12, less than the baseline's 240.0.",
@@ -67,6 +75,8 @@ function run(overrides: Partial<ForecastRun> = {}): ForecastRun {
       { model: "Trend plus month of year", name: "trend_and_season", role: "candidate", status: "skipped", held_out_miss: null, held_out_months: "2024-10 to 2024-12", picked: false, skipped_because: "needs 24 training months" },
     ],
     notes: ["2025-01 is left out as a part month: its data ends on 2025-01-14."],
+    score_note: "The model was picked on these same 3 months, so its real miss may be larger.",
+    dates: { column: "sold_on", first_day: "2022-01-01", last_day: "2025-01-14" },
     ...overrides,
   };
 }
@@ -82,7 +92,7 @@ describe("ForecastCard", () => {
     expect(renderToStaticMarkup(<ForecastCard envelope={env} spaceId="sp" />)).toBe("");
     const declared = {
       ...env,
-      forecast_request: { month_column: "month", value_column: "sales", last_day_column: "last_day", months_ahead: 3, sql: SQL },
+      forecast_request: { month_column: "month", value_column: "sales", months_ahead: 3, sql: SQL },
     } as unknown as AnswerEnvelope;
     expect(forecastRequest(declared)?.months_ahead).toBe(3);
     // An abstained answer starts no forecast.
@@ -104,6 +114,12 @@ describe("ForecastCard", () => {
     expect(out).toContain("Show the code");
     // Steps come from the record: real durations, real results.
     expect(out).toContain("37 rows read");
+    expect(out).toContain("Read the table's own first and last date — 2022-01-01 to 2025-01-14 in sold_on");
+    expect(out).toContain("36 months, 2022-01 to 2024-12, part month 2025-01 left out");
+    // Next to the score: picked on the same months it is scored on.
+    expect(out).toContain(
+      "The model was picked on these same 3 months, so its real miss may be larger. Each model's average miss on the held-out months",
+    );
     expect(out).toContain("13 ms");
     const html = renderToStaticMarkup(<ForecastCardView run={run()} error={null} />);
     expect(html).toContain('data-mark="history"');
@@ -116,10 +132,17 @@ describe("ForecastCard", () => {
 
   it("opens the exact code, the call and the output of the run, labelled as Netie's", () => {
     const out = text(renderToStaticMarkup(<ForecastCardView run={run()} error={null} startOpen />));
-    expect(out).toContain("Netie's fitting code, written by Netie, not by AI · ml_forecast_script.py");
+    expect(out).toContain(
+      "Netie's fitting code, shipped with the app. The AI does not write or change it while you ask. · ml_forecast_script.py",
+    );
+    expect(out).not.toContain("not by AI");
+    expect(out).toContain("Table's own dates 2022-01-01 to 2025-01-14, read by the server from sold_on");
+    expect(out).toContain("Part months 2025-01 (data ends 2025-01-14, 17 days short): left out");
     expect(out).toContain("sha256 ab12");
     expect(out).toContain("def forecast(rows): return rows");
-    expect(out).toContain("forecast(rows, month='month', value='sales', last_day='last_day', months_ahead=3)");
+    expect(out).toContain(
+      "forecast(rows, month='month', value='sales', months_ahead=3, first_day='2022-01-01', last_day='2025-01-14')",
+    );
     expect(out).toContain("Rows read 37");
     expect(out).toContain("2022-01 to 2024-12 (36 full months)");
     expect(out).toContain("Winner Straight trend line");
@@ -199,5 +222,50 @@ describe("ForecastCard", () => {
     expect(p.shown).toBe("forecast 1,869.90, range 1,741.90 to 1,997.90");
     const h = pointText({ month: "2024-10", part: "held_out", actual: 1530.1, forecast: 1629.17, low: null, high: null });
     expect(h.shown).toBe("actual 1,530.10, tested forecast 1,629.17");
+  });
+});
+
+function months(n: number): ForecastRow[] {
+  return Array.from({ length: n }, (_, i) => {
+    const year = 2022 + Math.floor(i / 12);
+    const month = String((i % 12) + 1).padStart(2, "0");
+    return { month: `${year}-${month}`, part: "history", actual: 1000 + i * 25, forecast: null, low: null, high: null };
+  });
+}
+
+describe("ForecastChart", () => {
+  it("has a value scale with round steps", () => {
+    expect(valueTicks(1000, 1900)).toEqual([1000, 1200, 1400, 1600, 1800]);
+    expect(valueTicks(5, 5)).toEqual([]);
+    const html = renderToStaticMarkup(<ForecastChart rows={months(24)} drawn={false} />);
+    expect(html).toContain('data-mark="value-scale"');
+    expect(text(html)).toContain("1.2K");
+  });
+
+  it("month labels never sit on each other, at any length", () => {
+    for (const n of [2, 7, 13, 24, 25, 36, 37, 49]) {
+      const html = renderToStaticMarkup(<ForecastChart rows={months(n)} drawn={false} />);
+      const xs = [...html.matchAll(/data-mark="month-label" x="([0-9.]+)"/g)].map((m) => Number(m[1]));
+      expect(xs.length).toBeGreaterThan(0);
+      // The last month is always labelled.
+      expect(html).toContain(`>${months(n)[n - 1].month}</text>`);
+      for (let i = 1; i < xs.length; i += 1) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(52);
+    }
+    expect(labelledMonths(37, 7)).toEqual([1, 8, 15, 22, 29, 36]);
+  });
+
+  it("names part months plainly, one day or many", () => {
+    expect(partMonths([])).toBe("none");
+    expect(
+      partMonths([
+        { month: "2024-12", edge: "end", day: "2024-12-30", missing_days: 1, used: true },
+        { month: "2022-01", edge: "start", day: "2022-01-15", missing_days: 14, used: false },
+      ]),
+    ).toBe(
+      "2024-12 (data ends 2024-12-30, 1 day short): may be a part month, used; 2022-01 (data starts 2022-01-15, 14 days short): left out",
+    );
+    expect(SCRIPT_LABEL).toBe(
+      "Netie's fitting code, shipped with the app. The AI does not write or change it while you ask.",
+    );
   });
 });
