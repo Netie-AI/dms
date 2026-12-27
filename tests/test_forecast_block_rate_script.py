@@ -45,7 +45,7 @@ def test_it_counts_each_ask_and_the_total(
 
 # ---------------------------------------------------------------- last repair 2026-12-28
 
-TOKEN = "tok-invented-0123456789"
+TOKEN = "not-a-key"
 BASE = "http://10.9.8.7:8123"
 SPACE = "sp_invented_42"
 ROWS = [{"month": "2026-11", "revenue": 2210.5}, {"month": "2026-12", "revenue": 2301.25}]
