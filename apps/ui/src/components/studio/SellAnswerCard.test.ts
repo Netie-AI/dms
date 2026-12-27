@@ -27,23 +27,24 @@ function envelope(): AnswerEnvelope {
 }
 
 describe("SellAnswerCard", () => {
-  it("shows the confidence chip when the envelope carries one", () => {
+  it("shows one serving-status chip, not a second verified chip", () => {
     const env = envelope();
+    env.badge = "AI_SQL_RAN";
     env.confidence = {
-      label: "checked",
+      label: "verified",
       score: 24 / 30,
       measured: "24/30",
       reasons: ["self_consistency"],
     };
     const markup = renderToStaticMarkup(createElement(SellAnswerCard, { envelope: env }));
-    expect(markup).toContain("data-testid=\"confidence-badge\"");
-    expect(markup).toContain("data-confidence=\"checked\"");
-    expect(markup).toContain("data-measured=\"24/30\"");
-    expect(markup).toContain("checked: measured 24/30 correct");
-    expect(markup).not.toContain("—");
+    expect(markup).toContain('data-testid="verification-badge"');
+    expect(markup).toContain("AI SQL, not checked");
+    expect(markup).toContain("measured 24/30 correct");
+    expect(markup).not.toMatch(/data-confidence="verified"/);
+    expect(markup).not.toMatch(/>verified</);
   });
 
-  it("says the label is not measured when no calibration was run", () => {
+  it("keeps generated answers on the serving badge", () => {
     const env = envelope();
     env.confidence = {
       label: "verified",
@@ -52,9 +53,9 @@ describe("SellAnswerCard", () => {
       reasons: ["verified_query_rerun", "uncalibrated"],
     };
     const markup = renderToStaticMarkup(createElement(SellAnswerCard, { envelope: env }));
-    expect(markup).toContain("data-confidence=\"verified\"");
-    expect(markup).toContain("verified: not measured yet");
-    expect(markup).not.toContain("—");
+    expect(markup).toContain("generated");
+    expect(markup).toContain("check sources");
+    expect(markup).not.toMatch(/data-confidence="verified"/);
   });
 
   it("puts the answer first and keeps SQL and rows behind buttons", () => {

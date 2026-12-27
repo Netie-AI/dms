@@ -1,9 +1,14 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { AnswerMessage, layerCopy } from "@/components/AnswerMessage";
 import { AppProvider } from "@/context/AppContext";
+import {
+  type AnswerStatus,
+  type CalibrationOnAnswer,
+  type UncheckedKind,
+} from "@/lib/badgeCopy";
 import { rowsToCsv } from "@/lib/rowsToCsv";
 import type { AnswerEnvelope } from "@/lib/types";
 
@@ -215,5 +220,49 @@ describe("Document answer layer copy", () => {
     expect(lines).toHaveLength(215);
     expect(lines[1]).toContain("SUP-001,1");
     expect(lines[214]).toContain("SUP-214,214");
+  });
+});
+
+describe("one verification status per answer", () => {
+  it("cannot show not checked and verified on the same AI SQL answer", () => {
+    const html = markup({
+      answer_id: "ans_monthly",
+      text: "Monthly total is 42.",
+      values: [{ id: "v1", value: 42, label: "total" }],
+      badge: "AI_SQL_RAN",
+      abstained: false,
+      sql_used: "SELECT 42",
+      assumptions: [],
+      as_of: "2026-12-27T00:00:00Z",
+      contributing_sources: [],
+      rows: [{ total: 42 }],
+      confidence: {
+        label: "verified",
+        score: 38 / 40,
+        measured: "38/40",
+        reasons: ["figure_in_rows"],
+      },
+    });
+    const notChecked = /not checked/i.test(html);
+    const verifiedChip = /data-confidence="verified"/.test(html) || />verified</.test(html);
+    expect(notChecked && verifiedChip, "one answer showed both not checked and verified").toBe(
+      false,
+    );
+    expect(html).toContain("AI SQL, not checked");
+    expect(html).not.toMatch(/data-confidence="verified"/);
+    expect(html).not.toMatch(/>verified</);
+  });
+
+  it("makes not checked and verified unrepresentable on one AnswerStatus", () => {
+    expectTypeOf<Extract<AnswerStatus["label"], "verified">>().toEqualTypeOf<never>();
+    expectTypeOf<
+      Extract<Extract<AnswerStatus, { kind: UncheckedKind }>, { label: "verified" }>
+    >().toEqualTypeOf<never>();
+    expectTypeOf<CalibrationOnAnswer<"AI_SQL_RAN">>().toEqualTypeOf<"checked" | "unsure">();
+    expectTypeOf<CalibrationOnAnswer<"L0_CERTIFIED">>().toEqualTypeOf<
+      "verified" | "checked" | "unsure"
+    >();
+    type Dual = AnswerStatus & { label: "verified" };
+    expectTypeOf<Extract<Dual, { label: "AI SQL, not checked" }>>().toEqualTypeOf<never>();
   });
 });

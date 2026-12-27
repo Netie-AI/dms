@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { SUGGESTED_QUESTIONS, starterQuestions } from "./fixtures";
+import { questionsFromSchema } from "./schemaQuestions";
 import {
+  ASK_KEY,
   INTRO_KEY,
   PIPELINE_STAGES,
   TOUR_STEPS,
@@ -45,6 +48,8 @@ describe("studio guide flags", () => {
     expect(readGuideFlag(INTRO_KEY, store)).toBe(true);
     writeGuideFlag(INTRO_KEY, false, store);
     expect(readGuideFlag(INTRO_KEY, store)).toBe(false);
+    writeGuideFlag(ASK_KEY, true, store);
+    expect(readGuideFlag(ASK_KEY, store)).toBe(true);
   });
 
   it("treats a missing store as not dismissed", () => {
@@ -131,6 +136,40 @@ describe("pickTourAnchor", () => {
   });
 });
 
+describe("schema questions after the tour", () => {
+  it("derives three questions from loaded tables, not a domain pack", () => {
+    const chips = questionsFromSchema(
+      [
+        {
+          name: "kelopak_invoices",
+          attributes: [
+            { name: "amount", type: "decimal" },
+            { name: "region", type: "varchar" },
+          ],
+        },
+      ],
+      3,
+    );
+    expect(chips).toEqual([
+      "How many rows are in kelopak invoices?",
+      "What is the total of amount in kelopak invoices?",
+      "Show kelopak invoices by region",
+    ]);
+    expect(questionsFromSchema([])).toEqual([]);
+    expect(starterQuestions("cccccccc-cccc-cccc-cccc-cccccccccccc", [], [])).toEqual([]);
+    expect(starterQuestions("cccccccc-cccc-cccc-cccc-cccccccccccc", [], [
+      {
+        name: "kelopak_invoices",
+        attributes: [
+          { name: "amount", type: "decimal" },
+          { name: "region", type: "varchar" },
+        ],
+      },
+    ])).toEqual(chips);
+    expect(SUGGESTED_QUESTIONS.some((q) => chips.includes(q))).toBe(false);
+  });
+});
+
 describe("guide events", () => {
   it("delivers intro, tour, and dismiss to a subscriber", () => {
     const seen: string[] = [];
@@ -159,6 +198,9 @@ describe("Studio guide wiring", () => {
     const guide = bar.slice(bar.indexOf("studio-guide-replay"), bar.indexOf("Replay the Studio intro"));
     expect(guide).toMatch(/flex h-11/);
     expect(guide).not.toMatch(/hidden lg:flex/);
+    const host = readFileSync(join(here, "../components/studio/StudioGuideHost.tsx"), "utf8");
+    expect(host).toMatch(/TryAskQuestions/);
+    expect(host).toMatch(/ASK_KEY/);
     const shell = readFileSync(join(here, "../components/AppShell.tsx"), "utf8");
     expect(shell).toMatch(/StudioGuideHost/);
     const css = readFileSync(join(here, "../components/studio/pipelineIntro.css"), "utf8");

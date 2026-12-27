@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Badge, ConfidenceBadge } from "@/components/Badge";
+import { VerificationBadge } from "@/components/Badge";
+import { answerStatus } from "@/lib/badgeCopy";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
@@ -527,14 +528,8 @@ export function AnswerMessage({
       title="What does this badge mean?"
       className="inline-flex cursor-pointer items-center"
     >
-      <Badge kind={envelope.badge} />
+      <VerificationBadge status={answerStatus(envelope.badge, envelope.confidence)} />
     </button>
-    {envelope.confidence?.label ? (
-      <ConfidenceBadge
-        label={envelope.confidence.label}
-        measured={envelope.confidence.measured}
-      />
-    ) : null}
     {(envelope.demo_fallback_used || envelope.ask_mode === "demo") && (
       <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warn)]">
         {envelope.demo_fallback_used ? "fallback → demo" : "demo"}

@@ -99,3 +99,12 @@ a test, a CI gate, or a RULES line).
 - Fix folded in: people-map lineage skips PII direct abstain; CTE aliases excluded from
   `_sql_cited_labels`; ISO dates yield a year token. Label the shim backend honestly
   (Gemini vs Grok vs deterministic-test). Space names need a unique suffix or 409 on rerun.
+
+## 2026-12-27 - UI vitest in CI is a fixed file list
+
+- What went wrong: Type tests in `badgeCopy.test.ts` and `starterQuestions.test.ts`
+  would not run on GitHub because `.github/workflows/ci.yml` lists exact vitest files
+  and that list is not to be edited from a UI-only change.
+- Root cause: Local `npm test` is not CI vitest. CI only runs the paths on that line.
+- Fix folded in: Put `expectTypeOf` locks in `AnswerMessage.test.ts` and schema-chip
+  asserts in `studioGuide.test.ts` / `StudioTour.test.tsx` / `SellAnswerCard.test.ts`.

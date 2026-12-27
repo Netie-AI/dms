@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { BADGE_COPY, isConfident } from "./badgeCopy";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+  answerStatus,
+  BADGE_COPY,
+  isConfident,
+  type AnswerStatus,
+  type CalibrationOnAnswer,
+  type UncheckedKind,
+} from "./badgeCopy";
 import type { BadgeKind } from "@/lib/types";
 
 const ALL: BadgeKind[] = [
@@ -47,5 +54,25 @@ describe("badge copy", () => {
   it("gives every badge a distinct label", () => {
     const labels = ALL.map((k) => BADGE_COPY[k].label);
     expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it("keeps one status when calibration says verified on AI SQL", () => {
+    const status = answerStatus("AI_SQL_RAN", { label: "verified", measured: "38/40" });
+    expect(status.label).toBe("AI SQL, not checked");
+    expect(status.label.toLowerCase()).not.toContain("verified");
+    expect(status.tone).toBe("warn");
+  });
+
+  it("makes not checked and verified unrepresentable on one AnswerStatus", () => {
+    expectTypeOf<Extract<AnswerStatus["label"], "verified">>().toEqualTypeOf<never>();
+    expectTypeOf<
+      Extract<Extract<AnswerStatus, { kind: UncheckedKind }>, { label: "verified" }>
+    >().toEqualTypeOf<never>();
+    expectTypeOf<CalibrationOnAnswer<"AI_SQL_RAN">>().toEqualTypeOf<"checked" | "unsure">();
+    expectTypeOf<CalibrationOnAnswer<"L0_CERTIFIED">>().toEqualTypeOf<
+      "verified" | "checked" | "unsure"
+    >();
+    type Dual = AnswerStatus & { label: "verified" };
+    expectTypeOf<Extract<Dual, { label: "AI SQL, not checked" }>>().toEqualTypeOf<never>();
   });
 });

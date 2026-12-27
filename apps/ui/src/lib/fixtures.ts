@@ -1,3 +1,5 @@
+import type { SchemaObject } from "./schemaQuestions";
+import { questionsFromSchema } from "./schemaQuestions";
 import type { SpaceSummary } from "./types";
 
 export const FIXTURE_SPACES: SpaceSummary[] = [
@@ -26,13 +28,14 @@ export const SUGGESTED_QUESTIONS = [
 ];
 
 /**
- * Chips under an answer and in an empty chat: what the answer offered, else the
- * demo pack's questions, which only make sense in the demo Spaces.
+ * Chips under an answer and in an empty chat: what the answer offered, else
+ * three questions derived from the loaded schema. Never a hardcoded domain pack.
  */
 export function starterQuestions(
-  activeSpaceId: string | null,
+  _activeSpaceId: string | null,
   offered: string[] | null | undefined,
+  schema: SchemaObject[] = [],
 ): string[] {
   if (offered?.length) return offered;
-  return FIXTURE_SPACES.some((s) => s.id === activeSpaceId) ? SUGGESTED_QUESTIONS : [];
+  return questionsFromSchema(schema);
 }

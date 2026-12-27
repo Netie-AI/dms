@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { applyTourKey } from "@/lib/studioGuide";
 import { StudioTour } from "./StudioTour";
+import { TryAskQuestions } from "./TryAskQuestions";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, "StudioTour.tsx"), "utf8");
@@ -69,5 +70,30 @@ describe("StudioTour", () => {
     expect(measure).not.toMatch(/scrollIntoView/);
     expect(src).toMatch(/scrollIntoView\(\{\s*block: "nearest"/);
     expect(src).toMatch(/applyTourKey\(e\.key, index\)/);
+  });
+});
+
+describe("TryAskQuestions", () => {
+  it("renders three tap buttons from loaded names, and nothing when empty", () => {
+    const html = renderToStaticMarkup(
+      createElement(TryAskQuestions, {
+        questions: [
+          "How many rows are in orders?",
+          "What is the total of amount in orders?",
+          "Show orders by region",
+        ],
+        onAsk: () => undefined,
+      }),
+    );
+    expect(html).toContain('data-testid="try-ask"');
+    expect(html).toContain("How many rows are in orders?");
+    expect(html).toContain("What is the total of amount in orders?");
+    expect(html).toContain("Show orders by region");
+    expect(html.match(/data-testid="try-ask-chip"/g)?.length).toBe(3);
+    expect(html).not.toMatch(/SKU|warehouse|supplier country/i);
+    const empty = renderToStaticMarkup(
+      createElement(TryAskQuestions, { questions: [], onAsk: () => undefined }),
+    );
+    expect(empty).toBe("");
   });
 });
