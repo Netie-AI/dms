@@ -1258,6 +1258,64 @@ def test_a_normal_trend_and_season_names_no_month() -> None:
     assert out["far_months"] == [] and out["status"] == "forecast"
 
 
+_GROUPED = (
+    "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) AS month, "
+    "SUM(CAST(amount AS DOUBLE)) AS sales FROM bronze.sales GROUP BY 1"
+)
+INSIDE_SQL = {
+    "cte": (f"WITH m AS ({_GROUPED}) SELECT month, sales FROM m ORDER BY 1", 37),
+    "subquery": (f"SELECT month, sales FROM ({_GROUPED}) AS t ORDER BY month", 37),
+    "last_24": (
+        f"SELECT month, sales FROM ({_GROUPED} ORDER BY 1 DESC LIMIT 24) AS t ORDER BY month",
+        24,
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", list(INSIDE_SQL))
+def test_a_group_by_inside_the_statement_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """Recheck 6. The count goes where the GROUP BY is and is carried out."""
+    _flags(monkeypatch)
+    sql, count = INSIDE_SQL[shape]
+    desk = _Desk(tmp_path, monkeypatch, sql=sql)
+    env = desk.ask()
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert len(env["rows"]) == count
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert doc["steps"][0]["result"]["rows_read"] == count
+    assert doc["steps"][0]["result"]["columns"] == ["month", "sales"]
+    assert doc["input_rows"][-1]["sales"] == pytest.approx(env["rows"][-1]["sales"])
+    assert out_months(doc) == ("2024-12", count - 1)
+
+
+def out_months(doc: dict[str, Any]) -> tuple[str, int]:
+    months = doc["output"]["months"]
+    return months["last"], months["count"]
+
+
+def test_a_group_of_four_records_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flags(monkeypatch)
+    lines = ["sold_on,amount"]
+    for i in range(36):
+        year, month = 2022 + i // 12, i % 12 + 1
+        end = calendar.monthrange(year, month)[1]
+        for day in (1, 10, 20, end):
+            lines.append(f"{year:04d}-{month:02d}-{day:02d},{_amount(i) / 4:.6f}")
+    csv = ("\n".join(lines) + "\n").encode()
+    desk = _Desk(tmp_path, monkeypatch, csv=csv, sql=INSIDE_SQL["cte"][0])
+    doc = desk.finish(desk.start(desk.ask()).json()["run_id"])
+    assert doc["status"] == "refused"
+    assert doc["steps"][0]["result"] == {"reason": "row_level_grain"}
+    assert not (doc.get("output") or {}).get("forecast")
+    assert not [r for r in doc.get("rows") or [] if r["part"] == "forecast"]
+    assert doc["sentence"] == ml_studio._FORECAST_SAY["row_level_grain"]
+
+
 def test_table_months_check_reads_cells_only() -> None:
     span = {"first_month": "2022-01", "last_month": "2025-01"}
     inside = [{"month": "2024-12-01", "sales": 1.0}, {"month": "2025-01", "sales": 2.0}]

@@ -1259,11 +1259,16 @@ def check_model_sql(sql: str, known: set[str], pii_columns: set[str] | None = No
 
 
 def grain_sql(sql: str) -> str | None:
-    """The statement with ``COUNT(*) AS _ml_group_rows`` added to the outermost SELECT.
+    """The statement with ``COUNT(*) AS _ml_group_rows`` in the SELECT that groups.
 
-    On a grouped SELECT it counts the source rows in each group. On an
-    ungrouped one it turns the read into one aggregate row, or a database
-    error. None when the statement is not one SELECT.
+    The count goes into the SELECT that holds the GROUP BY, where it counts the
+    source rows of each group. When that SELECT sits under plain SELECTs (a CTE
+    read by a plain SELECT, a SELECT around a subquery, the last rows taken by a
+    LIMIT and put back in order), each of those carries the count out. A plain
+    SELECT here has no join, aggregate, window, DISTINCT, GROUP BY or HAVING of
+    its own. Anything else gets the count on the outermost SELECT, as before: on
+    an ungrouped read that is one aggregate row, or a database error. None when
+    the statement is not one SELECT.
     """
     import sqlglot
     from sqlglot import exp
@@ -1276,9 +1281,44 @@ def grain_sql(sql: str) -> str | None:
         return None
     if not isinstance(tree, exp.Select):
         return None
+    count = exp.alias_(exp.Count(this=exp.Star()), GROUP_ROWS_COLUMN)
     counted = tree.copy()
-    counted.select(exp.alias_(exp.Count(this=exp.Star()), GROUP_ROWS_COLUMN), copy=False)
+    ctes = {cte.alias_or_name.lower(): cte.this for cte in counted.ctes}
+    chain: list[exp.Select] = [counted]
+    while not chain[-1].args.get("group") and len(chain) < 8:
+        below = _plain_source(chain[-1], ctes)
+        if below is None:
+            break
+        chain.append(below)
+    if len(chain) == 1 or not chain[-1].args.get("group"):
+        outer = tree.copy()
+        outer.select(count, copy=False)
+        return outer.sql(dialect=SERVING_DIALECT)
+    chain[-1].select(count, copy=False)
+    for upper in chain[:-1]:
+        if not any(isinstance(p, exp.Star) for p in upper.expressions):
+            upper.select(exp.column(GROUP_ROWS_COLUMN), copy=False)
     return counted.sql(dialect=SERVING_DIALECT)
+
+
+def _plain_source(select: Any, ctes: dict[str, Any]) -> Any:
+    """The one SELECT a plain SELECT reads from (a subquery or a CTE), else None."""
+    from sqlglot import exp
+
+    for key in ("joins", "group", "having", "distinct", "qualify"):
+        if select.args.get(key):
+            return None
+    for projection in select.expressions:
+        if projection.find(exp.AggFunc) is not None or projection.find(exp.Window) is not None:
+            return None
+    source = select.args.get("from")
+    node = source.this if source is not None else None
+    if isinstance(node, exp.Subquery) and isinstance(node.this, exp.Select):
+        return node.this
+    if isinstance(node, exp.Table) and not node.db and node.name.lower() in ctes:
+        found = ctes[node.name.lower()]
+        return found if isinstance(found, exp.Select) else None
+    return None
 
 
 def _drop_group_counts(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
