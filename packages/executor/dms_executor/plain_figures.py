@@ -757,6 +757,8 @@ class _DatePart:
     #: For a partial period: what one row of it is, "day" or "month" (the months of
     #: a quarter), or "" when the rows are neither (clock times) (DATE-WRITINGS-03).
     grain: str = ""
+    #: The key this part was read from, for a cut-off date (DATE-WRITINGS-04).
+    key: _DateKey | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -919,20 +921,24 @@ def date_mentions(
                 if key[0] in ("m", "q", "n") and len(stamps) > 1:
                     # Several days of the period are rows: the first day is one of them.
                     parts.append(
-                        _DatePart(frozenset(), partial=True, inside=inside, grain=_grain(stamps))
+                        _DatePart(
+                            frozenset(), partial=True, inside=inside, grain=_grain(stamps), key=key
+                        )
                     )
                     continue
                 if key[0] in ("m", "q", "n") and stamps and not _is_whole_stamp(next(iter(stamps))):
                     # One mid-month day or clock time does not vouch for its month.
                     parts.append(
-                        _DatePart(frozenset(), partial=True, inside=inside, grain=_grain(stamps))
+                        _DatePart(
+                            frozenset(), partial=True, inside=inside, grain=_grain(stamps), key=key
+                        )
                     )
                     backed = False
                     continue
                 hold = held.get(key)
                 if not hold:
                     backed = False
-                parts.append(_DatePart(frozenset(hold or ()), partial=False))
+                parts.append(_DatePart(frozenset(hold or ()), partial=False, key=key))
             link = ""
             if len(need) == 2:
                 link = "list" if re.search(r"(?i)\band\b|&|\bdan\b", match.group(0)) else "range"
@@ -1021,11 +1027,25 @@ _ZH_STOP = re.compile(r"[。；！？]")
 _CUT_OFF_LEAD = re.compile(
     r"(?i)(?<![^\W\d_])(?:as\s+of|as\s+at|until|sehingga|setakat)\s*$|(?:截至|截止)\s*$"
 )
-#: Words that name one row of a partial period, by what a row is.
+#: DATE-WRITINGS-04. "until" and "sehingga" are a cut-off only when they open the
+#: sentence: "Sales held up until October 2026, then fell to A" turns at October,
+#: and A is a later month's.
+_CUT_OFF_OPENING_ONLY = re.compile(r"(?i)until|sehingga")
+#: Words that name one row of a partial period, by what a row is. "一个月" after a
+#: numeral is a length ("十一个月").
 _ONE_ROW_WORD = {
     "day": re.compile(r"(?i)(?<![^\W\d_])(?:day|hari)(?![^\W\d_])|一天|单日|哪天"),
-    "month": re.compile(r"(?i)(?<![^\W\d_])(?:month|bulan)(?![^\W\d_])|一个月|单月|月份"),
+    "month": re.compile(
+        r"(?i)(?<![^\W\d_])(?:month|bulan)(?![^\W\d_])|(?<![\d零〇一二两三四五六七八九十百])一个月|单月|月份"
+    ),
 }
+#: A count straight before a day or month word makes it a length, not one row:
+#: "three-month", "3-month", "tiga bulan", "one-month" (DATE-WRITINGS-04).
+_COUNT_BEFORE = re.compile(
+    r"(?i)(?:\d|(?<![^\W\d_])(?:two|three|four|five|six|seven|eight|nine|ten|eleven|"
+    r"twelve|dua|tiga|empat|lima|enam|tujuh|lapan|sembilan|sepuluh|sebelas|belas))"
+    r"[ \t-]*$|(?<![^\W\d_])one-$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1058,6 +1078,58 @@ def _pair_bounds(
             right = stop.start()
             break
     return left, right
+
+
+def _names_one_row(word: re.Pattern[str], text: str, left: int, right: int) -> bool:
+    """``text[left:right]`` has a word for one row that no count stands before."""
+    return any(
+        not _COUNT_BEFORE.search(text, left, hit.start())
+        for hit in word.finditer(text, left, right)
+    )
+
+
+def _rows_not_after(
+    key: _DateKey | None, rows: Sequence[Mapping[str, Any]]
+) -> frozenset[int] | None:
+    """Rows whose earliest date cell is not after the end of ``key``, a cut-off date.
+
+    A row with no date cell is kept. None when it cannot be told: no key, or a
+    month named alone over the rows of several years.
+    """
+    if key is None:
+        return None
+    starts: dict[int, dt.date] = {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            continue
+        for value in row.values():
+            moment = _cell_moment(value)
+            if moment is None:
+                continue
+            first, second = moment
+            if isinstance(first, dt.date):
+                day = first
+            else:  # an ISO month cell: (year, month)
+                assert isinstance(second, int)
+                day = dt.date(first, second, 1)
+            starts[index] = min(day, starts.get(index, day))
+    kind = key[0]
+    if kind in ("d", "t"):
+        return frozenset(i for i in range(len(rows)) if i not in starts or starts[i] <= key[1])
+    if kind == "n":
+        years = {day.year for day in starts.values()}
+        if len(years) != 1:
+            return None
+        end = (years.pop(), key[1])
+    elif kind == "q":
+        end = (key[1], key[2] * 3)
+    elif kind == "m":
+        end = (key[1], key[2])
+    else:
+        return None
+    return frozenset(
+        i for i in range(len(rows)) if i not in starts or (starts[i].year, starts[i].month) <= end
+    )
 
 
 def _gap_words(gap: str) -> int:
@@ -1334,8 +1406,19 @@ def _row_paired_miss(
         mention = sides[0][1]
         if id(mention) not in alone or len(mention.parts) != 1:
             continue  # a date named with others is not judged one by one
-        if _CUT_OFF_LEAD.search(text, left, mention.start):
-            continue  # "As of December 2026, the best month is A": not December's row
+        lead = _CUT_OFF_LEAD.search(text, left, mention.start)
+        if lead is not None:
+            # "As of December 2026, the best month is A": not December's row, but
+            # no row after December either (DATE-WRITINGS-04). Rows that are things
+            # (orders, customers) are left out: an open order can be due later.
+            opens = re.fullmatch(r"[\W_]*", text[left : lead.start()]) is not None
+            if _CUT_OFF_OPENING_ONLY.match(lead[0]) and not opens:
+                continue
+            if not _identified_rows(rows, frozenset(range(len(rows)))):
+                known = _rows_not_after(mention.parts[0].key, rows)
+                if known is not None:
+                    pairs.append((amount, _DatePart(known, partial=False)))
+            continue
         part = mention.parts[0]
         earlier = [m for m in judged if left <= m.start and m.end <= mention.start]
         if earlier and not any(earlier[-1].end <= a.start < mention.start for a in amounts):
@@ -1360,10 +1443,8 @@ def _row_paired_miss(
         left, right = _sentence_bounds(plain, amount.start, amount.end)
         sentence = plain[left:right]
         word = _ONE_ROW_WORD.get(part.grain)
-        one_row = (
-            word is not None
-            and word.search(plain, *_pair_bounds(plain, amount.start, amount.end, judged))
-            is not None
+        one_row = word is not None and _names_one_row(
+            word, plain, *_pair_bounds(plain, amount.start, amount.end, judged)
         )
         if _misjudged(
             amount,
