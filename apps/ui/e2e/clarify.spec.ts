@@ -586,16 +586,18 @@ test.describe("NO-DEAD-END-01 repair: the card and the line", () => {
     await askRefused(page, "Scrap by shift");
     const offered = page.getByTestId("ask-instead").getByRole("button");
     await expect(offered).toHaveCount(3);
-    const boxes = [];
-    for (const button of await offered.all()) {
-      const box = await button.boundingBox();
-      expect(box).not.toBeNull();
-      boxes.push(box!);
-      expect(box!.x).toBeGreaterThanOrEqual(0);
-      expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+    // Read in one go: the page may still be scrolling to the answer.
+    const boxes = await offered.evaluateAll((buttons) =>
+      buttons.map((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { x, y, width, height, clipped: el.scrollWidth > el.clientWidth + 1 };
+      }),
+    );
+    for (const box of boxes) {
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
       // The whole question is drawn: its text is not clipped inside the button.
-      const clipped = await button.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-      expect(clipped).toBe(false);
+      expect(box.clipped).toBe(false);
     }
     for (let i = 1; i < boxes.length; i += 1) {
       expect(boxes[i].y).toBeGreaterThanOrEqual(boxes[i - 1].y + boxes[i - 1].height - 1);
