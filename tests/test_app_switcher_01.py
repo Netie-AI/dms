@@ -157,6 +157,25 @@ def test_a_viewer_gets_what_was_opened_to_viewers(suite: Any, monkeypatch: Any, 
         reset_for_tests()
 
 
+def test_a_guest_of_the_demo_gets_no_other_app(suite: Any) -> None:
+    """A guest comes in with one press and is a viewer. The addresses here are not for them."""
+    from dms_api.auth_sso import issue_guest_demo, reset_for_tests
+
+    space = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    reset_for_tests()
+    try:
+        client = suite(
+            {"apps": APPS}, DMS_SSO="1", DMS_GUEST_DEMO_ENABLED="1", DMS_GUEST_DEMO_SPACE_ID=space
+        )
+        said = issue_guest_demo(space_id=space, tenant_id=str(get_settings().dms_tenant_id))
+        got = client.get("/v1/suite", headers={"Authorization": f"Bearer {said['token']}"})
+        assert got.status_code == 200
+        assert [a["id"] for a in got.json()["apps"]] == ["dms"]
+        assert "8443" not in got.text and suite.asked == []
+    finally:
+        reset_for_tests()
+
+
 def test_without_sign_in_the_set_role_counts(suite: Any) -> None:
     client = suite({"apps": APPS}, DMS_ACTOR_ROLE="viewer")
     assert [a["id"] for a in client.get("/v1/suite").json()["apps"]] == ["crew", "dms"]

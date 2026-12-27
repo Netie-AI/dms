@@ -41,14 +41,16 @@ def enabled() -> bool:
 
 @router.get("")
 def read_suite(settings: SettingsDep) -> dict[str, Any]:
+    guest = False  # of the public demo: a viewer, but the company's own addresses are not for them
     if auth_sso.enabled():
         person = auth_sso.current_principal()
         role = person.role if person is not None else ""
+        guest = person is not None and person.guest_demo
     else:  # DR-0004: without sign-in everybody is the one actor the server was given
         role = settings.dms_actor_role or "steward"
     viewer = role.strip().lower() not in _SEES_ALL
     apps = suite_list.read(_file()).apps
-    seen = [a for a in apps if a.id == HERE or a.viewers or not viewer]
+    seen = [a for a in apps if a.id == HERE or not guest and (a.viewers or not viewer)]
     here = next((a for a in seen if a.id == HERE), None)
     up = _health.look([a for a in seen if a.id != HERE], here=here)
     return {"here": HERE, "apps": suite_list.public(seen, up, here=HERE, viewer=viewer)}
