@@ -47,7 +47,10 @@ def require_connect_caller(authorization: str | None) -> None:
     """Refuse an anonymous caller when the switch is on. Call before the gate."""
     if not enabled():
         return
-    if auth_sso.enabled() and auth_sso.current_principal() is not None:
+    principal = auth_sso.current_principal() if auth_sso.enabled() else None
+    if principal is not None and principal.guest_demo:
+        raise HTTPException(status_code=403, detail={"code": "guest_demo_forbidden"})
+    if principal is not None:
         return
     if service_bearer_id(authorization) is not None:
         return
