@@ -218,15 +218,37 @@ def _answer(text: str, figures: list[float], rules_used: list[str] | None = None
     return _use("return_answer", args, "ans")
 
 
+def _sql_part(sql: str) -> str:
+    """The part of ``sql`` a rule check names: its filter, else its sum."""
+    low = sql.lower()
+    return sql[low.index(" where ") + 7 :] if " where " in low else "sum(amount)"
+
+
 def _model(
-    sql: str, text: str, figure: float, cite: list[str] | None, first: dict | None = None
+    sql: str,
+    text: str,
+    figure: float,
+    cite: list[str] | None,
+    first: dict | None = None,
+    applied: list[dict[str, str]] | None = None,
 ) -> Script:
-    """Writes ``sql``, then answers ``text`` citing ``cite``. ``first`` is its first reply."""
+    """Writes ``sql``, then answers ``text`` citing ``cite``. ``first`` is its first reply.
+
+    The separate rule check (``rules_applied``) names ``applied``; by default each
+    cited id with the part of ``sql`` that would apply it.
+    """
+    checked = (
+        applied
+        if applied is not None
+        else [{"rule_id": key, "sql_part": _sql_part(sql)} for key in cite or []]
+    )
 
     def step(messages: list[dict[str, Any]]) -> dict[str, Any]:
         if first is not None and len(script.calls) == 1:
             return first
         tools_seen = script.calls[-1]["tools"]
+        if tools_seen == ["rules_applied"]:
+            return _use("rules_applied", {"applied": checked}, "rc")
         if tools_seen == ["list_quantities"]:
             return _use("list_quantities", {"quantities": [figure]}, "chk")
         if "return_answer" in tools_seen and not any(
@@ -546,9 +568,10 @@ def test_two_rules_that_disagree_are_named_and_the_person_is_asked(tmp_path: Pat
         "and handbook.docx (section “Sales”, paragraph 2). Which rule should apply?"
     )
     readings = [item["text"] for item in env["clarify"]["readings"]]
+    # Each choice quotes its rule, so two rules in one section never read alike (review 12).
     assert readings == [
-        "Use the rule in finance.pdf, page 2, paragraph 1",
-        "Use the rule in handbook.docx, section “Sales”, paragraph 2",
+        f"Use “{NEW_RULE_LINE}” (finance.pdf, page 2, paragraph 1)",
+        f"Use “{RULE_LINE}” (handbook.docx, section “Sales”, paragraph 2)",
     ]
     assert [r["quote"] for r in env["rules"]] == [NEW_RULE_LINE, RULE_LINE]
     assert env["rules_conflict"] is True
@@ -948,7 +971,11 @@ def _api_ask(client: Any, monkeypatch: pytest.MonkeyPatch, script: Script) -> di
 def _api_rule(name: str, data: bytes, quote: str) -> None:
     propose_from_document(space_id=_API_SPACE, filename=name, data=data, actor="s", extractor=None)
     rule = next(r for r in list_rules(space_id=_API_SPACE)["rules"] if r["quote"] == quote)
-    approve_rule(rule_id=rule["rule_id"], actor="steward-a")
+    # The ask is under test here; the same-subject check at approval is in
+    # test_company_rules_03. The steward said both rules stay live.
+    approve_rule(
+        rule_id=rule["rule_id"], actor="steward-a", checker=lambda _new, _live: {"conflicts": []}
+    )
 
 
 def test_chat_ask_envelope_cites_the_rule_beside_the_executed_figure(

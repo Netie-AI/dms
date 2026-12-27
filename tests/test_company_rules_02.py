@@ -417,6 +417,7 @@ def test_broken_locked_and_textless_files_end_the_same_way_over_http(
     assert client.get("/v1/studio/rules", params={"space_id": "space-bad"}).json() == {
         "rules": [],
         "total": 0,
+        "files": [],
     }
 
 
@@ -520,10 +521,10 @@ def test_a_connected_database_space_sends_and_cites_its_approved_rule(
     assert env["abstained"] is False
     assert out["rows"] == [{"sales": 170.0}]
     assert "170" in env["text"]
-    # The run_sql sentence is served without return_answer, so nothing is cited yet,
-    # and the answer says so instead of staying silent (part B checks the SQL).
-    assert env["rules"] == []
-    assert env["rules_note"] == company_rules.NO_RULE_USED
+    # The run_sql sentence is served without return_answer; the citation comes from
+    # the separate check of the executed SQL, as on the plain path.
+    assert [c["quote"] for c in env["rules"]] == [RULE_LINE]
+    assert "rules_note" not in env
 
 
 def _inplace_reply(names: list[str], sql: str) -> dict[str, Any]:
