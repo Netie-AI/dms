@@ -769,6 +769,23 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
             f"The history has {_months(count, 'missing month')} ({missing}), "
             "so no forecast line is drawn. Ask for history with every month present."
         )
+    if reason == "far_month":
+        item = detail.get("far") or {}
+        head = (
+            f"{item.get('month')} is far above the other months "
+            f"({_whole(item.get('value'))} against a usual {_whole(item.get('usual'))})"
+        )
+        if detail.get("without_it") == "moved":
+            return (
+                f"{head}, and with it set to the usual level the forecast for "
+                f"{detail.get('moved_month')} moves by {_whole(detail.get('moved_by'))}, more "
+                f"than its range of {_whole(detail.get('range'))}, so no forecast line is drawn. "
+                "Check that month in the data, then ask again."
+            )
+        return (
+            f"{head}, and with it set to the usual level a different model wins or none "
+            "does, so no forecast line is drawn. Check that month in the data, then ask again."
+        )
     return _FORECAST_SAY.get(reason, _FORECAST_SAY["step_failed"])
 
 
@@ -806,7 +823,20 @@ def part_month_notes(output: dict[str, Any]) -> list[str]:
             "The table holds months, not days, so the first and last months are "
             "used as whole months."
         )
+    for item in output.get("far_months") or []:
+        notes.append(
+            f"{item.get('month')} is far above the other months: {_whole(item.get('value'))} "
+            f"against a usual {_whole(item.get('usual'))}."
+        )
     return notes
+
+
+def _whole(value: Any) -> str:
+    """A figure as a person reads it in a note: thousands marks, no cents."""
+    try:
+        return f"{float(value):,.0f}"
+    except (TypeError, ValueError):
+        return ""
 
 
 def score_note(output: dict[str, Any]) -> str | None:

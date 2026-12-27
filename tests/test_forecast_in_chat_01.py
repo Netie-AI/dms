@@ -1202,6 +1202,62 @@ def test_when_last_months_value_wins_no_line_is_drawn() -> None:
     )
 
 
+def _spiked_csv(at: int) -> bytes:
+    """The usual sales, and one more sale of 30,000 on the 10th of month ``at``."""
+    year, month = 2022 + at // 12, at % 12 + 1
+    return _sales_csv() + f"{year:04d}-{month:02d}-10,30000\n".encode()
+
+
+@pytest.mark.parametrize(
+    ("at", "label"),
+    [(14, "2023-03"), (21, "2023-10")],
+    ids=["month_15", "a_year_before_a_held_out_month"],
+)
+def test_one_very_large_month_is_named_and_draws_no_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: int, label: str
+) -> None:
+    """Recheck 5. 30,000 added to one month of about 1,500."""
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, csv=_spiked_csv(at))
+    env = desk.ask()
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    out = doc["output"]
+    assert out["forecast"] == []
+    assert [r for r in doc["rows"] if r["part"] == "forecast"] == []
+    [far] = out["far_months"]
+    assert far["month"] == label
+    assert far["value"] == pytest.approx(_amount(at) + 30000, abs=0.01)
+    assert 1000 < far["usual"] < 2000
+    named = (
+        f"{label} is far above the other months: {far['value']:,.0f} against a usual "
+        f"{far['usual']:,.0f}."
+    )
+    assert named in doc["notes"]
+    if at == 14:
+        # Set to the usual level, the month moves the forecast by more than its range.
+        assert doc["status"] == "refused" and out["reason"] == "far_month"
+        assert out["refused_detail"]["without_it"] == "moved"
+        assert out["refused_detail"]["moved_by"] > out["refused_detail"]["range"]
+        assert doc["sentence"].startswith(
+            f"{label} is far above the other months ({far['value']:,.0f} against a usual "
+            f"{far['usual']:,.0f}), and with it set to the usual level the forecast for "
+        )
+        assert doc["sentence"].endswith(
+            "so no forecast line is drawn. Check that month in the data, then ask again."
+        )
+    else:
+        # Last year's same month is the spike: no model beats last month's value.
+        assert doc["status"] == "succeeded"
+        assert out["status"] == "no_better_than_baseline"
+        assert doc["sentence"].startswith("No model beat the simple baselines")
+
+
+def test_a_normal_trend_and_season_names_no_month() -> None:
+    out = _run(_rows([_amount(i) for i in range(36)]))
+    assert out["far_months"] == [] and out["status"] == "forecast"
+
+
 def test_table_months_check_reads_cells_only() -> None:
     span = {"first_month": "2022-01", "last_month": "2025-01"}
     inside = [{"month": "2024-12-01", "sales": 1.0}, {"month": "2025-01", "sales": 2.0}]

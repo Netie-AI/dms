@@ -23,7 +23,8 @@ Steps, in order. Each one is reported to ``log`` as it starts and ends:
    table's own first and last date (a month that misses more than
    ``PART_DAYS`` days is left out as a part month, one that misses fewer is
    used and called "may be a part month"); refuse gaps, repeats, empty values
-   and too little history.
+   and too little history. A month far above the rest (more than
+   ``FAR_SPREADS`` median absolute deviations above the median month) is named.
 2. split: the last ``held_out`` full months are held out for the test.
 3. fit, one step per model, on the months before the held-out ones.
 4. test: each model's average miss (mean absolute error) on the held-out months.
@@ -32,7 +33,10 @@ Steps, in order. Each one is reported to ``log`` as it starts and ends:
    forward). Otherwise no forecast is drawn.
 6. forecast: the picked model is fitted again on every full month and projects
    ``months_ahead`` months. The range is the forecast plus or minus 1.96 times the
-   root mean square of its held-out misses.
+   root mean square of its held-out misses. When a month was named far above the
+   rest, every step runs again with that month set to the usual level (the
+   median month). If that gives no line, another model, or moves a forecast
+   month by more than its range, no line is drawn.
 """
 
 from __future__ import annotations
@@ -59,6 +63,9 @@ RANGE_Z = 1.96
 #: A first or last month that misses at most this many days at its edge is used and
 #: called "may be a part month" (a shop closed on the last weekend). More is left out.
 PART_DAYS = 3
+#: A month more than this many median absolute deviations above the median month is
+#: named far above the rest.
+FAR_SPREADS = 10
 BASELINE = "same_month_last_year"
 #: The second baseline: the last known month's value, carried forward.
 LAST_VALUE = "last_month_value"
@@ -97,11 +104,13 @@ def forecast(
     first_day: Any = None,
     last_day: Any = None,
     log: Any = None,
+    check_far: bool = True,
 ) -> dict[str, Any]:
     """Clean, split, fit, test, pick and forecast. Returns every figure the card shows.
 
     ``first_day`` and ``last_day`` are the table's own first and last date, read by
-    the server; None when the table holds months only.
+    the server; None when the table holds months only. ``check_far`` False is the
+    second pass itself, with a far month set to the usual level.
     """
     log = log if log is not None else Log()
     out: dict[str, Any] = {
@@ -119,6 +128,7 @@ def forecast(
         "forecast": [],
         "part_months": [],
         "days_known": False,
+        "far_months": [],
         "range_rule": f"forecast plus or minus {RANGE_Z} x held-out root mean square miss",
     }
     if not 1 <= int(months_ahead) <= MAX_MONTHS_AHEAD:
@@ -187,10 +197,22 @@ def forecast(
     y_all = np.array([v for _y, _m, v in series], dtype=float)
     slots = np.array([m for _y, m, _v in series], dtype=int)
     out["history"] = [{"month": lab, "value": _r(v)} for lab, v in zip(labels, y_all, strict=True)]
+    usual = float(np.median(y_all))
+    spread = float(np.median(np.abs(y_all - usual))) or float(np.mean(np.abs(y_all - usual)))
+    is_far = (y_all - usual > FAR_SPREADS * spread) if spread > 0 else np.zeros(len(y_all), bool)
+    # The usual level is the median of the other months, the ones not far above.
+    usual = float(np.median(y_all[~is_far])) if (~is_far).any() else usual
+    far = [
+        {"month": lab, "value": _r(v), "usual": _r(usual)}
+        for lab, v, flag in zip(labels, y_all, is_far, strict=True)
+        if flag
+    ]
+    out["far_months"] = far
     out["months"] = {"first": labels[0], "last": labels[-1], "count": len(labels)}
     log.end("clean", "done", {
         "rows_read": len(rows), "full_months": len(labels), "first": labels[0],
         "last": labels[-1], "part_months": part_months, "days_known": days_known,
+        "far_months": far,
     })
 
     # 2. split
@@ -273,11 +295,63 @@ def forecast(
             "high": _r(point + RANGE_Z * rms),
         })
     out["forecast_call"] = call
+    if far and check_far:
+        moved = _far_moves(out, rows, far, month, value, months_ahead, first_day, last_day)
+        if moved:
+            out["forecast"] = []
+            return _refuse(out, log, "forecast", "far_month", **moved)
     out["status"] = "forecast"
     log.end("forecast", "done", {
         "call": call, "months": [p["month"] for p in out["forecast"]],
     })
     return out
+
+
+def _far_moves(
+    out: dict[str, Any],
+    rows: list[dict[str, Any]],
+    far: list[dict[str, Any]],
+    month: str,
+    value: str,
+    months_ahead: int,
+    first_day: Any,
+    last_day: Any,
+) -> dict[str, Any] | None:
+    """Run every step again with each far month set to the usual level.
+
+    Returns why no line may be drawn: the second pass draws no line, picks another
+    model, or moves a forecast month by more than its range. None when it holds.
+    """
+    named = {item["month"]: item["usual"] for item in far}
+    again_rows = []
+    for row in rows:
+        ym = year_month(row[month])
+        label = _label(ym) if ym else ""
+        again_rows.append({**row, value: named[label]} if label in named else dict(row))
+    again = forecast(
+        again_rows,
+        month=month,
+        value=value,
+        months_ahead=months_ahead,
+        first_day=first_day,
+        last_day=last_day,
+        check_far=False,
+    )
+    detail: dict[str, Any] = {"far": far[0], "far_count": len(far)}
+    if again["status"] != "forecast" or again["winner"] != out["winner"]:
+        return {**detail, "without_it": again["status"], "winner_without_it": again["winner"]}
+    for point, other in zip(out["forecast"], again["forecast"], strict=True):
+        width = point["high"] - point["value"]
+        shift = abs(point["value"] - other["value"])
+        if shift > width:
+            return {
+                **detail,
+                "without_it": "moved",
+                "moved_month": point["month"],
+                "moved_by": _r(shift),
+                "range": _r(width),
+            }
+    return None
 
 
 def _fit(name: str, y: Any, slots: Any) -> tuple[Any, str, str | None]:
