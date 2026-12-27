@@ -264,6 +264,9 @@ from dms_executor.ml_studio import (  # noqa: F401 - re-exported
     RunBusy as MlRunBusy,
 )
 from dms_executor.ml_studio import (
+    close_open_runs as ml_close_open_runs,  # noqa: F401 - re-exported
+)
+from dms_executor.ml_studio import (
     read_run as ml_read_run,  # noqa: F401 - re-exported
 )
 from dms_executor.ml_studio import (
@@ -4096,6 +4099,7 @@ __all__ = [
     "create_app_query_run",
     "create_app_read_run",
     "MlRunBusy",
+    "ml_close_open_runs",
     "ml_read_run",
     "ml_start_forecast",
     "ml_start_run",

@@ -1,23 +1,29 @@
-"""Netie monthly forecast. This file is the fitting code a forecast run executes.
+"""Netie monthly forecast: the fitting code a forecast run executes.
 
-It is Netie's own code, written by people and kept in the DMS repository. No AI
-writes or edits it at run time. The AI model writes only the SQL that reads the
-history. The Studio "Show the code" view shows this file byte for byte, with
-its sha256, and the exact call the run made.
+This file ships with the app. The AI does not write or change it while a person
+asks; the AI writes only the SQL that reads the history. The "Show the code"
+view shows this file byte for byte, with its sha256, and the exact call the run
+made.
 
 It needs Python 3.11, numpy and scikit-learn, and nothing from DMS, so it can be
 copied out and run again on the same rows:
 
     python ml_forecast_script.py rows.json --month month --value sales \
-        --last-day last_day --months-ahead 3
+        --months-ahead 3 --first-day 2022-01-01 --last-day 2025-01-14
 
 ``rows.json`` is a JSON list of objects, one per calendar month, as the SQL
-returned them. The same rows give the same figures: no randomness is used.
+returned them. ``--first-day`` and ``--last-day`` are the first and last dates
+in the table the history was read from, as the server read them; leave them out
+when the table holds months only. The same input gives the same figures: no
+randomness is used.
 
 Steps, in order. Each one is reported to ``log`` as it starts and ends:
 
-1. clean: read each month, drop a part month at the end, refuse gaps,
-   repeats, empty values and too little history.
+1. clean: read each month; check the first and the last month against the
+   table's own first and last date (a month that misses more than
+   ``PART_DAYS`` days is left out as a part month, one that misses fewer is
+   used and called "may be a part month"); refuse gaps, repeats, empty values
+   and too little history.
 2. split: the last ``held_out`` full months are held out for the test.
 3. fit, one step per model, on the months before the held-out ones.
 4. test: each model's average miss (mean absolute error) on the held-out months.
@@ -49,6 +55,9 @@ MIN_HELD_OUT = 3
 MAX_MONTHS_AHEAD = 12
 #: Range width in held-out root mean square misses.
 RANGE_Z = 1.96
+#: A first or last month that misses at most this many days at its edge is used and
+#: called "may be a part month" (a shop closed on the last weekend). More is left out.
+PART_DAYS = 3
 BASELINE = "same_month_last_year"
 LABELS = {
     "same_month_last_year": "Same month last year (baseline)",
@@ -78,11 +87,16 @@ def forecast(
     *,
     month: str,
     value: str,
-    last_day: str,
     months_ahead: int,
+    first_day: Any = None,
+    last_day: Any = None,
     log: Any = None,
 ) -> dict[str, Any]:
-    """Clean, split, fit, test, pick and forecast. Returns every figure the card shows."""
+    """Clean, split, fit, test, pick and forecast. Returns every figure the card shows.
+
+    ``first_day`` and ``last_day`` are the table's own first and last date, read by
+    the server; None when the table holds months only.
+    """
     log = log if log is not None else Log()
     out: dict[str, Any] = {
         "status": "refused",
@@ -96,6 +110,8 @@ def forecast(
         "winner": None,
         "why": None,
         "forecast": [],
+        "part_months": [],
+        "days_known": False,
         "range_rule": f"forecast plus or minus {RANGE_Z} x held-out root mean square miss",
     }
     if not 1 <= int(months_ahead) <= MAX_MONTHS_AHEAD:
@@ -104,60 +120,70 @@ def forecast(
 
     # 1. clean
     log.start("clean")
-    series: list[tuple[int, int, float, date]] = []
+    series: list[tuple[int, int, float]] = []
     for row in rows:
-        if month not in row or value not in row or last_day not in row:
+        if month not in row or value not in row:
             return _refuse(out, log, "clean", "column_missing", columns=sorted(row))
-        ym = _year_month(row[month])
-        day = _day(row[last_day])
-        if ym is None or day is None:
+        ym = year_month(row[month])
+        if ym is None:
             return _refuse(out, log, "clean", "month_unreadable", value=str(row[month])[:40])
-        if (day.year, day.month) != ym:
-            return _refuse(out, log, "clean", "last_day_outside_month", month=_label(ym))
-        number = _number(row[value])
-        if number is None:
+        amount = number(row[value])
+        if amount is None:
             return _refuse(out, log, "clean", "value_empty", month=_label(ym))
-        series.append((ym[0], ym[1], number, day))
+        series.append((ym[0], ym[1], amount))
     series.sort()
-    seen = [(y, m) for y, m, _v, _d in series]
+    seen = [(y, m) for y, m, _v in series]
     if len(set(seen)) != len(seen):
         repeated = next(_label(ym) for ym in seen if seen.count(ym) > 1)
         return _refuse(out, log, "clean", "month_repeated", month=repeated)
-    part_month = None
-    if series:
-        y, m, _v, day = series[-1]
-        month_end = date(y, m, calendar.monthrange(y, m)[1])
-        if day < month_end:
-            part_month = {"month": _label((y, m)), "last_day": day.isoformat()}
-            series = series[:-1]
+    first, last = _day(first_day), _day(last_day)
+    if (first_day is not None and first is None) or (last_day is not None and last is None):
+        return _refuse(out, log, "clean", "table_date_unreadable")
+    part_months: list[dict[str, Any]] = []
+    if series and (first is not None or last is not None):
+        if (first and (first.year, first.month) > seen[0]) or (
+            last and (last.year, last.month) < seen[-1]
+        ):
+            # A month in the rows lies outside the table's own dates.
+            return _refuse(out, log, "clean", "dates_disagree")
+        if first and (first.year, first.month) == (series[0][0], series[0][1]):
+            short = first.day - 1
+            if short:
+                used = short <= PART_DAYS
+                part_months.append(_part("start", series[0], first, short, used))
+                if not used:
+                    series = series[1:]
+        if series and last and (last.year, last.month) == (series[-1][0], series[-1][1]):
+            y, m, _v = series[-1]
+            short = calendar.monthrange(y, m)[1] - last.day
+            if short:
+                used = short <= PART_DAYS
+                part_months.append(_part("end", series[-1], last, short, used))
+                if not used:
+                    series = series[:-1]
+    days_known = first is not None and last is not None
     missing = []
-    for (y0, m0, _a, _b), (y1, m1, _c, _d) in zip(series, series[1:], strict=False):
+    for (y0, m0, _a), (y1, m1, _c) in zip(series, series[1:], strict=False):
         step = _index(y0, m0) + 1
         while step < _index(y1, m1):
             missing.append(_label(_from_index(step)))
             step += 1
+    out["part_months"] = part_months
+    out["days_known"] = days_known
     if missing:
         return _refuse(out, log, "clean", "gaps", missing=missing[:6], missing_count=len(missing))
     held_out = max(MIN_HELD_OUT, months_ahead)
     need = SEASON + held_out
     if len(series) < need:
-        return _refuse(
-            out, log, "clean", "too_short", full_months=len(series), needed=need,
-            part_month=part_month,
-        )
-    labels = [_label((y, m)) for y, m, _v, _d in series]
-    y_all = np.array([v for _y, _m, v, _d in series], dtype=float)
-    slots = np.array([m for _y, m, _v, _d in series], dtype=int)
+        return _refuse(out, log, "clean", "too_short", full_months=len(series), needed=need)
+    labels = [_label((y, m)) for y, m, _v in series]
+    y_all = np.array([v for _y, _m, v in series], dtype=float)
+    slots = np.array([m for _y, m, _v in series], dtype=int)
     out["history"] = [{"month": lab, "value": _r(v)} for lab, v in zip(labels, y_all, strict=True)]
-    out["months"] = {
-        "first": labels[0],
-        "last": labels[-1],
-        "count": len(labels),
-        "part_month_left_out": part_month,
-    }
+    out["months"] = {"first": labels[0], "last": labels[-1], "count": len(labels)}
     log.end("clean", "done", {
         "rows_read": len(rows), "full_months": len(labels), "first": labels[0],
-        "last": labels[-1], "part_month_left_out": part_month,
+        "last": labels[-1], "part_months": part_months, "days_known": days_known,
     })
 
     # 2. split
@@ -230,10 +256,10 @@ def forecast(
     model, call, _skipped = _fit(best, y_all, slots)
     ahead = _predict(best, model, y_all, slots, len(y_all), months_ahead, project=True)
     rms = float(next(d["held_out_rms_miss"] for d in out["models"] if d["name"] == best))
-    last = _index(series[-1][0], series[-1][1])
+    end = _index(series[-1][0], series[-1][1])
     for step, point in enumerate(ahead, start=1):
         out["forecast"].append({
-            "month": _label(_from_index(last + step)),
+            "month": _label(_from_index(end + step)),
             "value": _r(point),
             "low": _r(point - RANGE_Z * rms),
             "high": _r(point + RANGE_Z * rms),
@@ -313,7 +339,8 @@ def _refuse(out: dict[str, Any], log: Any, step: str, reason: str, **detail: Any
     return out
 
 
-def _year_month(raw: Any) -> tuple[int, int] | None:
+def year_month(raw: Any) -> tuple[int, int] | None:
+    """(year, month) of a date, a datetime, or text that starts ``YYYY-MM``; else None."""
     if isinstance(raw, datetime | date):
         return raw.year, raw.month
     text = str(raw or "").strip()
@@ -337,14 +364,28 @@ def _day(raw: Any) -> date | None:
         return None
 
 
-def _number(raw: Any) -> float | None:
+def number(raw: Any) -> float | None:
+    """A finite number from a cell, or None."""
     if raw is None or isinstance(raw, bool):
         return None
     try:
-        number = float(raw)
+        got = float(raw)
     except (TypeError, ValueError):
         return None
-    return number if math.isfinite(number) else None
+    return got if math.isfinite(got) else None
+
+
+def _part(
+    edge: str, item: tuple[int, int, float], day: date, short: int, used: bool
+) -> dict[str, Any]:
+    """A first or last month the table's own dates do not cover to its edge."""
+    return {
+        "month": _label((item[0], item[1])),
+        "edge": edge,
+        "day": day.isoformat(),
+        "missing_days": short,
+        "used": used,
+    }
 
 
 def _index(year: int, mon: int) -> int:
@@ -370,8 +411,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("rows")
     parser.add_argument("--month", required=True)
     parser.add_argument("--value", required=True)
-    parser.add_argument("--last-day", required=True)
     parser.add_argument("--months-ahead", type=int, required=True)
+    parser.add_argument("--first-day", default=None)
+    parser.add_argument("--last-day", default=None)
     args = parser.parse_args(argv)
     with open(args.rows, encoding="utf-8") as handle:
         rows = json.load(handle)
@@ -379,8 +421,9 @@ def main(argv: list[str]) -> int:
         rows,
         month=args.month,
         value=args.value,
-        last_day=args.last_day,
         months_ahead=args.months_ahead,
+        first_day=args.first_day,
+        last_day=args.last_day,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

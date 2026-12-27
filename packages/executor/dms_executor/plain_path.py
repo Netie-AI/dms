@@ -418,7 +418,12 @@ def run_plain(
                 # The model has not seen what the remembered statement was refused for.
                 state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
-        if state.rows:
+        if state.rows and forecast_ask.serves_history(state):
+            # A declared forecast's history: the server words it, the model is not asked.
+            forecast_ask.write_history_answer(state)
+        elif state.rows and forecast_ask.refused(state):
+            pass  # future months without a monthly history: refused in one sentence below
+        elif state.rows:
             can_skip = (
                 skip_compose_enabled(skip_compose)
                 and (state.tool_turns > 0 or skip_compose is True)
@@ -445,7 +450,21 @@ def run_plain(
     else:
         _note_plain_stage("find", "done")
     cost += state.judge_cost
-    env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
+    if state.rows and forecast_ask.refused(state):
+        env = _stamp(
+            _abstain_env(
+                question,
+                forecast_ask.REFUSED_REASON,
+                space_id=space_id,
+                session_id=session_id,
+                ask_back=False,
+                sql=state.sql,
+                text=forecast_ask.REFUSED_TEXT,
+            ),
+            state,
+        )
+    else:
+        env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
     forecast_ask.stamp(env, state)
     _say_why(env, state)
     suggest_question(
@@ -1977,7 +1996,8 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         "result_id": (result.get("result") or {}).get("id"),
         "truncated": False,
     }
-    if not peek:
+    if not peek and not forecast_ask.serves_history(state):
+        # A declared forecast's history is not judged as an answer to the future.
         refused = answer_check.apply(
             state, statement, result["columns"], preview_rows, len(rows)
         )

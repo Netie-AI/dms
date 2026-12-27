@@ -3027,6 +3027,13 @@ def ml_forecast_start(**kwargs: Any) -> dict[str, Any]:
         raise MlStudioBusy("ml_studio_busy") from None
 
 
+def ml_close_open_runs() -> int:
+    """At start-up: close runs an earlier server process left open. Off, reads nothing."""
+    import dms_executor
+
+    return int(dms_executor.ml_close_open_runs())
+
+
 def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
     """The run, only for the actor and Space that started it."""
     import dms_executor

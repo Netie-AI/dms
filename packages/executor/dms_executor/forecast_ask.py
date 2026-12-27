@@ -1,17 +1,28 @@
-"""The model says when a question asks for a forecast (chat forecast, flag pair).
+"""The model says when a question asks about months that have not happened (chat forecast).
 
 On only when ``DMS_ML_STUDIO`` and ``DMS_STUDIO_WORKFLOWS`` are both the digit 1.
-Off, the ``run_sql`` tool, the dispatch and the envelope are byte for byte as
-they were.
+Off, the ``run_sql`` tool, the dispatch, the answer step and the envelope are
+byte for byte as they were.
 
-On, ``run_sql`` carries one optional field, ``forecast``. The model fills it
-when the person asks what will happen in coming months; then its SQL returns the
-monthly history. Nothing here reads the question: no word, phrase or pattern
-decides. The answer stays a normal history answer with its own badge and
-source. The envelope gains ``forecast_request``: the columns the model named and
-how many months ahead. The chat card starts a run from it; the run reads the
-history again with the same SQL and Netie's script fits it (``ml_forecast_script``).
-The model never writes a forecast figure.
+On, ``run_sql`` carries one more field, ``forecast``, which the model fills on
+every statement. ``future_months`` is its own word on whether the person asks
+about months that have not happened yet. When it is true, the model also names
+the output columns of a monthly history (the month and the monthly total) and
+how many months ahead. Nothing here reads the question: no word, phrase or
+pattern decides.
+
+Three outcomes, all decided from the model's field and the executed rows:
+
+- ``future_months`` false, or no field: the ask goes the old way.
+- ``future_months`` true, the declaration is whole, and the rows are that
+  monthly history: the model is not asked to judge or word the answer. The
+  server writes one fixed sentence (``history_sentence``), every check on the
+  SQL, the grants and the masks still runs on the envelope, and the served
+  answer carries ``forecast_request``. Netie's script fits the forecast in the
+  chat block (``ml_forecast_script``). The model never writes a forecast figure.
+- ``future_months`` true and the rows are not a declared monthly history (an
+  average times three, the wrong columns, one row): the answer is refused in one
+  sentence that says how to ask (``REFUSED_TEXT``).
 """
 
 from __future__ import annotations
@@ -25,50 +36,71 @@ from typing import Any
 FIELD = "forecast"
 FLAGS = ("DMS_ML_STUDIO", "DMS_STUDIO_WORKFLOWS")
 MAX_MONTHS_AHEAD = 12
+#: The fewest months a served history holds. One row is a figure, not a history.
+MIN_HISTORY_ROWS = 2
+REFUSED_REASON = "forecast_needs_monthly_history"
+#: The one sentence a refused future ask reads. English: the page has no other language.
+REFUSED_TEXT = (
+    "This asks about months that have not happened yet, and the query did not return "
+    "a monthly history to forecast from, so no figure is shown. Ask for a forecast of "
+    "one total per month, for example: forecast monthly sales for the next 3 months."
+)
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
-        "Fill this only when the person asks what a measure will be in coming months "
-        "(a projection of the future). Leave it out for every question about the past "
-        "or the present. When you fill it, the SQL must return the monthly history: "
-        "one row per calendar month, oldest first, with three columns: the month as a "
-        "date (the first day of the month), the measure's total for that month, and "
-        "the latest date in the data for that month (MAX of the row date). Netie fits "
-        "and tests the forecast from those rows and shows it beside your answer. Do not "
-        "write forecast figures yourself."
+        "Fill this on every run_sql call. future_months says whether the person asks "
+        "what a measure will be in months that have not happened yet (a forecast or "
+        "projection), judged against the dates in the data, not today's date. "
+        "When future_months is true, the SQL must return the monthly history and "
+        "nothing else: one row per calendar month, oldest first, two columns: the "
+        "month (the first day of the month as a date, or the month as YYYY-MM text) "
+        "and the measure's total for that month. Write it as one plain GROUP BY over "
+        "the month, with no window function, no average over months and no "
+        "multiplying: Netie fits and tests the forecast from those rows with its own "
+        "code and shows it beside the history. Do not write forecast figures. "
+        "answers_question is then about the history: true when these rows are the "
+        "monthly history of the measure the person asked about."
     ),
     "properties": {
+        "future_months": {
+            "type": "boolean",
+            "description": (
+                "true when the person asks about months that have not happened yet. "
+                "false for every question about the past or the present."
+            ),
+        },
         "month_column": {
             "type": "string",
-            "description": "Output column holding the month date.",
+            "description": "When future_months is true: the output column holding the month.",
         },
         "value_column": {
             "type": "string",
-            "description": "Output column holding the monthly total to forecast.",
-        },
-        "last_day_column": {
-            "type": "string",
-            "description": "Output column holding the latest date seen in that month.",
+            "description": (
+                "When future_months is true: the output column holding the monthly total."
+            ),
         },
         "months_ahead": {
             "type": "integer",
             "minimum": 1,
             "maximum": MAX_MONTHS_AHEAD,
-            "description": "How many months ahead the person asked for. 3 when not said.",
+            "description": (
+                "When future_months is true: how many months ahead the person asked "
+                "for. 3 when not said."
+            ),
         },
     },
-    "required": ["month_column", "value_column", "last_day_column", "months_ahead"],
+    "required": ["future_months"],
     "additionalProperties": False,
 }
 
 
-#: This ask's declaration while its envelope is built. Reset when ``stamp`` runs.
+#: This ask's whole declaration while its envelope is built. Reset when ``stamp`` runs.
 _DECLARED: ContextVar[dict[str, Any] | None] = ContextVar("forecast_declared", default=None)
 
 
 def history_for_forecast() -> bool:
-    """True while the envelope of an ask whose model declared a forecast is built.
+    """True while the envelope of an ask whose model declared a whole forecast is built.
 
     The served answer is then the history the forecast is fitted from, not a
     forecast. Only the model's field sets it; no question text is read.
@@ -82,7 +114,7 @@ def enabled() -> bool:
 
 
 def with_field(tools: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """``tools`` with the optional ``forecast`` field on ``run_sql``. Unchanged when off."""
+    """``tools`` with the ``forecast`` field on ``run_sql``, required. Unchanged when off."""
     if not enabled():
         return [dict(tool) for tool in tools]
     out: list[dict[str, Any]] = []
@@ -90,7 +122,11 @@ def with_field(tools: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         fn = tool["function"]
         if fn["name"] == "run_sql":
             params = fn["parameters"]
-            params = {**params, "properties": {**params["properties"], FIELD: _SCHEMA}}
+            params = {
+                **params,
+                "properties": {**params["properties"], FIELD: _SCHEMA},
+                "required": [*params.get("required", []), FIELD],
+            }
             fn = {**fn, "parameters": params}
         out.append({**tool, "function": fn})
     return out
@@ -100,32 +136,119 @@ def on_run_sql(state: Any, args: Mapping[str, Any]) -> None:
     """Keep what the model declared for this statement. A later statement replaces it."""
     if not enabled():
         return
-    state.forecast_declared = parse(args.get(FIELD))
+    said = parse(args.get(FIELD))
+    state.forecast_said = said
+    state.forecast_declared = said if said and "month_column" in said else None
     _DECLARED.set(state.forecast_declared)
 
 
 def parse(raw: Any) -> dict[str, Any] | None:
-    """The declaration when it is whole and well formed, else None."""
+    """What the model said: None, ``{"future_months": False}``, or future with or without columns.
+
+    A future ask whose columns are whole and well formed carries ``month_column``,
+    ``value_column`` and ``months_ahead``. A field that names the columns but leaves
+    out ``future_months`` is a future ask: naming a history to forecast says so.
+    """
     if not isinstance(raw, Mapping):
         return None
-    names = {}
-    for key in ("month_column", "value_column", "last_day_column"):
+    future = _flag(raw.get("future_months"))
+    names: dict[str, Any] = {}
+    for key in ("month_column", "value_column"):
         value = raw.get(key)
-        if not isinstance(value, str) or not _IDENT.fullmatch(value):
-            return None
-        names[key] = value
+        if isinstance(value, str) and _IDENT.fullmatch(value):
+            names[key] = value
     ahead = raw.get("months_ahead")
     if isinstance(ahead, float) and ahead.is_integer():
         ahead = int(ahead)
-    if isinstance(ahead, bool) or not isinstance(ahead, int):
-        return None
-    if not 1 <= ahead <= MAX_MONTHS_AHEAD:
-        return None
-    return {**names, "months_ahead": ahead}
+    whole = (
+        len(names) == 2
+        and isinstance(ahead, int)
+        and not isinstance(ahead, bool)
+        and 1 <= ahead <= MAX_MONTHS_AHEAD
+    )
+    if future is None:
+        if not whole:
+            return None
+        future = True
+    if not future:
+        return {"future_months": False}
+    if not whole:
+        return {"future_months": True}
+    return {"future_months": True, **names, "months_ahead": ahead}
+
+
+def _flag(raw: Any) -> bool | None:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str) and raw.strip().lower() in {"true", "false"}:
+        return raw.strip().lower() == "true"
+    return None
+
+
+def monthly_history(rows: Sequence[Mapping[str, Any]] | None, declared: Mapping[str, Any]) -> bool:
+    """The rows are the declared monthly history: each a distinct month and a number.
+
+    At least ``MIN_HISTORY_ROWS`` rows, every row holds both declared columns, each
+    month reads as a calendar month (a date or ``YYYY-MM``) and appears once, and each
+    total is a number or empty. Cells only; the question is never read.
+    """
+    from dms_executor.ml_forecast_script import number, year_month
+
+    if not rows or len(rows) < MIN_HISTORY_ROWS:
+        return False
+    month, value = str(declared["month_column"]), str(declared["value_column"])
+    seen: set[tuple[int, int]] = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or month not in row or value not in row:
+            return False
+        ym = year_month(row[month])
+        if ym is None or ym in seen:
+            return False
+        seen.add(ym)
+        if row[value] is not None and number(row[value]) is None:
+            return False
+    return True
+
+
+def serves_history(state: Any) -> bool:
+    """A whole forecast was declared and the rows that came back are its monthly history."""
+    if not enabled():
+        return False
+    declared = getattr(state, "forecast_declared", None)
+    if not declared:
+        return False
+    return monthly_history(getattr(state, "rows", None), declared)
+
+
+def refused(state: Any) -> bool:
+    """The model said future months, and the rows that came back are no declared history."""
+    if not enabled():
+        return False
+    said = getattr(state, "forecast_said", None)
+    if not said or said.get("future_months") is not True:
+        return False
+    if not getattr(state, "rows", None):
+        return False
+    return not serves_history(state)
+
+
+def history_sentence(rows: Sequence[Any]) -> str:
+    """The one fixed sentence above a served history. Written by the server, never the model."""
+    count = len(rows)
+    return f"Monthly history, {count} {'row' if count == 1 else 'rows'}; the forecast is below."
+
+
+def write_history_answer(state: Any) -> None:
+    """Put the fixed sentence on the state in place of a model's answer. No model call."""
+    text = history_sentence(state.rows or [])
+    state.answer = state.answer_src = text
+    state.explanation = state.explanation_src = ""
+    state.caveats = state.caveats_src = ""
+    state.chart_hint = state.chart_src = ""
 
 
 def stamp(env: dict[str, Any], state: Any) -> dict[str, Any]:
-    """Add ``forecast_request`` to a served answer whose rows hold the declared columns."""
+    """Add ``forecast_request`` to a served answer whose rows are the declared history."""
     if not enabled():
         return env
     _DECLARED.set(None)
@@ -134,14 +257,17 @@ def stamp(env: dict[str, Any], state: Any) -> dict[str, Any]:
         return env
     rows = env.get("rows")
     sql = env.get("sql_used")
-    if not isinstance(rows, list) or not rows or not isinstance(sql, str) or not sql.strip():
+    if not isinstance(rows, list) or not isinstance(sql, str) or not sql.strip():
         return env
-    first = rows[0] if isinstance(rows[0], Mapping) else {}
-    wanted = (declared["month_column"], declared["value_column"], declared["last_day_column"])
-    if any(name not in first for name in wanted):
+    if not monthly_history(rows, declared):
         said = env.get("assumptions")
         if isinstance(said, list):
-            said.append("forecast_request_dropped: the rows do not hold the declared columns")
+            said.append("forecast_request_dropped: the rows are not the declared monthly history")
         return env
-    env["forecast_request"] = {**declared, "sql": sql}
+    env["forecast_request"] = {
+        "month_column": declared["month_column"],
+        "value_column": declared["value_column"],
+        "months_ahead": declared["months_ahead"],
+        "sql": sql,
+    }
     return env

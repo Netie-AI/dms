@@ -34,17 +34,20 @@ SCRIPT = ROOT / "packages/executor/dms_executor/ml_forecast_script.py"
 Q = "Forecast sales for the next 3 months"
 HISTORY_SQL = (
     "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) AS month, "
-    "SUM(CAST(amount AS DOUBLE)) AS sales, MAX(CAST(sold_on AS DATE)) AS last_day "
+    "SUM(CAST(amount AS DOUBLE)) AS sales "
     "FROM bronze.sales GROUP BY 1 ORDER BY 1"
 )
 DECLARED = {
+    "future_months": True,
     "month_column": "month",
     "value_column": "sales",
-    "last_day_column": "last_day",
     "months_ahead": 3,
 }
+REQUEST = {"month_column": "month", "value_column": "sales", "months_ahead": 3}
+HISTORY_TEXT = "Monthly history, 37 rows; the forecast is below."
 STEPS = [
     "read_history",
+    "read_dates",
     "clean",
     "split",
     "fit:same_month_last_year",
@@ -89,21 +92,51 @@ def _sales_csv(months: int = 36, part_days: int = 14, skip: set[int] | None = No
 
 
 class _Forecaster(Model):
-    """Writes the history SQL and, as the model would, declares the forecast on run_sql."""
+    """Writes the history SQL and, as the model would, declares the forecast on run_sql.
 
-    def __init__(self, declare: dict[str, Any] | None) -> None:
+    ``answer`` is what it does when asked to word the rows: ``cite`` writes a figure
+    from them (the rig's default), ``no`` says the rows do not answer the question
+    (true: they are history, not the future), ``year`` writes a year that no row holds.
+    """
+
+    def __init__(
+        self, declare: dict[str, Any] | None, *, sql: str = HISTORY_SQL, answer: str = "cite"
+    ) -> None:
         super().__init__()
         self.declare = declare
+        self.sql = sql
+        self.answer = answer
+        self.answer_calls = 0
         self.run_sql_schemas: list[dict[str, Any]] = []
 
     def __call__(self, messages: list[dict[str, Any]], *, tools: Any = None, **kw: Any) -> Any:
         names = {t["function"]["name"] for t in tools or []}
+        if "return_answer" in names:
+            self.answer_calls += 1
+            if self.answer == "no":
+                return _call(
+                    "return_answer",
+                    {
+                        "direct_answer": "These rows are past months, not a forecast.",
+                        "answers_question": False,
+                        "figures": [],
+                    },
+                )
+            if self.answer == "year":
+                return _call(
+                    "return_answer",
+                    {
+                        "direct_answer": "Sales have grown every year since 2009.",
+                        "answers_question": True,
+                        "figures": [],
+                    },
+                )
         if "return_answer" in names or "list_quantities" in names:
             return super().__call__(messages, tools=tools, **kw)
         for tool in tools or []:
             if tool["function"]["name"] == "run_sql":
                 self.run_sql_schemas.append(json.loads(json.dumps(tool["function"])))
-        args: dict[str, Any] = {"sql": HISTORY_SQL, "answers_question": True}
+        args: dict[str, Any] = {"sql": self.sql, "answers_question": True}
         if self.declare is not None:
             args["forecast"] = self.declare
         return _call("run_sql", args)
@@ -117,6 +150,9 @@ class _Desk:
         *,
         declare: dict[str, Any] | None = DECLARED,
         csv: bytes | None = None,
+        sql: str = HISTORY_SQL,
+        answer: str = "cite",
+        table: str = "sales",
     ) -> None:
         monkeypatch.setenv("DMS_ML_STUDIO_DIR", str(tmp_path / "runs"))
         # A scripted model: the deadline here only guards a slow shared test host.
@@ -124,7 +160,7 @@ class _Desk:
         self.rig = Rig(tmp_path, monkeypatch)
         monkeypatch.delenv("DMS_ONTO_ASK", raising=False)
         monkeypatch.setenv(plain_path.FLAG, "1")
-        self.model = _Forecaster(declare)
+        self.model = _Forecaster(declare, sql=sql, answer=answer)
         monkeypatch.setattr(plain_path, "_guarded_ov", lambda: self.model)
         plain_path.reset_cache()
         self.space = self.rig.first_space
@@ -141,26 +177,25 @@ class _Desk:
         got = self.rig.client.post(
             "/v1/studio/ingest-batch",
             data={"space_id": self.space},
-            files=[("files", ("sales.csv", csv or _sales_csv(), "text/csv"))],
+            files=[("files", (f"{table}.csv", csv or _sales_csv(), "text/csv"))],
         )
         assert got.status_code == 200 and got.json()["ingested"] == 1, got.text
 
-    def ask(self) -> dict[str, Any]:
-        env = self.rig.ask(Q, self.space)
+    def ask(self, question: str = Q) -> dict[str, Any]:
+        env = self.rig.ask(question, self.space)
         assert_envelope_valid(env)
         return env
 
-    def start(self, env: dict[str, Any]) -> Any:
+    def start(self, env: dict[str, Any], space: str | None = None) -> Any:
         request = env["forecast_request"]
         return self.rig.client.post(
             "/v1/studio/ml/forecasts",
             json={
                 "question": Q,
-                "space_id": self.space,
+                "space_id": space or self.space,
                 "sql": env["sql_used"],
                 "month_column": request["month_column"],
                 "value_column": request["value_column"],
-                "last_day_column": request["last_day_column"],
                 "months_ahead": request["months_ahead"],
             },
         )
@@ -220,7 +255,10 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
     assert env["sql_used"] == HISTORY_SQL
     # 36 full months and the part month: the answer shows every row the SQL returned.
     assert len(env["rows"]) == 37
-    assert env["forecast_request"] == {**DECLARED, "sql": HISTORY_SQL}
+    assert env["forecast_request"] == {**REQUEST, "sql": HISTORY_SQL}
+    # The server wrote the sentence: the model was not asked to word or judge it.
+    assert env["text"] == HISTORY_TEXT
+    assert desk.model.answer_calls == 0
     # The model was offered the field; nothing read the question to offer it.
     assert "forecast" in desk.model.run_sql_schemas[0]["parameters"]["properties"]
 
@@ -238,8 +276,12 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
     assert doc["script"]["source"] == raw.decode("utf-8")
     assert doc["script"]["sha256"] == hashlib.sha256(raw).hexdigest()
     assert doc["script"]["author"] == "netie"
+    # The first and last date are the table's own, read by the server.
+    assert doc["dates"]["column"] == "sold_on"
+    assert (doc["dates"]["first_day"], doc["dates"]["last_day"]) == ("2022-01-01", "2025-01-14")
     assert doc["call"] == (
-        "forecast(rows, month='month', value='sales', last_day='last_day', months_ahead=3)"
+        "forecast(rows, month='month', value='sales', months_ahead=3, "
+        "first_day='2022-01-01', last_day='2025-01-14')"
     )
 
     # Steps, written by the server, in order, each with a real start, end and result.
@@ -250,9 +292,11 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
         assert step["ms"] >= 0
         assert step["result"]
     assert doc["steps"][0]["result"]["rows_read"] == 37
-    clean = doc["steps"][1]["result"]
+    clean = doc["steps"][2]["result"]
     assert clean["full_months"] == 36
-    assert clean["part_month_left_out"] == {"month": "2025-01", "last_day": "2025-01-14"}
+    assert clean["part_months"] == [
+        {"month": "2025-01", "edge": "end", "day": "2025-01-14", "missing_days": 17, "used": False}
+    ]
 
     out = doc["output"]
     assert out["status"] == "forecast"
@@ -261,6 +305,10 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
     assert out["months"]["last"] == "2024-12"
     assert [p["month"] for p in out["forecast"]] == ["2025-01", "2025-02", "2025-03"]
     assert doc["notes"] == ["2025-01 is left out as a part month: its data ends on 2025-01-14."]
+    # Next to the score: the winner was picked on the months it is scored on.
+    assert doc["score_note"] == (
+        "The model was picked on these same 3 months, so its real miss may be larger."
+    )
     for point in out["forecast"]:
         assert point["low"] <= point["value"] <= point["high"]
     held = [r for r in doc["rows"] if r["part"] == "held_out"]
@@ -289,7 +337,12 @@ def test_ask_then_forecast_shows_sql_script_steps_and_figures_from_rows(
     space: dict[str, Any] = {"__name__": "rerun"}
     exec(compile(doc["script"]["source"], "ml_forecast_script.py", "exec"), space)
     again = space["forecast"](
-        doc["input_rows"], month="month", value="sales", last_day="last_day", months_ahead=3
+        doc["input_rows"],
+        month="month",
+        value="sales",
+        months_ahead=3,
+        first_day="2022-01-01",
+        last_day="2025-01-14",
     )
     assert again == out
 
@@ -328,7 +381,8 @@ def test_too_short_history_refuses_and_names_the_numbers(
     assert clean["status"] == "refused"
     assert clean["result"]["reason"] == "too_short"
     # Nothing after the refused step ran.
-    assert [s["name"] for s in doc["steps"]] == ["read_history", "clean"]
+    assert [s["name"] for s in doc["steps"]] == ["read_history", "read_dates", "clean"]
+    assert doc["notes"] == ["2022-11 is left out as a part month: its data ends on 2022-11-14."]
 
 
 def test_gaps_refuse_and_name_the_missing_months(
@@ -360,7 +414,7 @@ def test_flags_off_offer_nothing_and_keep_the_answer(
     assert "forecast" not in desk.model.run_sql_schemas[0]["parameters"]["properties"]
     got = desk.rig.client.post(
         "/v1/studio/ml/forecasts",
-        json={"question": Q, "space_id": desk.space, "sql": HISTORY_SQL, **DECLARED},
+        json={"question": Q, "space_id": desk.space, "sql": HISTORY_SQL, **REQUEST},
     )
     assert got.status_code == 404
     assert desk.gates == []
@@ -379,10 +433,14 @@ def test_a_declaration_naming_missing_columns_is_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _flags(monkeypatch)
-    desk = _Desk(tmp_path, monkeypatch, declare={**DECLARED, "last_day_column": "newest"})
+    desk = _Desk(tmp_path, monkeypatch, declare={**DECLARED, "value_column": "total"})
     env = desk.ask()
+    # Still refused, in one plain sentence that says how to ask. No rows, no figure.
+    assert env["abstained"] is True
+    assert env["text"] == forecast_ask.REFUSED_TEXT
+    assert env["rows"] == [] and env["values"] == []
     assert "forecast_request" not in env
-    assert any("forecast_request_dropped" in a for a in env.get("assumptions") or [])
+    assert desk.model.answer_calls == 0
 
 
 # ---------------------------------------------------------------- the script on its own
@@ -393,20 +451,32 @@ def _rows(values: list[float], *, start: tuple[int, int] = (2022, 1)) -> list[di
     for i, value in enumerate(values):
         index = start[0] * 12 + start[1] - 1 + i
         year, month = index // 12, index % 12 + 1
-        last = calendar.monthrange(year, month)[1]
-        out.append(
-            {
-                "month": f"{year:04d}-{month:02d}-01",
-                "sales": value,
-                "last_day": f"{year:04d}-{month:02d}-{last:02d}",
-            }
-        )
+        out.append({"month": f"{year:04d}-{month:02d}-01", "sales": value})
     return out
 
 
-def _run(rows: list[dict[str, Any]], months_ahead: int = 3) -> dict[str, Any]:
+def _span(rows: list[dict[str, Any]]) -> tuple[str, str]:
+    """The first and last day of a run of whole months."""
+    year, month = int(rows[-1]["month"][:4]), int(rows[-1]["month"][5:7])
+    last = calendar.monthrange(year, month)[1]
+    return rows[0]["month"], f"{year:04d}-{month:02d}-{last:02d}"
+
+
+def _run(
+    rows: list[dict[str, Any]],
+    months_ahead: int = 3,
+    *,
+    first_day: str | None = "",
+    last_day: str | None = "",
+) -> dict[str, Any]:
+    first, last = _span(rows)
     return ml_forecast_script.forecast(
-        rows, month="month", value="sales", last_day="last_day", months_ahead=months_ahead
+        rows,
+        month="month",
+        value="sales",
+        months_ahead=months_ahead,
+        first_day=first if first_day == "" else first_day,
+        last_day=last if last_day == "" else last_day,
     )
 
 
@@ -476,10 +546,12 @@ def test_the_script_runs_standalone_from_its_file(tmp_path: Path) -> None:
             "month",
             "--value",
             "sales",
-            "--last-day",
-            "last_day",
             "--months-ahead",
             "3",
+            "--first-day",
+            _span(rows)[0],
+            "--last-day",
+            _span(rows)[1],
         ],
         capture_output=True,
         text=True,
@@ -499,6 +571,12 @@ def test_a_failed_step_shows_as_failed(
     monkeypatch.setenv("DMS_ML_STUDIO_DIR", str(tmp_path / "runs"))
     rows = _rows([_amount(i) for i in range(36)])
     monkeypatch.setattr(ml_studio, "read_history", lambda _space, _sql: (rows, None))
+    first, last = _span(rows)
+    monkeypatch.setattr(
+        ml_studio,
+        "read_dates",
+        lambda *_a: ({"column": "sold_on", "first_day": first, "last_day": last}, None),
+    )
     real = ml_forecast_script._fit
 
     def broken(name: str, y: Any, slots: Any) -> Any:
@@ -513,7 +591,6 @@ def test_a_failed_step_shows_as_failed(
         sql=HISTORY_SQL,
         month_column="month",
         value_column="sales",
-        last_day_column="last_day",
         months_ahead=3,
         actor="a",
         inline=True,
@@ -573,7 +650,7 @@ def test_off_the_tools_are_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
 
     tools = answer_declared.run_sql_tool(plain_path._tool_defs())
     assert json.dumps(forecast_ask.with_field(tools)) == json.dumps(tools)
-    env = {"rows": [{"month": 1, "sales": 2, "last_day": 3}], "sql_used": "select 1"}
+    env = {"rows": [{"month": "2024-01", "sales": 2}], "sql_used": "select 1"}
 
     class _S:
         forecast_declared = {**DECLARED}
@@ -604,3 +681,323 @@ def test_no_question_text_decides_a_forecast() -> None:
         if isinstance(node, ast.FunctionDef) and node.name in readers:
             used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
             assert "question" not in used, node.name
+
+
+# ---------------------------------------------------------------- review 2026-12-27
+
+
+def _csv(months: int = 36, *, first_start: int = 1, last_end: int | None = None) -> bytes:
+    """Six sales a month for ``months`` whole months from January 2022, no part month after.
+
+    The first month's sales start on day ``first_start``. The last month's last sale is on
+    day ``last_end`` (its last day when None).
+    """
+    lines = ["sold_on,amount"]
+    for i in range(months):
+        year, month = 2022 + i // 12, i % 12 + 1
+        end = calendar.monthrange(year, month)[1]
+        days = [1, 5, 10, 15, 20, end]
+        if i == 0 and first_start > 1:
+            days = [first_start + k for k in range(5)] + [end]
+        if i == months - 1 and last_end is not None:
+            days = [1, 5, 10, 15, 20, last_end]
+        for day in days:
+            lines.append(f"{year:04d}-{month:02d}-{day:02d},{_amount(i) / 6:.6f}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize("answer", ["no", "year"])
+def test_the_model_is_not_asked_to_word_a_declared_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """Finding 1. A model that would say the rows do not answer, or write a year no row holds."""
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, answer=answer)
+    env = desk.ask()
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert env["text"] == HISTORY_TEXT
+    assert env["badge"] == plain_path.PLAIN_BADGE
+    assert len(env["rows"]) == 37
+    assert env["rows"][0]["sales"] == pytest.approx(_amount(0))
+    assert env["forecast_request"] == {**REQUEST, "sql": HISTORY_SQL}
+    assert desk.model.answer_calls == 0
+    # The block below the answer runs from it.
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded"
+    assert doc["output"]["status"] == "forecast"
+
+
+def test_a_normal_ask_still_goes_through_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flags(monkeypatch)
+    sql = "SELECT SUM(CAST(amount AS DOUBLE)) AS total_sales FROM bronze.sales"
+    desk = _Desk(tmp_path, monkeypatch, declare={"future_months": False}, sql=sql)
+    env = desk.ask("What are total sales?")
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert "forecast_request" not in env
+    total = sum(_amount(i) for i in range(37))
+    assert env["rows"] == [{"total_sales": pytest.approx(total)}]
+    assert f"{total:,.2f}" in env["text"]
+    assert env["text"] != HISTORY_TEXT
+    # The field is required on run_sql while the flags are on; the model said no.
+    assert "forecast" in desk.model.run_sql_schemas[0]["parameters"]["required"]
+
+
+AVERAGE_TIMES_THREE = (
+    "SELECT AVG(m) * 3 AS forecast_next_3_months FROM ("
+    "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) AS month, "
+    "SUM(CAST(amount AS DOUBLE)) AS m FROM bronze.sales GROUP BY 1) AS t"
+)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "Forecast net revenue for the next 3 months",
+        "预测未来三个月的净收入",
+        "Ramalkan hasil bersih untuk 3 bulan akan datang",
+    ],
+    ids=["en", "zh", "ms"],
+)
+@pytest.mark.parametrize(
+    "declare",
+    [{"future_months": True}, DECLARED],
+    ids=["future_only", "columns_not_in_rows"],
+)
+def test_an_average_times_three_is_never_served_as_a_forecast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: str, declare: dict[str, Any]
+) -> None:
+    """Finding 2. The model says future months; the rows are one figure, not a monthly history."""
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, declare=declare, sql=AVERAGE_TIMES_THREE)
+    env = desk.ask(asked)
+    assert env["abstained"] is True
+    assert env["text"] == forecast_ask.REFUSED_TEXT
+    assert env["rows"] == [] and env["values"] == []
+    assert "forecast_request" not in env
+    assert forecast_ask.REFUSED_REASON in env["assumptions"]
+    assert desk.model.answer_calls == 0
+
+
+def test_the_future_field_reads_no_question_words() -> None:
+    """The decision is the field; the same field gives the same outcome in any language."""
+    declared = forecast_ask.parse(DECLARED)
+    assert declared == {**REQUEST, "future_months": True}
+    assert forecast_ask.parse({"future_months": False}) == {"future_months": False}
+    assert forecast_ask.parse({"future_months": True}) == {"future_months": True}
+    assert forecast_ask.parse(REQUEST) == {**REQUEST, "future_months": True}
+    assert forecast_ask.parse({"month_column": "m"}) is None
+    rows = [{"month": "2026-11", "sales": 1.0}, {"month": "2026-12", "sales": 2.0}]
+    assert forecast_ask.monthly_history(rows, declared or {})
+    assert not forecast_ask.monthly_history(rows[:1], declared or {})
+    assert not forecast_ask.monthly_history([rows[0], rows[0]], declared or {})
+    assert not forecast_ask.monthly_history([{"forecast": 3.0}, {"forecast": 4.0}], declared or {})
+
+
+def test_the_last_day_is_the_tables_own_not_the_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding 7. The model's SQL says each month ends on its last day; the table says 14 Jan."""
+    _flags(monkeypatch)
+    sql = (
+        "SELECT DATE_TRUNC('month', CAST(sold_on AS DATE)) AS month, "
+        "SUM(CAST(amount AS DOUBLE)) AS sales, "
+        "LAST_DAY(MAX(CAST(sold_on AS DATE))) AS last_day "
+        "FROM bronze.sales GROUP BY 1 ORDER BY 1"
+    )
+    desk = _Desk(tmp_path, monkeypatch, sql=sql)
+    env = desk.ask()
+    assert env["forecast_request"]["sql"] == sql
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["dates"]["last_day"] == "2025-01-14"
+    assert doc["output"]["months"]["last"] == "2024-12"
+    assert doc["notes"] == ["2025-01 is left out as a part month: its data ends on 2025-01-14."]
+    assert [p["month"] for p in doc["output"]["forecast"]] == ["2025-01", "2025-02", "2025-03"]
+
+
+def test_a_closed_last_weekend_may_be_a_part_month_and_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, csv=_csv(last_end=29))
+    env = desk.ask()
+    assert env["text"] == "Monthly history, 36 rows; the forecast is below."
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded"
+    assert doc["output"]["months"]["last"] == "2024-12"
+    assert doc["notes"] == [
+        "2024-12 may be a part month: its data ends on 2024-12-29, 2 days before the month "
+        "ends. It was used as a full month."
+    ]
+
+
+def test_a_part_first_month_is_found_and_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch, csv=_csv(first_start=15))
+    env = desk.ask()
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded"
+    assert doc["output"]["months"]["first"] == "2022-02"
+    assert doc["output"]["months"]["count"] == 35
+    assert doc["notes"] == ["2022-01 is left out as a part month: its data starts on 2022-01-15."]
+
+
+def test_script_part_months_at_both_edges() -> None:
+    rows = _rows([_amount(i) for i in range(30)])
+    out = _run(rows, first_day="2022-01-03", last_day="2024-06-12")
+    start = {"month": "2022-01", "edge": "start", "day": "2022-01-03"}
+    end = {"month": "2024-06", "edge": "end", "day": "2024-06-12"}
+    assert out["part_months"] == [
+        {**start, "missing_days": 2, "used": True},
+        {**end, "missing_days": 18, "used": False},
+    ]
+    assert out["months"] == {"first": "2022-01", "last": "2024-05", "count": 29}
+    assert ml_studio.part_month_notes(out) == [
+        "2022-01 may be a part month: its data starts on 2022-01-03, 2 days after the month "
+        "starts. It was used as a full month.",
+        "2024-06 is left out as a part month: its data ends on 2024-06-12.",
+    ]
+    # A month in the rows outside the table's own dates is refused, not fitted.
+    out = _run(rows, last_day="2024-03-31")
+    assert out["status"] == "refused" and out["reason"] == "dates_disagree"
+
+
+def test_text_months_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 9. A table that holds months as text such as 2026-12."""
+    _flags(monkeypatch)
+    lines = ["month,amount"]
+    for i in range(30):
+        label = f"{2022 + i // 12:04d}-{i % 12 + 1:02d}"
+        lines += [f"{label},{_amount(i) / 6:.6f}"] * 6
+    sql = (
+        "SELECT month, SUM(CAST(amount AS DOUBLE)) AS sales "
+        "FROM bronze.factory GROUP BY 1 ORDER BY 1"
+    )
+    csv = ("\n".join(lines) + "\n").encode()
+    desk = _Desk(tmp_path, monkeypatch, csv=csv, sql=sql, table="factory")
+    env = desk.ask()
+    assert env["text"] == "Monthly history, 30 rows; the forecast is below.", env.get(
+        "assumptions"
+    )
+    doc = desk.finish(desk.start(env).json()["run_id"])
+    assert doc["status"] == "succeeded", (doc["sentence"], doc["steps"])
+    assert doc["output"]["months"] == {"first": "2022-01", "last": "2024-06", "count": 30}
+    assert doc["dates"]["first_day"] is None and doc["dates"]["last_day"] is None
+    assert doc["notes"] == [
+        "The table holds months, not days, so the first and last months are used as whole months."
+    ]
+
+
+def test_date_span_follows_the_month_through_a_cte_and_a_subquery() -> None:
+    sql = (
+        "WITH s AS (SELECT CAST(sold_on AS DATE) AS d, amount FROM bronze.sales "
+        "WHERE amount > 0) "
+        "SELECT month, total FROM (SELECT DATE_TRUNC('month', d) AS month, SUM(amount) AS total "
+        "FROM s GROUP BY 1) AS t ORDER BY 1"
+    )
+    built = ml_studio.date_span_sql(sql, "month")
+    assert built is not None
+    span, column = built
+    assert column == "sold_on"
+    assert "MIN(TRY_CAST(sold_on AS DATE)) AS first_day" in span
+    assert "WHERE amount > 0" in span
+    assert "GROUP BY" not in span
+    # A month made of two columns has no one date under it.
+    two = "SELECT a || b AS month, SUM(x) AS v FROM t GROUP BY 1"
+    assert ml_studio.date_span_sql(two, "month") is None
+
+
+def test_an_unknown_space_is_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _flags(monkeypatch)
+    desk = _Desk(tmp_path, monkeypatch)
+    env = desk.ask()
+    got = desk.start(env, space="spc_does_not_exist")
+    assert got.status_code == 404
+    assert got.json()["detail"] == "space_not_found"
+    assert desk.gates == []
+
+
+def _open_run(run_id: str, boot: str) -> None:
+    ml_studio._write(
+        run_id,
+        {
+            "run_id": run_id,
+            "kind": ml_studio.FORECAST_KIND,
+            "status": "running",
+            "space_id": "sp",
+            "actor": "a",
+            "server_boot": boot,
+            "deadline_epoch": time.time() + 100,
+            "steps": [{"name": "fit:trend_line", "status": "running", "started": "t"}],
+        },
+    )
+
+
+def test_a_run_open_when_the_server_stopped_is_closed_at_start_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding 8. Start-up closes it with its own sentence, not 'ran out of time'."""
+    from dms_api.app import create_app
+    from fastapi.testclient import TestClient
+
+    _flags(monkeypatch)
+    monkeypatch.setenv("DMS_ML_STUDIO_DIR", str(tmp_path / "runs"))
+    _open_run("b" * 32, "an_earlier_process")
+    _open_run("c" * 32, ml_studio.SERVER_BOOT)
+    with TestClient(create_app()):
+        pass
+    doc = ml_studio.read_run("b" * 32, actor="a", space_id="sp")
+    assert doc is not None
+    assert doc["status"] == "failed"
+    assert doc["sentence"] == "The server restarted during this forecast. Ask again."
+    assert doc["steps"][0]["status"] == "failed"
+    assert doc["steps"][0]["result"] == {"reason": "server_restarted"}
+    # A run of this process is left to finish.
+    assert (ml_studio.read_run("c" * 32, actor="a", space_id="sp") or {})["status"] == "running"
+
+
+def test_flags_off_start_up_reads_no_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _flags(monkeypatch, ml=False)
+    monkeypatch.setenv("DMS_ML_STUDIO_DIR", str(tmp_path / "runs"))
+    assert ml_studio.close_open_runs() == 0
+    assert not (tmp_path / "runs").exists()
+
+
+def test_sentences_name_the_measure_and_count_right() -> None:
+    """Finding 9. A name for people, and one month against many."""
+    assert ml_studio.value_label("net_goods_revenue") == "net goods revenue"
+    assert ml_studio.value_label("NetRevenue") == "net revenue"
+    gaps = {
+        "status": "refused",
+        "reason": "gaps",
+        "refused_detail": {"missing": ["2023-09"], "missing_count": 1},
+    }
+    assert ml_studio.forecast_sentence(gaps, "sales") == (
+        "The history has 1 missing month (2023-09), so no forecast line is drawn. "
+        "Ask for history with every month present."
+    )
+    short = {
+        "status": "refused",
+        "reason": "too_short",
+        "refused_detail": {"full_months": 1, "needed": 15},
+    }
+    assert ml_studio.forecast_sentence(short, "sales").startswith(
+        "There is 1 full month of history and this forecast needs at least 15"
+    )
+    out = _run(_rows([_amount(i) for i in range(36)]))
+    assert out["status"] == "forecast"
+    label = ml_studio.value_label("net_goods_revenue")
+    assert ml_studio.forecast_sentence(out, label).startswith(
+        "Forecast of net goods revenue for 2025-01 to 2025-03: "
+    )
+
+
+def test_the_script_claims_nothing_about_who_wrote_it() -> None:
+    """Finding 5. Its first lines say what it is, not who wrote it."""
+    head = "\n".join(SCRIPT.read_text(encoding="utf-8").splitlines()[:8]).lower()
+    for claim in ("written by", "people", "not by ai", "human"):
+        assert claim not in head, claim
+    assert "ships with the app" in head

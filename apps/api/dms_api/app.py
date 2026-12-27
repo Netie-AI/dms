@@ -202,6 +202,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     migrate_error: str | None = None
     make_room()
+    if os.environ.get("DMS_ML_STUDIO") == "1":
+        # A modelling run still open from the last process never finishes: say so now.
+        from dms_api.wiring import ml_close_open_runs
+
+        try:
+            closed = ml_close_open_runs()
+        except OSError as exc:
+            logger.warning("ml studio: open runs not closed at start-up: %s", type(exc).__name__)
+        else:
+            if closed:
+                logger.info("ml studio: closed %d run(s) left open by the last process", closed)
     # Before the migration, so an API that starts while the database is down still
     # finds the kept sessions once it is back.
     if settings.database_url and sso_enabled():

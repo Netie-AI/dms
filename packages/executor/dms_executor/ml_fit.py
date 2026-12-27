@@ -74,9 +74,9 @@ def extensions() -> dict[str, str]:
 def forecast_script() -> dict[str, str]:
     """The monthly forecast script as it is on disk: its name, text and sha256.
 
-    The chat forecast runs this file and shows this text. It is Netie's code,
-    not model output. A run keeps the sha256 so a later reader can tell
-    whether the file changed since.
+    The chat forecast runs this file and shows this text. It ships with the
+    app; the AI does not write or change it while a person asks. A run keeps
+    the sha256 so a later reader can tell whether the file changed since.
     """
     import hashlib
     from pathlib import Path
@@ -98,8 +98,9 @@ def fit_monthly(
     *,
     month: str,
     value: str,
-    last_day: str,
     months_ahead: int,
+    first_day: str | None = None,
+    last_day: str | None = None,
     log: Any = None,
 ) -> dict[str, Any]:
     """One monthly forecast through ``ml_forecast_script.forecast``. Refused when the flag is off.
@@ -112,7 +113,13 @@ def fit_monthly(
     from dms_executor.ml_forecast_script import forecast
 
     return forecast(
-        rows, month=month, value=value, last_day=last_day, months_ahead=months_ahead, log=log
+        rows,
+        month=month,
+        value=value,
+        months_ahead=months_ahead,
+        first_day=first_day,
+        last_day=last_day,
+        log=log,
     )
 
 

@@ -1334,12 +1334,6 @@ def _years_in_range(sql: str, asked: Iterable[str]) -> bool:
 
 def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     """True when a predict/forecast ask was answered with executed history SQL."""
-    from dms_executor.forecast_ask import history_for_forecast
-
-    if history_for_forecast():
-        # The model declared this statement as the history of a forecast. The
-        # answer is that history, and the forecast is fitted beside it.
-        return False
     forward = __import__("dms_executor.ask_intent", fromlist=["x"]).cached_forward(question)
     if not (_FORECAST_ASK.search(question or "") if forward is None else forward):
         return False

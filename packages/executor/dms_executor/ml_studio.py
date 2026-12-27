@@ -44,6 +44,7 @@ from dms_executor.ml_fit import (
 )
 
 __all__ = [
+    "close_open_runs",
     "enabled",
     "execute_run",
     "extensions",
@@ -113,6 +114,42 @@ def store_dir() -> Path:
     return path
 
 
+#: This server process. A run record keeps the one that started it.
+SERVER_BOOT = uuid.uuid4().hex
+
+
+def close_open_runs() -> int:
+    """At start-up: close each run left open by an earlier server process. Returns how many.
+
+    A run is worked by a thread of the process that started it, so one still open
+    from an earlier process will never finish. A forecast reads "The server
+    restarted during this forecast. Ask again." with its open step marked failed.
+    Off, nothing is read. One process shares the directory (see the module note).
+    """
+    if not enabled():
+        return 0
+    closed = 0
+    for path in sorted(store_dir().glob("*.json")):
+        run_id = path.stem
+        doc = _load(run_id)
+        if doc is None or doc.get("status") not in _OPEN:
+            continue
+        if doc.get("server_boot") == SERVER_BOOT:
+            continue
+        if doc.get("kind") == FORECAST_KIND:
+            _close_forecast(run_id, "server_restarted")
+        else:
+            _finish_if_open(
+                run_id,
+                status="failed",
+                error=None,
+                card=_failed("server_restarted"),
+                finished=_now(),
+            )
+        closed += 1
+    return closed
+
+
 class RunBusy(RuntimeError):
     """``MAX_ACTIVE_RUNS`` runs are already working. Nothing was queued."""
 
@@ -142,6 +179,7 @@ def start_run(
         "error": None,
         "created": _now(),
         "deadline_epoch": time.time() + RUN_SECONDS,
+        "server_boot": SERVER_BOOT,
     }
     try:
         _write(run_id, doc)
@@ -215,6 +253,7 @@ def read_run(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any]
 FORECAST_KIND = "forecast"
 FORECAST_STEPS = (
     "read_history",
+    "read_dates",
     "clean",
     "split",
     "fit:same_month_last_year",
@@ -241,11 +280,23 @@ _FORECAST_SAY = {
     "sql_failed": "The history query failed when it ran again. Ask the question again.",
     "row_budget": "The history has more rows than one forecast reads. Ask for monthly totals.",
     "column_missing": (
-        "The history rows do not hold the month, the value and the last day of each month. "
+        "The history rows do not hold the month and the value of each month. "
         "Ask the question again."
     ),
-    "month_unreadable": "A month in the history could not be read as a date. Ask again.",
-    "last_day_outside_month": "The last day given for a month falls outside it. Ask again.",
+    "month_unreadable": "A month in the history could not be read as a month. Ask again.",
+    "dates_unread": (
+        "The server could not read the dates behind the months, so it cannot tell whether "
+        "the first and last months are whole. Ask again for a total per month of the "
+        "table's own date."
+    ),
+    "table_date_unreadable": (
+        "The table's first or last date could not be read as a date. Ask again."
+    ),
+    "dates_disagree": (
+        "The history has months outside the table's own dates. Ask again for a total "
+        "per month of the table's own date."
+    ),
+    "server_restarted": "The server restarted during this forecast. Ask again.",
     "value_empty": "A month in the history has no value, so no forecast is drawn.",
     "month_repeated": "A month appears twice in the history. Ask for one total per month.",
     "months_ahead": "A forecast here looks 1 to 12 months ahead. Ask for fewer months.",
@@ -261,7 +312,6 @@ def start_forecast(
     sql: str,
     month_column: str,
     value_column: str,
-    last_day_column: str,
     months_ahead: int,
     actor: str | None = None,
     event_id: str | None = None,
@@ -278,7 +328,6 @@ def start_forecast(
     declared = {
         "month": month_column,
         "value": value_column,
-        "last_day": last_day_column,
         "months_ahead": int(months_ahead),
     }
     doc = {
@@ -290,13 +339,15 @@ def start_forecast(
         "actor": actor or "",
         "created": _now(),
         "deadline_epoch": time.time() + RUN_SECONDS,
+        # Which server process ran it: a run open under another one is closed at start-up.
+        "server_boot": SERVER_BOOT,
         "gate_event_id": event_id,
         # The statement the model wrote, kept whole: the run can be read again from it.
         "sql": sql,
         "sql_author": "model",
         "declared": declared,
         "script": forecast_script(),
-        "call": forecast_call(declared),
+        "call": forecast_call(declared, None, None),
         "steps": [],
         "input_rows": [],
         "output": None,
@@ -304,6 +355,7 @@ def start_forecast(
         "rows": [],
         "model_rows": [],
         "notes": [],
+        "score_note": None,
         "error": None,
     }
     try:
@@ -334,12 +386,13 @@ def start_forecast(
     return _load(run_id) or doc
 
 
-def forecast_call(declared: dict[str, Any]) -> str:
+def forecast_call(declared: dict[str, Any], first_day: str | None, last_day: str | None) -> str:
     """The exact call the run makes, with its real arguments."""
     return (
         "forecast(rows, "
         f"month={declared['month']!r}, value={declared['value']!r}, "
-        f"last_day={declared['last_day']!r}, months_ahead={int(declared['months_ahead'])})"
+        f"months_ahead={int(declared['months_ahead'])}, "
+        f"first_day={first_day!r}, last_day={last_day!r})"
     )
 
 
@@ -390,12 +443,21 @@ def execute_forecast(
     columns = list(clean_rows[0]) if clean_rows else []
     log.end("read_history", "done", {"rows_read": len(clean_rows), "columns": columns})
     _patch_open(run_id, input_rows=clean_rows)
+    log.start("read_dates")
+    span, why = read_dates(space_id, sql, str(declared["month"]))
+    if why:
+        log.end("read_dates", "refused", {"reason": why})
+        return _close_forecast(run_id, why)
+    log.end("read_dates", "done", span)
+    first, last = span.get("first_day"), span.get("last_day")
+    _patch_open(run_id, dates=span, call=forecast_call(declared, first, last))
     output = fit_monthly(
         clean_rows,
         month=str(declared["month"]),
         value=str(declared["value"]),
-        last_day=str(declared["last_day"]),
         months_ahead=int(declared["months_ahead"]),
+        first_day=first,
+        last_day=last,
         log=log,
     )
     return _settle_forecast(run_id, output)
@@ -403,23 +465,12 @@ def execute_forecast(
 
 def read_history(space_id: str, sql: str) -> tuple[list[dict[str, Any]], str | None]:
     """Every row of the model's statement, checked as a planner statement is. Never cut."""
-    from dms_executor.demo_warehouse import warehouse_path
     from dms_executor.sql_loop import run_readonly
 
-    path = warehouse_path()
-    if not path.is_file():
-        return [], "warehouse_missing"
-    try:
-        granted = granted_tables(space_id, path)
-    except Exception:  # noqa: BLE001 - an unread grant grants nothing
-        return [], "grant_unread"
-    if not granted:
-        return [], "no_granted_table"
-    schema, known, pii, err = describe_schema(path, granted)
-    if err:
-        return [], _safe_code(err)
-    if not schema:
-        return [], "no_granted_table"
+    scope, why = _space_scope(space_id)
+    if why:
+        return [], why
+    path, schema, known, pii = scope
     checked = check_model_sql(sql, known, pii)
     if checked:
         return [], checked
@@ -442,6 +493,134 @@ def read_history(space_id: str, sql: str) -> tuple[list[dict[str, Any]], str | N
     if leaked:
         return [], leaked
     return kept, None
+
+
+def _space_scope(space_id: str) -> tuple[Any, str | None]:
+    """(lake path, schema, granted tables, PII columns) of the Space, or why there is none."""
+    from dms_executor.demo_warehouse import warehouse_path
+
+    path = warehouse_path()
+    if not path.is_file():
+        return None, "warehouse_missing"
+    try:
+        granted = granted_tables(space_id, path)
+    except Exception:  # noqa: BLE001 - an unread grant grants nothing
+        return None, "grant_unread"
+    if not granted:
+        return None, "no_granted_table"
+    schema, known, pii, err = describe_schema(path, granted)
+    if err:
+        return None, _safe_code(err)
+    if not schema:
+        return None, "no_granted_table"
+    return (path, schema, known, pii), None
+
+
+def read_dates(space_id: str, sql: str, month_column: str) -> tuple[dict[str, Any], str | None]:
+    """The first and last date in the table the history reads, read by the server.
+
+    The date is the column under the history's month, read with the statement's own
+    FROM, joins and filters (``date_span_sql``), under the same grant and PII checks
+    as the history. A column that holds months only (text such as ``2026-12``) gives
+    no days: the span says so and each month is taken as given. Never a column the
+    model named as a last day.
+    """
+    from dms_executor.sql_loop import run_readonly
+
+    built = date_span_sql(sql, month_column)
+    if built is None:
+        return {}, "dates_unread"
+    span_sql, column = built
+    scope, why = _space_scope(space_id)
+    if why:
+        return {}, why
+    path, _schema, known, pii = scope
+    checked = check_model_sql(span_sql, known, pii)
+    if checked:
+        return {}, checked
+    got, err = run_readonly(span_sql, path, grants=set(known))
+    if err or not got:
+        return {}, "dates_unread"
+    row = got[0]
+    first, last = row.get("first_day"), row.get("last_day")
+    if 0 < int(row.get("dated_rows") or 0) < int(row.get("valued_rows") or 0):
+        # Some cells read as dates and some do not: the span would leave rows out.
+        return {}, "dates_unread"
+    days = [_iso_day(first), _iso_day(last)]
+    if None in days:
+        # The column holds months only: no day, so no part month can be found.
+        days = [None, None]
+    return {"column": column, "sql": span_sql, "first_day": days[0], "last_day": days[1]}, None
+
+
+def _iso_day(value: Any) -> str | None:
+    """A date cell as ``YYYY-MM-DD``, or None when it is not a date."""
+    stamp = getattr(value, "isoformat", None)
+    return str(stamp())[:10] if callable(stamp) else None
+
+
+def date_span_sql(sql: str, month_column: str) -> tuple[str, str] | None:
+    """``SELECT MIN, MAX`` of the date under ``month_column``, and that column's name.
+
+    Follows the month's projection down through derived tables and CTEs to the
+    SELECT that reads the column from a table, and keeps that SELECT's FROM, joins
+    and WHERE. None when the month is not built from exactly one column.
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        root = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(root, exp.Select):
+        return None
+    ctes = {cte.alias_or_name.lower(): cte.this for cte in root.ctes}
+    select: exp.Select = root
+    target = month_column.lower()
+    for _ in range(8):
+        projection = next(
+            (p for p in select.expressions if p.alias_or_name.lower() == target), None
+        )
+        if projection is None:
+            return None
+        inner = projection.this if isinstance(projection, exp.Alias) else projection
+        columns = list(inner.find_all(exp.Column))
+        if len({col.name.lower() for col in columns}) != 1:
+            return None
+        column = columns[0]
+        source = select.args.get("from")
+        below = None
+        if source is not None and not select.args.get("joins"):
+            node = source.this
+            if isinstance(node, exp.Subquery) and isinstance(node.this, exp.Select):
+                below = node.this
+            elif isinstance(node, exp.Table) and not node.db and node.name.lower() in ctes:
+                found = ctes[node.name.lower()]
+                below = found if isinstance(found, exp.Select) else None
+        if below is None:
+            break
+        select, target = below, column.name.lower()
+    else:
+        return None
+    dated = exp.TryCast(this=column.copy(), to=exp.DataType.build("DATE"))
+    span = select.copy()
+    span.set(
+        "expressions",
+        [
+            exp.alias_(exp.Min(this=dated.copy()), "first_day"),
+            exp.alias_(exp.Max(this=dated.copy()), "last_day"),
+            exp.alias_(exp.Count(this=dated.copy()), "dated_rows"),
+            exp.alias_(exp.Count(this=column.copy()), "valued_rows"),
+        ],
+    )
+    for key in ("group", "having", "order", "limit", "offset", "qualify", "distinct", "with"):
+        span.set(key, None)
+    if root.args.get("with") is not None:
+        span.set("with", root.args["with"].copy())
+    return span.sql(dialect=SERVING_DIALECT), column.name
 
 
 def _pay_withheld(
@@ -505,17 +684,68 @@ def forecast_sentence(output: dict[str, Any], value_label: str) -> str:
             f"(same month last year missed {_fmt(base)} on average), so no forecast line is drawn."
         )
     if reason == "too_short":
+        full = int(detail.get("full_months") or 0)
         return (
-            f"There are {detail.get('full_months')} full months of history and this forecast "
-            f"needs at least {detail.get('needed')}, so no forecast line is drawn."
+            f"There {'is' if full == 1 else 'are'} {_months(full, 'full month')} of history "
+            f"and this forecast needs at least {detail.get('needed')}, so no forecast line is "
+            "drawn."
         )
     if reason == "gaps":
         missing = ", ".join(str(m) for m in detail.get("missing") or [])
+        count = int(detail.get("missing_count") or 0)
         return (
-            f"The history has {detail.get('missing_count')} missing months ({missing}), "
+            f"The history has {_months(count, 'missing month')} ({missing}), "
             "so no forecast line is drawn. Ask for history with every month present."
         )
     return _FORECAST_SAY.get(reason, _FORECAST_SAY["step_failed"])
+
+
+def value_label(column: str) -> str:
+    """A column name as a person reads it: ``net_goods_revenue`` is "net goods revenue"."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column or ""))
+    words = " ".join(spaced.replace("_", " ").split())
+    return words.lower() if words else "the value"
+
+
+def _months(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def part_month_notes(output: dict[str, Any]) -> list[str]:
+    """What the clean step found at the edges of the history, one plain sentence each."""
+    notes: list[str] = []
+    for part in output.get("part_months") or []:
+        month, day, short = part.get("month"), part.get("day"), int(part.get("missing_days") or 0)
+        days = "1 day" if short == 1 else f"{short} days"
+        if part.get("edge") == "end":
+            seen = f"its data ends on {day}"
+            gap = f"{days} before the month ends"
+        else:
+            seen = f"its data starts on {day}"
+            gap = f"{days} after the month starts"
+        if part.get("used"):
+            notes.append(
+                f"{month} may be a part month: {seen}, {gap}. It was used as a full month."
+            )
+        else:
+            notes.append(f"{month} is left out as a part month: {seen}.")
+    if output.get("days_known") is False and output.get("history"):
+        notes.append(
+            "The table holds months, not days, so the first and last months are "
+            "used as whole months."
+        )
+    return notes
+
+
+def score_note(output: dict[str, Any]) -> str | None:
+    """Beside the score: the winner was picked on the months it is scored on."""
+    if output.get("status") != "forecast":
+        return None
+    count = len((output.get("held_out") or {}).get("months") or [])
+    return (
+        f"The model was picked on these same {_months(count, 'month')}, so its real miss "
+        "may be larger."
+    )
 
 
 def forecast_rows(output: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -575,14 +805,7 @@ def _settle_forecast(run_id: str, output: dict[str, Any]) -> dict[str, Any]:
         return {}
     declared = doc.get("declared") or {}
     rows, model_rows = forecast_rows(output)
-    notes = []
-    part = (output.get("months") or {}).get("part_month_left_out") or (
-        (output.get("refused_detail") or {}).get("part_month")
-    )
-    if part:
-        notes.append(
-            f"{part['month']} is left out as a part month: its data ends on {part['last_day']}."
-        )
+    notes = part_month_notes(output)
     status = "succeeded" if output.get("status") in {"forecast", "no_better_than_baseline"} else (
         "refused" if output.get("status") == "refused" else "failed"
     )
@@ -590,10 +813,11 @@ def _settle_forecast(run_id: str, output: dict[str, Any]) -> dict[str, Any]:
         run_id,
         status=status,
         output=output,
-        sentence=forecast_sentence(output, str(declared.get("value") or "the value")),
+        sentence=forecast_sentence(output, value_label(str(declared.get("value") or ""))),
         rows=rows,
         model_rows=model_rows,
         notes=notes,
+        score_note=score_note(output),
         finished=_now(),
     )
     return _load(run_id) or {}
@@ -609,7 +833,7 @@ def _close_forecast(run_id: str, reason: str, error: str | None = None) -> dict[
         for step in steps:
             if step.get("status") == "running":
                 step.update(status="failed", ended=_now(), result={"reason": reason})
-        refused = reason not in {"time_budget", "step_failed", "sql_failed"}
+        refused = reason not in {"time_budget", "step_failed", "sql_failed", "server_restarted"}
         doc.update(
             status="refused" if refused else "failed",
             steps=steps,

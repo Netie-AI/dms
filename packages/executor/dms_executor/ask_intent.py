@@ -236,7 +236,16 @@ def model_forward(question: str) -> bool | None:
 
 
 def cached_forward(question: str | None) -> bool | None:
-    """The envelope check's forecast decision. None keeps today's word rule."""
+    """The envelope check's forecast decision. None keeps today's word rule.
+
+    False while the model's own ``run_sql`` declared the statement as the monthly
+    history of a forecast (``forecast_ask``, flag pair on): the answer is that
+    history, and the forecast is fitted beside it, so it is not a history pad.
+    """
+    from dms_executor.forecast_ask import history_for_forecast
+
+    if history_for_forecast():
+        return False
     return is_forward(cached_verdict(question))
 
 

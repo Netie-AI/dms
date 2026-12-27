@@ -20,7 +20,7 @@ from cortex_client import compliance_gate
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from dms_api.deps import CortexDep, SettingsDep
+from dms_api.deps import CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import MlStudioBusy, ml_forecast_start, ml_read, ml_start
 
@@ -83,14 +83,17 @@ class ForecastIn(BaseModel):
     sql: str = Field(min_length=1, max_length=20000)
     month_column: str = Field(min_length=1, max_length=128, pattern=_IDENT)
     value_column: str = Field(min_length=1, max_length=128, pattern=_IDENT)
-    last_day_column: str = Field(min_length=1, max_length=128, pattern=_IDENT)
     months_ahead: int = Field(ge=1, le=12)
 
 
 @router.post("/forecasts", status_code=202)
-def start_forecast(body: ForecastIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, str]:
+def start_forecast(
+    body: ForecastIn, cortex: CortexDep, settings: SettingsDep, store: SpaceStoreDep
+) -> dict[str, str]:
     if not forecast_enabled():
         raise HTTPException(status_code=404, detail="Not Found")
+    if store.get(body.space_id) is None:
+        raise HTTPException(status_code=404, detail="space_not_found")
     decision = compliance_gate(
         action="studio.ml_run",
         actor=settings.dms_actor_user_id,
@@ -105,7 +108,6 @@ def start_forecast(body: ForecastIn, cortex: CortexDep, settings: SettingsDep) -
             sql=body.sql,
             month_column=body.month_column,
             value_column=body.value_column,
-            last_day_column=body.last_day_column,
             months_ahead=body.months_ahead,
             actor=str(settings.dms_actor_user_id or ""),
             event_id=getattr(decision, "event_id", None),
