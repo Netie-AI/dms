@@ -19,3 +19,6 @@ What is due: `python D:\Netie\scripts\bug_log.py --repo .`
 - [open] 2026-12-27 apps/ui/src/lib/publicEnv.test.ts | shell-escape | "escapes quotes and a script closer" gets a\"b\c, wants a\"b\\c on this host; files untouched by COMPANY-RULES-01, base run not done
 - [open] 2026-12-27 apps/api/dms_api/auth_sso.py:937 | no-sentence | with DMS_SSO=1 a non-steward's POST gets 403 {"code": "role_forbidden"} and no message; each page must map the code itself (the rules page does, companyRules.ts)
 
+- [open] 2026-12-27 tests/test_plain_path_01.py:683 | wall-clock | `elapsed < 5.0` fails on a loaded shared host (5.7 s on unchanged main, 8.7 s in a 38 min run); a timing bound in a unit test
+- [open] 2026-12-27 packages/core/dms_core/pii.py:738 | unread-suffix | NUMBER_LITERAL stops at a letter, so the digit scan never reads "250k" or "1.2m": "Sales were about RM 250k." passes first_unbacked_literal on main (run, all four month-cell forms)
+
