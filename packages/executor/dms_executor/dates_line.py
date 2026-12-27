@@ -180,6 +180,9 @@ def _said(
         spans = [s for s in spans if s.blank * 2 <= s.counted]
         if not spans:
             return ""
+    # "Billed and paid": the bills that were paid are among the bills that were counted.
+    whole = {(s.table, s.column) for s in spans if not s.narrowed}
+    spans = [s for s in spans if not s.narrowed or (s.table, s.column) not in whole]
     picked = _picks(root, found)
     named_in = _tables_named(root)
     said = []
@@ -235,13 +238,13 @@ def _counted(span: Span, label: str) -> str:
 def _blank(span: Span, picked: bool, where: str) -> str:
     """No number: after a join, rows are not records."""
     share = "Most" if span.blank * 2 > span.counted else "Some"
-    rows = "the records behind this answer" if picked else "the rows counted"
+    rows = "the records DMS looked at" if picked else "the rows counted"
     return f'{share} of {rows} have no date under "{span.label}"{where}.'
 
 
 def _picked(span: Span, label: str) -> str:
-    # Some shapes measure what was compared, others what was kept. This holds for both.
-    return f"The records behind this answer are dated {range_of(span.days)} ({label})."
+    # Some shapes measure what was compared, others what was kept. DMS looked at both.
+    return f"DMS looked at records dated {range_of(span.days)} ({label})."
 
 
 def _dates_kept_back(

@@ -192,6 +192,8 @@ class Span:
     counted: int = 0
     #: a missing date may also be a row that an outer join did not find
     unsure: bool = False
+    #: only the rows with a value of a table that may be missing: they feed this figure
+    narrowed: bool = False
 
     @property
     def label(self) -> str:
@@ -295,6 +297,19 @@ def _own(node: exp.Expression, kind: Any, select: exp.Expression) -> Iterator[An
     for item in node.find_all(kind):
         if item.find_ancestor(exp.Select) is select:
             yield item
+
+
+def _needs_value(part: exp.Expression) -> bool:
+    """``t.id IS NOT NULL`` or ``t.depot = 'S'``: never true for a row without a match."""
+    if isinstance(part, exp.Not) and isinstance(part.this, exp.Is):
+        part = part.this
+        return isinstance(part.this, exp.Column) and isinstance(part.expression, exp.Null)
+    plain = (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+    return (
+        isinstance(part, plain)
+        and isinstance(part.this, exp.Column)
+        and not part.expression.find(exp.Column, exp.Query, exp.Null)
+    )
 
 
 def _one_date_per_case(node: exp.Expression) -> bool:
@@ -664,23 +679,101 @@ class _Reader:
         return out
 
     def _optional(self, select: exp.Select) -> set[_Col]:
-        """Dates limited only in the ON of an outer join, in the table that may be missing.
+        """Dates limited only in the ON of a LEFT JOIN, in the table that may be missing.
 
         "Billed since January", LEFT JOIN payments ON ... AND got_on >= April: every bill is
         still counted, so April says nothing of what was billed.
+
+        A date limit in an ON beside an outer join is followed in three shapes only, each in
+        ``tests/test_dates_line_01.py``. Every other one is not read:
+
+        - only LEFT JOINs, each to the first table, that limit dates of the joined table and
+          of which no later condition asks anything: the limits drop no row of the first table;
+        - one LEFT JOIN, and WHERE needs a value of the joined table (``IS NOT NULL``, ``= 'S'``);
+        - one LEFT JOIN, then an INNER JOIN on the joined table. In these two the limit counts.
+        """
+        joins = select.args.get("joins") or []
+        if not any(j.side for j in joins):
+            return set()
+        limited = [
+            (at, got[0])
+            for at, join in enumerate(joins)
+            for part in (_conjuncts(join.args["on"]) if join.args.get("on") else [])
+            if (got := self.limit(part, select)) is not None
+        ]
+        if not limited:
+            return set()
+        names = [s.alias for s in self.sources(select)]
+        if select is not self.root or len(names) != len(joins) + 1:
+            raise _Unread("a limit in an outer join of a step")
+
+        def of(node: exp.Expression) -> set[str]:
+            held = [self.owner(c, select) for c in _own(node, exp.Column, select)]
+            return {s.alias if s is not None else "" for s in held}
+
+        def left(at: int) -> bool:
+            join = joins[at]
+            return (
+                str(join.side).upper() == "LEFT"
+                and join.args.get("on") is not None
+                and of(join.args["on"]) <= {names[0], names[at + 1]}
+                and all(
+                    cols and {c.alias for c in cols} == {names[at + 1]}
+                    for place, cols in limited
+                    if place == at
+                )
+            )
+
+        asked = [
+            part
+            for key in ("where", "having", "qualify")
+            if (held := _arg(select, key)) is not None
+            for part in _conjuncts(held.this)
+        ]
+        others = set(names[1:])
+        if all(left(at) for at in range(len(joins))) and not any(of(p) & others for p in asked):
+            return {c for _at, cols in limited for c in cols}
+        if left(0) and all(at == 0 for at, _cols in limited):
+            where = _arg(select, "where")
+            needs = [p for p in _conjuncts(where.this) if _needs_value(p)] if where else []
+            if len(joins) == 1 and any(of(p) == {names[1]} for p in needs):
+                return set()
+            on = joins[1].args.get("on") if len(joins) == 2 else None
+            if (
+                isinstance(on, exp.EQ)
+                and not joins[1].side
+                and str(joins[1].kind).upper() in ("", "INNER")
+                and isinstance(on.this, exp.Column)
+                and isinstance(on.expression, exp.Column)
+                and of(on) == {names[1], names[2]}
+            ):
+                return set()
+        raise _Unread("a limit in the ON of an outer join")
+
+    def _there(self, item: exp.Expression, select: exp.Select) -> exp.Expression | None:
+        """The condition under which a row feeds a total of a table that may be missing.
+
+        ``SUM(p.eur)`` over bills LEFT JOIN payments is a figure of the bills with a payment.
         """
         loose = {b for _a, b in self._kept_whole(select)}
-        if not loose:
-            return set()
-        firm: set[_Col] = set()
-        nodes = [held.this for key in ("where", "having", "qualify")
-                 if (held := _arg(select, key)) is not None]
-        nodes += [j.args["on"] for j in select.args.get("joins") or []
-                  if j.args.get("on") and not j.side]
-        for part in [p for node in nodes for p in _conjuncts(node)]:
-            got = self.limit(part, select)
-            firm |= got[0] if got is not None else set()
-        return {c for c in self.limits(select)[0] if c.alias in loose and c not in firm}
+        aggs = [
+            a for a in _own(item, exp.AggFunc, select) if a.find_ancestor(exp.AggFunc) is None
+        ]
+        needed = [
+            c
+            for agg in aggs
+            for c in _own(agg, exp.Column, select)
+            if (source := self.owner(c, select)) is not None and source.alias in loose
+        ]
+        if not needed:
+            return None
+        if len(aggs) > 1 or item.find(exp.Window, exp.Filter):
+            raise _Unread("several totals over an outer join")
+        if item.find(exp.Case, exp.If, exp.Coalesce):
+            return None  # a row without a match may be counted as nought
+        return exp.and_(*[
+            exp.Not(this=exp.Is(this=c.copy(), expression=exp.Null())) for c in needed
+        ])
 
     def _by_date(self, select: exp.Select) -> bool:
         """It limits a date, groups by one, or cuts its rows in the order of one."""
@@ -1174,6 +1267,9 @@ class _Reader:
         dropped = {c for c in optional if c.alias not in speaking}
         self._idle |= {c.origin for c in dropped}
         limited = limited - dropped
+        there = self._there(item, select)
+        if there is not None:
+            condition = there if condition is None else exp.and_(condition, there)
         spans: list[Span] = []
         if looked:
             # The rows that pick a looked-up row count, not that row's own date.
@@ -1192,7 +1288,7 @@ class _Reader:
             for col in chosen:
                 span = self._measure(select, col, condition, limited, found, clean, grouped)
                 if span.days or span.undated:
-                    told.append(replace(span, loose=loose))
+                    told.append(replace(span, loose=loose, narrowed=there is not None))
                 else:
                     empty = [span]  # empty in every counted row: it says nothing of them
                 if loose and len(told) > MAX_NAMED:

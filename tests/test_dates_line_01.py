@@ -54,11 +54,11 @@ def _in(line: str, table: str) -> str:
 #: Any of the sentences about dates.
 NOT_SAID = re.compile(r"[Dd]ates|dated|no date under|DMS (could|did|found)")
 FROM_BOTH = (
-    "The records behind this answer are dated 10 January 2025 to 1 August 2026 (order date). "
-    f"The records behind this answer are dated {PAID} (paid date). "
-    "Some of the records behind this answer have no date under \"paid date\"."
+    "DMS looked at records dated 10 January 2025 to 1 August 2026 (order date). "
+    f"DMS looked at records dated {PAID} (paid date). "
+    "Some of the records DMS looked at have no date under \"paid date\"."
 )
-FROM_ALL = "The records behind this answer are dated 10 January 2025 to 1 August 2026 (order date)."
+FROM_ALL = "DMS looked at records dated 10 January 2025 to 1 August 2026 (order date)."
 BOOKED = "Dates counted (period month): July 2025 to December 2026, all dates in the data."
 
 
@@ -296,9 +296,12 @@ def _billed(lake: Path) -> set[str]:
     )
     con.execute("INSERT INTO bronze.loads VALUES ('1', 7), ('4', 15), ('4', 25)")
     con.execute("INSERT INTO bronze.pay VALUES ('4', '2026-04-01', 40)")
+    con.execute("CREATE TABLE bronze.depots (trip VARCHAR PRIMARY KEY "
+                "REFERENCES bronze.trips(trip))")
+    con.execute("INSERT INTO bronze.depots SELECT trip FROM bronze.trips")
     con.close()
     reset_cache()
-    return {"bronze.trips", "bronze.bills", "bronze.pay", "bronze.loads"}
+    return {"bronze.trips", "bronze.bills", "bronze.pay", "bronze.loads", "bronze.depots"}
 
 
 SINCE = "b.bill_date >= DATE '2026-01-01'"
@@ -336,6 +339,30 @@ OPTIONAL = {
         "Dates counted (bill date in bills): 3 March 2026. "
         "Dates counted (shipped in trips): 9 March 2026.",
     ),
+    # Here a bill without a late trip is dropped after all, so the limit in ON does count.
+    "a_value_is_needed": (
+        f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS} WHERE t.trip IS NOT NULL", [40],
+        "Dates counted (shipped in trips): 9 March 2026.",
+    ),
+    "another_column_is_asked": (
+        f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS} WHERE t.trip = '4'", [40],
+        "Dates counted (shipped in trips): 9 March 2026.",
+    ),
+    "an_inner_join_follows": (
+        f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS} "
+        "JOIN bronze.depots d ON d.trip = t.trip", [40],
+        "Dates counted (shipped in trips): 9 March 2026.",
+    ),
+    "two_payments_and_trips": (
+        f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS} LEFT JOIN bronze.pay p ON p.no = b.no "
+        f"AND p.got_on >= DATE '2026-04-01' WHERE {SINCE}", [70], FROM_JAN,
+    ),
+    # Only the bill of 3 March was paid. The other one feeds nothing into this total.
+    "only_what_was_paid": (
+        f"SELECT SUM(p.eur) AS total FROM {TO_PAY} WHERE {SINCE}", [40],
+        "Dates counted (got on in pay): 1 April 2026. "
+        "Dates counted (bill date in bills): 3 March 2026.",
+    ),
 }
 
 
@@ -346,6 +373,55 @@ def test_a_limit_that_drops_no_row_does_not_lend_its_date(lake: Path, name: str)
     assert env["abstained"] is False, env["text"]
     assert [int(r["total"]) for r in env["rows"]] == totals
     assert env["text"].split("\n")[0] == line, env["text"]
+
+
+#: A date limit in an ON beside an outer join, in a shape that is not on the list.
+NOT_LISTED = {
+    "what_is_missing": f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS} WHERE t.trip IS NULL",
+    "the_kept_table_is_limited": (
+        "SELECT SUM(p.eur) AS total FROM bronze.bills b LEFT JOIN bronze.pay p "
+        "ON p.no = b.no AND b.bill_date >= DATE '2026-03-01'"
+    ),
+    "right": f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS.replace('LEFT', 'RIGHT')}",
+    "full": f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS.replace('LEFT', 'FULL')}",
+    "either": f"SELECT SUM(b.eur) AS total FROM {TO_TRIPS} WHERE t.trip = '4' OR b.eur > 0",
+    "in_a_step": (
+        f"WITH s AS (SELECT b.eur, t.shipped FROM {TO_TRIPS}) "
+        "SELECT SUM(eur) AS total FROM s WHERE shipped IS NOT NULL"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", NOT_LISTED)
+def test_an_outer_join_that_is_not_listed_is_not_read(lake: Path, name: str) -> None:
+    env = _ask(lake, NOT_LISTED[name], grants=_billed(lake))
+    assert env["abstained"] is False, env["text"]
+    assert env["rows"][0]["total"] > 0
+    assert env["text"].split("\n")[0] == dates_line.UNKNOWN, env["text"]
+
+
+SOLD = "SELECT client, SUM(amount) AS total FROM bronze.orders {} GROUP BY 1"
+#: The rows shown are not all the rows compared, so the line does not call them the answer's.
+SORTED_OUT = {
+    # Borg has 400 of 750. The range is that of all orders of 2026, also Acme's.
+    "the_largest": (
+        SOLD.format("WHERE order_date >= DATE '2026-01-01'") + " ORDER BY 2 DESC LIMIT 1",
+        [400], "DMS looked at records dated 10 April 2026 to 1 August 2026 (order date).",
+    ),
+    "a_step_of_totals": (
+        f"WITH s AS ({SOLD.format('WHERE paid_date IS NOT NULL')}) "
+        "SELECT client, total FROM s WHERE total < 500", [400], "DMS looked at records dated ",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", SORTED_OUT)
+def test_the_words_are_true_when_rows_are_sorted_out(lake: Path, name: str) -> None:
+    sql, totals, line = SORTED_OUT[name]
+    env = _ask(lake, sql)
+    assert [int(r["total"]) for r in env["rows"]] == totals
+    assert env["text"].startswith(line), env["text"]
+    assert "behind this answer are dated" not in env["text"]
 
 
 LATER = "SELECT trip{also} FROM bronze.trips t WHERE t.shipped >= DATE '2026-02-01'"
