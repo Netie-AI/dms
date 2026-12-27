@@ -95,20 +95,20 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ### NL-13 Cortex / A-B
 
 - State: Cortex main is `ffd956f5` on GitHub. The 2026-11-27 box pin was not re-verified this refresh.
-- NEXT 1: wait. No Cortex merge or prove-pin move from this PR.
+- NEXT 1: wait. This refresh does not merge Cortex or move a prove pin.
 - NEXT 2: keep prove pins where they are. No pin move without the founder.
 
 ### NL-14 OpenVault
 
 - State: OpenVault main is `13262fa4` on GitHub. The 2026-11-27 box pin was not re-verified this refresh.
-- NEXT 1: wait. No key, limit, or prove-host change from this PR.
+- NEXT 1: wait. This refresh does not change a key, a limit, or a prove host.
 - NEXT 2: leave prove-host OpenVault redeploys for the founder GO.
 
 ### NL-17 handoff
 
-- State: this PR, branch `cursor/session-recall-rules-43f4`. Session recall in RULES.md. STATE machine block regenerated; hand part rewritten from `gh pr list` / `gh pr view` / `gh pr checks` and main `a4dbdfb7`.
-- NEXT 1: draft PR against main. Do not merge.
-- NEXT 2: after this lands, later sessions read the newest `## Checkpoint` comment on dms#679 first (none posted yet; this refresh is the STATE file).
+- State: session recall is in handoff/RULES.md, added with this refresh by dms#1142.
+- NEXT 1: every session follows the Session recall rule in handoff/RULES.md, reading the newest trusted `## Checkpoint` before it starts and leaving a new one before it stops.
+- NEXT 2: keep STATE.md current in the same PR as the work it describes.
 
 ### NL-18 DMS rebuild
 
