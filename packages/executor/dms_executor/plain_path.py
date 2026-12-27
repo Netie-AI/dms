@@ -1559,6 +1559,10 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "list_spellings":
         return _list_spellings(state, args)
     if name == "rules_disagree" and state.rules is not None:
+        if state.picked:
+            # The person already said which rule applies; asking again would never end.
+            body = {"error": "already_picked: answer the reading the person picked"}
+            return json.dumps(body), True, False
         disagree = company_rules.on_disagree(state.rules, args)
         if disagree is None:
             body = {"error": "rule_ids_not_sent: name two ids from <company_rules>"}

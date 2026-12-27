@@ -76,7 +76,7 @@ _SENTENCES = {
         "We could not open {name}. Save it again as PDF or .docx and upload it again."
     ),
     "pdf_reader_missing": (
-        "This server cannot read PDF files. Ask your administrator to install the PDF "
+        "This server cannot read PDF files. Ask your administrator to add the PDF "
         "reader, or upload the Word file."
     ),
     "document_empty_upload": "{name} is empty. Choose the file again and upload it.",

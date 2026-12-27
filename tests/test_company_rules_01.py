@@ -571,6 +571,27 @@ def test_disagree_with_ids_that_were_not_sent_is_refused(tmp_path: Path) -> None
     assert [r["quote"] for r in env["rules"]] == [RULE_LINE]
 
 
+def test_after_the_person_picks_a_rule_the_model_cannot_ask_again(tmp_path: Path) -> None:
+    from dms_executor.plain_path import picked_reading
+
+    db = _sales_db(tmp_path)
+    _upload("handbook.docx", _handbook())
+    _upload("finance.pdf", _pdf([[NEW_RULE_LINE]]))
+    _approve_quote(RULE_LINE)
+    _approve_quote(NEW_RULE_LINE)
+    again = _use("rules_disagree", {"rule_ids": ["R1", "R2"]}, "c1")
+    script = _model(PAID_SQL, "Sales were {f1}.", 170.0, ["R2"], first=again)
+    with picked_reading("Use the rule in handbook.docx, section “Sales”", ""):
+        env = _ask(db, script)["envelope"]
+    told = [m for m in script.calls[1]["messages"] if m.get("role") == "tool"]
+    assert "already_picked" in told[0]["content"]
+    assert env["abstained"] is False
+    assert env["text"].startswith("Sales were 170")
+    assert [row["sales"] for row in env["rows"]] == [170.0]
+    assert [r["quote"] for r in env["rules"]] == [RULE_LINE]
+    assert_envelope_valid(env)
+
+
 def test_document_sentences_that_instruct_the_model_stay_data(tmp_path: Path) -> None:
     db = _sales_db(tmp_path)
     _upload("evil.docx", _docx([("h", "Sales"), ("p", INJECTION)]))
@@ -890,3 +911,82 @@ def test_flag_off_emits_no_write_run_check(tmp_path: Path, monkeypatch: pytest.M
         finish_ask(token)
     events, _done = wait_events(ask_id, 0, 0.1)
     assert [e["stage"] for e in events] == ["understand", "understand", "find", "find"]
+
+
+# ----------------------------------------------------------------- POST /v1/chat/ask (rule 10a)
+
+_API_SPACE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+_TOTAL_SQL = "select sum(amount) as total from sales"
+_REGION_RULE = "Sales are the sum of every region."
+
+
+def _api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The plain-path chat/ask client of test_complete_rows_950_940, over SQLite ``sales``."""
+    from test_complete_rows_950_940 import _plain_client
+
+    return _plain_client(tmp_path, monkeypatch, "sqlite", 3)
+
+
+def _api_ask(client: Any, monkeypatch: pytest.MonkeyPatch, script: Script) -> dict[str, Any]:
+    from dms_api.settings import get_settings
+    from dms_executor import plain_path
+
+    monkeypatch.setenv(plain_path.FLAG, "1")
+    monkeypatch.setattr(plain_path, "ov_chat", script)
+    try:
+        resp = client.post(
+            "/v1/chat/ask",
+            json={"question": QUESTION, "space_id": _API_SPACE, "session_id": "ses_rules"},
+        )
+    finally:
+        get_settings.cache_clear()
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert_envelope_valid(body)
+    return body
+
+
+def _api_rule(name: str, data: bytes, quote: str) -> None:
+    propose_from_document(space_id=_API_SPACE, filename=name, data=data, actor="s", extractor=None)
+    rule = next(r for r in list_rules(space_id=_API_SPACE)["rules"] if r["quote"] == quote)
+    approve_rule(rule_id=rule["rule_id"], actor="steward-a")
+
+
+def test_chat_ask_envelope_cites_the_rule_beside_the_executed_figure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _api_client(tmp_path, monkeypatch)
+    _api_rule("policy.docx", _docx([("h", "Totals"), ("p", _REGION_RULE)]), _REGION_RULE)
+    script = _model(_TOTAL_SQL, "Total sales were {f1}.", 3003.0, ["R1"])
+    body = _api_ask(client, monkeypatch, script)
+    assert f">{_REGION_RULE}</rule>" in json.dumps(script.calls, ensure_ascii=False)
+    assert body["abstained"] is False
+    assert body["badge"] == "AI_SQL_RAN"
+    assert body["text"].startswith("Total sales were 3003."), body["text"]
+    assert body["rows"] == [{"total": 3003}]
+    assert body["sql_used"].strip() == _TOTAL_SQL
+    [rule] = body["rules"]
+    assert (rule["file"], rule["location"], rule["quote"]) == (
+        "policy.docx",
+        "section “Totals”",
+        _REGION_RULE,
+    )
+
+
+def test_chat_ask_envelope_asks_which_rule_when_two_disagree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _api_client(tmp_path, monkeypatch)
+    other = "Sales are the North region only."
+    _api_rule("policy.docx", _docx([("h", "Totals"), ("p", _REGION_RULE)]), _REGION_RULE)
+    _api_rule("north.docx", _docx([("h", "Scope"), ("p", other)]), other)
+    script = Script([_use("rules_disagree", {"rule_ids": ["R1", "R2"]}, "c1")])
+    body = _api_ask(client, monkeypatch, script)
+    assert body["abstained"] is True
+    assert body["badge"] == "ABSTAIN"
+    assert body["text"] == (
+        "Two company rules disagree for this question: north.docx (section “Scope”) and "
+        "policy.docx (section “Totals”). Which rule should apply?"
+    )
+    assert body["rows"] == [] and body["values"] == []
+    assert [r["quote"] for r in body["rules"]] == [other, _REGION_RULE]

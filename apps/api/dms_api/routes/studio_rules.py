@@ -96,14 +96,8 @@ def _http(exc: BaseException) -> HTTPException:
     raise exc
 
 
-def _gate(cortex: Any, settings: Any, task: str, meta: dict[str, Any], *, mutation: bool) -> None:
-    decision = compliance_gate(
-        action=task,
-        actor=settings.dms_actor_user_id,
-        metadata={"task_id": task, **meta},
-        client=cortex,
-    )
-    enforce(decision, mutation=mutation)
+def _meta(task: str, **meta: Any) -> dict[str, Any]:
+    return {"task_id": task, **meta}
 
 
 @router.post("/documents")
@@ -116,13 +110,13 @@ async def upload_rule_document(
     """Store one PDF or DOCX and propose its rules for a steward."""
     actor = _steward(settings)
     name = str(file.filename or "")
-    _gate(
-        cortex,
-        settings,
-        "studio.rules_upload",
-        {"space_id": space_id, "filename": name[:200]},
-        mutation=True,
+    decision = compliance_gate(
+        action="studio.rules_upload",
+        actor=settings.dms_actor_user_id,
+        metadata=_meta("studio.rules_upload", space_id=space_id, filename=name[:200]),
+        client=cortex,
     )
+    enforce(decision, mutation=True)
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         from dms_api.wiring import company_rule_error
@@ -147,7 +141,13 @@ def list_rules(
     offset: int = Query(0, ge=0),
 ) -> dict[str, Any]:
     _steward(settings)
-    _gate(cortex, settings, "studio.rules_list", {"space_id": space_id}, mutation=False)
+    decision = compliance_gate(
+        action="studio.rules_list",
+        actor=settings.dms_actor_user_id,
+        metadata=_meta("studio.rules_list", space_id=space_id),
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
     try:
         return list_company_rules(
             space_id=space_id, include_ended=include_ended, limit=limit, offset=offset
@@ -159,7 +159,13 @@ def list_rules(
 @router.post("/{rule_id}/approve")
 def approve_rule(rule_id: str, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     actor = _steward(settings)
-    _gate(cortex, settings, "studio.rules_approve", {"rule_id": rule_id}, mutation=True)
+    decision = compliance_gate(
+        action="studio.rules_approve",
+        actor=settings.dms_actor_user_id,
+        metadata=_meta("studio.rules_approve", rule_id=rule_id),
+        client=cortex,
+    )
+    enforce(decision, mutation=True)
     try:
         return approve_company_rule(rule_id=rule_id, actor=actor)
     except (ValueError, RuntimeError) as exc:
@@ -169,7 +175,13 @@ def approve_rule(rule_id: str, cortex: CortexDep, settings: SettingsDep) -> dict
 @router.post("/{rule_id}/withdraw")
 def withdraw_rule(rule_id: str, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     actor = _steward(settings)
-    _gate(cortex, settings, "studio.rules_withdraw", {"rule_id": rule_id}, mutation=True)
+    decision = compliance_gate(
+        action="studio.rules_withdraw",
+        actor=settings.dms_actor_user_id,
+        metadata=_meta("studio.rules_withdraw", rule_id=rule_id),
+        client=cortex,
+    )
+    enforce(decision, mutation=True)
     try:
         return withdraw_company_rule(rule_id=rule_id, actor=actor)
     except (ValueError, RuntimeError) as exc:
@@ -181,7 +193,13 @@ def revise_rule(
     rule_id: str, body: ReviseIn, cortex: CortexDep, settings: SettingsDep
 ) -> dict[str, Any]:
     actor = _steward(settings)
-    _gate(cortex, settings, "studio.rules_revise", {"rule_id": rule_id}, mutation=True)
+    decision = compliance_gate(
+        action="studio.rules_revise",
+        actor=settings.dms_actor_user_id,
+        metadata=_meta("studio.rules_revise", rule_id=rule_id),
+        client=cortex,
+    )
+    enforce(decision, mutation=True)
     try:
         return revise_company_rule(
             rule_id=rule_id, quote=body.quote, passage=body.passage, actor=actor
@@ -198,7 +216,13 @@ def rule_document_passages(
     space_id: str = Query(..., min_length=1, max_length=128),
 ) -> dict[str, Any]:
     """The file's text, in order, so a citation opens at its place."""
-    _gate(cortex, settings, "studio.rules_read", {"space_id": space_id}, mutation=False)
+    decision = compliance_gate(
+        action="studio.rules_read",
+        actor=settings.dms_actor_user_id,
+        metadata=_meta("studio.rules_read", space_id=space_id),
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
     try:
         return company_rule_document_passages(doc_id=doc_id, space_id=space_id)
     except (ValueError, RuntimeError) as exc:
@@ -219,7 +243,13 @@ def rule_document_file(
     space_id: str = Query(..., min_length=1, max_length=128),
 ) -> Response:
     """The uploaded file itself. A PDF opens in the browser; a page anchor is kept."""
-    _gate(cortex, settings, "studio.rules_read", {"space_id": space_id}, mutation=False)
+    decision = compliance_gate(
+        action="studio.rules_read",
+        actor=settings.dms_actor_user_id,
+        metadata=_meta("studio.rules_read", space_id=space_id),
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
     try:
         name, kind, data = company_rule_document_file(doc_id=doc_id, space_id=space_id)
     except (ValueError, RuntimeError) as exc:
