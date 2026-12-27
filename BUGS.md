@@ -12,6 +12,6 @@ three open lines, or one that came back, becomes one GitHub issue and one fix at
 No security holes, keys or customer data here. Keep fixed lines: they show a cause coming back.
 What is due: `python D:\Netie\scripts\bug_log.py --repo .`
 
-- [open] 2026-12-27 tests/test_plain_path_01.py:683 | wall-clock | test_no_model_existing_path_still_answers asserts < 5.0 s; 8.4 s on a loaded shared host (seen on unchanged code), passed on rerun
+- [open] 2026-12-27 tests/test_plain_path_01.py:683 | wall-clock | test_no_model_existing_path_still_answers asserts < 5.0 s; 8.4 s on a loaded shared host (seen on unchanged code), passed on rerun; fails on main too (9.2 s, run 2026-12-27)
 - [open] 2026-12-27 apps/ui/src/lib/publicEnv.test.ts | shell-escape | "escapes quotes and a script closer" gets a\"b\c, wants a\"b\\c on this host; files untouched by COMPANY-RULES-01, base run not done
 
