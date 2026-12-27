@@ -140,6 +140,10 @@ def test_uppercase_k_after_currency_is_an_amount() -> None:
     )
 
 
+def test_uppercase_k_after_currency_without_the_amount_is_refused() -> None:
+    assert _first("July 2026 sales were about RM 250K.") == "250K"
+
+
 @pytest.mark.parametrize(
     "text",
     [

@@ -2264,24 +2264,23 @@ def _verbatim_suffixed(question: str, rows: Sequence[Mapping[str, Any]]) -> set[
         for value in row.values():
             if not isinstance(value, str) or not value:
                 continue
-            found.add(value)
             _take(value)
             _take(_space_currency(value))
     return found
 
 
-def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int]]:
+def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int, str]]:
     """Numeric literals plus k/m/b amounts. Other digit+letter tokens are skipped.
 
     Lowercase k/m/b always scale. Uppercase K/M/B scale only after a currency mark
     (``RM 250K``, ``$1.2M``), so ``4K`` is not 4000.
     """
-    out: list[tuple[str, Decimal | None, int, int]] = []
+    out: list[tuple[str, Decimal | None, int, int, str]] = []
     for match in _FIGURE_TOKEN.finditer(text or ""):
         digits, suffix = match.group(1), match.group(2) or ""
         parsed = _number(digits)
         if parsed is None:
-            out.append((match.group(0), None, match.start(), match.end()))
+            out.append((match.group(0), None, match.start(), match.end(), suffix))
             continue
         if suffix:
             scale = _FIGURE_SCALE.get(suffix.casefold()) if len(suffix) == 1 else None
@@ -2290,7 +2289,7 @@ def _figure_tokens(text: str) -> list[tuple[str, Decimal | None, int, int]]:
             if suffix.isupper() and not _currency_before(text, match.start()):
                 continue
             parsed = parsed * scale
-        out.append((match.group(0), parsed, match.start(), match.end()))
+        out.append((match.group(0), parsed, match.start(), match.end(), suffix))
     return out
 
 
@@ -2313,10 +2312,10 @@ def first_unbacked_literal(
     verbatim = _verbatim_suffixed(question, string_source)
     pending: list[tuple[str, Decimal, int, int]] = []
     seen_spans: set[int] = set()
-    for raw, parsed, start, end in _figure_tokens(scanned):
+    for raw, parsed, start, end, suffix in _figure_tokens(scanned):
         if parsed is None:
             return raw
-        if raw in verbatim:
+        if suffix and raw in verbatim:
             continue
         if "." not in raw and parsed in stat_figs:
             continue
