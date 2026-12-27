@@ -146,8 +146,9 @@ def test_both_readings_with_their_own_numbers_are_offered(
     env = _ask(_client(model, monkeypatch, tmp_path))
     assert env["text"] == "Too much by which measure?"
     assert _shown(env) == [
-        (_TWO[0]["text"], "0 is a suggestion, not a limit from your data."),
-        (_TWO[1]["text"], "5 is a suggestion, not a limit from your data."),
+        # 0 is no limit the model chose; PRS-03 is a code (NO-DEAD-END-01 point 6).
+        (_TWO[0]["text"], ""),
+        (_TWO[1]["text"], "The AI chose this limit: 5%. Your data sets none."),
     ]
     assert model.ask_turns == 1, "nothing fell away, so the model was not asked again"
     assert "sql" not in env["clarify"]["readings"][0], "the statement stays server side"
@@ -159,7 +160,7 @@ def test_a_percent_written_as_a_share_in_the_statement_still_stays(
     share = [_TWO[0], {"text": _TWO[1]["text"], "sql": _RATE_SHARE}]
     env = _ask(_client(_Model(share), monkeypatch, tmp_path))
     assert [text for text, _uses in _shown(env)] == [r["text"] for r in share]
-    assert _shown(env)[1][1] == "5 is a suggestion, not a limit from your data."
+    assert _shown(env)[1][1] == "The AI chose this limit: 5%. Your data sets none."
 
 
 @pytest.mark.parametrize(
@@ -211,20 +212,97 @@ def test_the_message_follows_the_same_rule_and_is_never_a_choice(
     assert "5,200" not in json.dumps(env)
 
 
-def test_one_reading_left_tells_the_model_once_then_shows_no_one_button_card(
+def test_one_reading_left_tells_the_model_once_then_shows_a_card_of_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     model = _Model([_TWO[0], _INVENTED])
     env = _ask(_client(model, monkeypatch, tmp_path))
-    assert model.ask_turns == 2, "told once, then the second ask is shown"
+    assert model.ask_turns == 2, "told once, and asked no more"
     told = model.seen[1]
     assert "readings_fell_away" in told
     assert _INVENTED["text"] in told, "the model hears which reading fell away"
     assert model.seen[0].count("readings_fell_away") == 0
-    assert not env.get("clarify"), "one button is not a choice"
+    # The second answer offers no more than the first: the first card stands (point 5).
+    assert [text for text, _uses in _shown(env)] == [_TWO[0]["text"]]
     assert env["text"] == "Too much by which measure?"
     assert env["abstained"] is True
     assert "5,200" not in json.dumps(env)
+
+
+def test_nothing_fell_away_so_one_choice_is_a_card_as_on_main(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lone = [{"text": "Scrap per machine", "sql": _TOTAL}]
+    model = _Model(lone)
+    env = _ask(_client(model, monkeypatch, tmp_path))
+    assert model.ask_turns == 1 and "readings_fell_away" not in model.seen[-1]
+    assert [text for text, _uses in _shown(env)] == ["Scrap per machine"]
+
+
+class _Late(_Model):
+    """Asks back, then fails on the extra call."""
+
+    def __call__(self, messages: Any, *, tools: Any = None, timeout: float = 0) -> dict[str, Any]:
+        if "readings_fell_away" in json.dumps(messages, default=str):
+            self.seen.append("extra call")
+            raise TimeoutError("late")
+        return super().__call__(messages, tools=tools, timeout=timeout)
+
+
+def test_a_failed_extra_call_shows_the_card_already_made(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = _Late([_TWO[0], _INVENTED], message="Above 0, or something else?")
+    env = _ask(_client(model, monkeypatch, tmp_path))
+    assert model.seen[-1] == "extra call"
+    assert env["text"] == "Above 0, or something else?"
+    assert [text for text, _uses in _shown(env)] == [_TWO[0]["text"]]
+
+
+def test_a_late_extra_call_shows_the_card_already_made(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    lefts = iter([30.0, 25.0])
+    model = _Model([_TWO[0], _INVENTED], _TWO)
+    client = _client(model, monkeypatch, tmp_path)
+    monkeypatch.setattr(plain_path, "_turn_left_s", lambda: next(lefts, -1.0))
+    env = _ask(client)
+    assert model.ask_turns == 2, "the extra call was made"
+    assert [text for text, _uses in _shown(env)] == [_TWO[0]["text"]], "but it came late"
+
+
+def test_no_extra_call_with_less_than_20_seconds_left(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = _Model([_TWO[0], _INVENTED], _TWO)
+    client = _client(model, monkeypatch, tmp_path)
+    monkeypatch.setattr(plain_path, "_turn_left_s", lambda: 19.0)
+    env = _ask(client)
+    assert model.ask_turns == 1
+    assert "readings_fell_away" not in json.dumps(model.seen)
+    assert [text for text, _uses in _shown(env)] == [_TWO[0]["text"]]
+
+
+_NONE_PASS = {
+    "text": "more than 5% of the pieces",
+    "sql": "SELECT machine, SUM(scrap_qty) AS scrap FROM lots WHERE pieces > 1000 "
+    "GROUP BY machine HAVING 100.0 * SUM(scrap_qty) / SUM(pieces) > 5",
+}
+
+
+def test_a_pick_with_no_rows_is_said_as_an_answer_and_not_sent_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = _Model([_TWO[0], _NONE_PASS])
+    client = _client(model, monkeypatch, tmp_path)
+    card = _ask(client)
+    asked = len(model.seen)
+    env = _pick(client, card["clarify"], "r2")
+    assert env["text"] == "No rows pass this: more than 5% of the pieces."
+    assert env["rows"] == [] and env["values"] == []
+    assert env["sql_used"].split() == _NONE_PASS["sql"].split()
+    assert len(model.seen) == asked, "the model was not asked again"
+    assert "empty_result" not in json.dumps(model.seen)
 
 
 def test_a_reading_after_the_model_was_told_brings_back_two_choices(

@@ -67,6 +67,9 @@ class Pick:
     #: A plain-path reading: its text and checked statement, for the re-ask, and whether
     #: the card told the person which cells the figure leaves out (dms#947).
     picked: tuple[str, str, bool] | None = None
+    #: The other plain readings of the same card (text, statement, second line), shown
+    #: again when the picked statement is refused (NO-DEAD-END-01 point 4).
+    others: tuple[tuple[str, str, str], ...] = ()
 
 
 def clarify_before_sql(
@@ -331,6 +334,13 @@ def resolve_pick(
                     str(chosen.get("sql") or ""),
                     chosen.get("leaves_out") is True,
                 ),
+                others=tuple(
+                    (str(item.get("text") or ""), str(item.get("sql") or ""),
+                     str(item.get("uses") or ""))
+                    for item in readings
+                    if isinstance(item, dict) and item is not chosen and item.get("plain")
+                    and str(item.get("sql") or "")
+                ),
             )
         # ASKBACK-CARDS-01: an action card names its own question and tables.
         return Pick(
@@ -377,7 +387,8 @@ def run_pick(
     if picked.question and ask is not None and picked.reading is None:
         from dms_executor.plain_path import picked_reading
 
-        with picked_reading(*picked.picked) if picked.picked else nullcontext():
+        chosen = picked_reading(*picked.picked, others=picked.others) if picked.picked else None
+        with chosen if chosen is not None else nullcontext():
             picked.ran = ask(
                 picked.question,
                 space_id=picked.space_id,
