@@ -1,0 +1,443 @@
+# KEEP-NONE-01. 30 right and 22 wrong ways to count over a join. Invented data (facts.sql).
+# expect: served (these rows), refused (by the none-counted check), older (refused by an older
+# check, on main too), gap (known: a wrong count is still served, as on main).
+
+- name: 'name look-up, one order without supplier'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COALESCE(s.supplier_name,'none') AS name, COUNT(*) AS n FROM bronze.orders o LEFT
+    JOIN bronze.suppliers s ON s.supplier_id=o.supplier_id GROUP BY 1
+  truth: >-
+    SELECT COALESCE(s.supplier_name,'none') AS name, COUNT(*) AS n FROM bronze.orders o LEFT
+    JOIN bronze.suppliers s ON s.supplier_id=o.supplier_id GROUP BY 1
+- name: 'which supplier has most orders (rank only)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name FROM bronze.suppliers s LEFT JOIN bronze.orders o ON
+    o.supplier_id = s.supplier_id WHERE s.late = 1 GROUP BY 1 ORDER BY COUNT(*) DESC, 1
+    LIMIT 1
+  truth: >-
+    SELECT 'Eon'
+- name: 'top 2 suppliers with their count'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1 ORDER BY n DESC, 1 LIMIT 2
+  truth: >-
+    SELECT * FROM (VALUES ('Cobalt',2),('Eon',2))
+- name: 'suppliers with more than one order (HAVING)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name FROM bronze.suppliers s LEFT JOIN bronze.orders o ON
+    o.supplier_id = s.supplier_id GROUP BY 1 HAVING COUNT(*) > 1
+  truth: >-
+    SELECT * FROM (VALUES ('Cobalt'),('Eon'))
+- name: 'same, count shown'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1 HAVING COUNT(*) >= 2
+  truth: >-
+    SELECT * FROM (VALUES ('Cobalt',2),('Eon',2))
+- name: 'CTE of counts, filtered n > 1 outside'
+  kind: right
+  expect: served
+  sql: >-
+    WITH c AS (SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT
+    JOIN bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1) SELECT name, n FROM c
+    WHERE n > 1
+  truth: >-
+    SELECT * FROM (VALUES ('Cobalt',2),('Eon',2))
+- name: 'repeat supplier yes/no by CASE COUNT(*)>1'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, CASE WHEN COUNT(*) > 1 THEN 'repeat' ELSE 'not repeat'
+    END AS kind FROM bronze.suppliers s LEFT JOIN bronze.orders o ON o.supplier_id =
+    s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT supplier_name, CASE WHEN (SELECT COUNT(*) FROM bronze.orders o WHERE
+    o.supplier_id = s.supplier_id)>1 THEN 'repeat' ELSE 'not repeat' END FROM
+    bronze.suppliers s
+- name: 'list, one line per match, with COUNT(*) OVER () lines'
+  kind: right
+  expect: refused
+  sql: >-
+    SELECT s.supplier_name AS name, o.order_id, COUNT(*) OVER () AS lines_listed FROM
+    bronze.suppliers s LEFT JOIN bronze.orders o ON o.supplier_id = s.supplier_id
+  truth: >-
+    SELECT s.supplier_name, o.order_id, 7 FROM bronze.suppliers s LEFT JOIN bronze.orders o
+    ON o.supplier_id = s.supplier_id
+- name: 'QUALIFY COUNT(*) OVER per supplier > 1'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, o.order_id FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id QUALIFY COUNT(*) OVER (PARTITION BY
+    s.supplier_id) > 1
+  truth: >-
+    SELECT * FROM (VALUES ('Cobalt','O2'),('Cobalt','O3'),('Eon','O5'),('Eon','O6'))
+- name: 'by status, suppliers without an order as own group'
+  kind: right
+  expect: refused
+  sql: >-
+    SELECT COALESCE(o.status,'no order') AS status, COUNT(*) AS n FROM bronze.suppliers s
+    LEFT JOIN bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('no order',1),('Open',5),('Shipped',1))
+- name: 'guarded - CASE WHEN COUNT(key)=0 THEN 0 ELSE COUNT(*)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, CASE WHEN COUNT(o.order_id)=0 THEN 0 ELSE COUNT(*) END
+    AS n FROM bronze.suppliers s LEFT JOIN bronze.orders o ON o.supplier_id = s.supplier_id
+    GROUP BY 1
+  truth: >-
+    SELECT supplier_name,(SELECT COUNT(*) FROM bronze.orders o WHERE o.supplier_id =
+    s.supplier_id) FROM bronze.suppliers s
+- name: 'orders per group, English product name looked up'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT p.title, COUNT(*) AS n FROM bronze.orders o LEFT JOIN bronze.product_names p ON
+    p.sku=o.sku AND p.lang='en' GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Hex bolt',3),('Eye bolt',2),(NULL,2))
+- name: 'all orders, English product name looked up'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COUNT(*) AS n FROM bronze.orders o LEFT JOIN bronze.product_names p ON
+    p.sku=o.sku AND p.lang='en'
+  truth: >-
+    SELECT 7
+- name: 'orders with the price of their month (two-column key)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT o.month, COUNT(*) AS n FROM bronze.orders o LEFT JOIN bronze.prices p ON
+    p.sku=o.sku AND p.month=o.month GROUP BY 1
+  truth: >-
+    SELECT month,COUNT(*) FROM bronze.orders GROUP BY 1
+- name: 'orders by current state (valid_to IS NULL in ON)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COALESCE(h.state,'no state') AS state, COUNT(*) AS n FROM bronze.orders o LEFT
+    JOIN bronze.order_states h ON h.order_id=o.order_id AND h.valid_to IS NULL GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('packed',2),('sent',1),('new',2),('no state',2))
+- name: 'orders per supplier, target of the month looked up (two-column key)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT o.month, COUNT(*) AS n FROM bronze.orders o LEFT JOIN bronze.targets t ON
+    t.supplier_id=o.supplier_id AND t.month=o.month GROUP BY 1
+  truth: >-
+    SELECT month,COUNT(*) FROM bronze.orders GROUP BY 1
+- name: 'calendar month, SUM only'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT m.label, COALESCE(SUM(o.amount),0) AS t FROM bronze.months m LEFT JOIN
+    bronze.orders o ON o.month=m.month GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Jan',18),('Feb',0),('Mar',30))
+- name: 'calendar month, COUNT(key)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT m.label, COUNT(o.order_id) AS n FROM bronze.months m LEFT JOIN bronze.orders o ON
+    o.month=m.month GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Jan',3),('Feb',0),('Mar',4))
+- name: 'months in the plan, totals joined (one row each)'
+  kind: right
+  expect: served
+  sql: >-
+    WITH t AS (SELECT month, SUM(amount) AS a FROM bronze.orders GROUP BY month) SELECT
+    COUNT(*) AS months, SUM(t.a) AS a FROM bronze.months m LEFT JOIN t ON t.month=m.month
+  truth: >-
+    SELECT 3,48
+- name: 'SUM(CASE WHEN open)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, SUM(CASE WHEN o.status='Open' THEN 1 ELSE 0 END) AS n
+    FROM bronze.suppliers s LEFT JOIN bronze.orders o ON o.supplier_id = s.supplier_id GROUP
+    BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Aldi',1),('Boron',0),('Cobalt',1),('Dyn',1),('Eon',2))
+- name: 'COUNT(*) FILTER (order is open)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) FILTER (WHERE o.status='Open') AS n FROM
+    bronze.suppliers s LEFT JOIN bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Aldi',1),('Boron',0),('Cobalt',1),('Dyn',1),('Eon',2))
+- name: 'suppliers without an order (IS NULL)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN bronze.orders o ON o.supplier_id
+    = s.supplier_id WHERE o.order_id IS NULL
+  truth: >-
+    SELECT 1
+- name: 'suppliers without an order (NOT EXISTS)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COUNT(*) AS n FROM bronze.suppliers s WHERE NOT EXISTS (SELECT 1 FROM
+    bronze.orders o WHERE o.supplier_id=s.supplier_id)
+  truth: >-
+    SELECT 1
+- name: 'two look-ups, orders by region'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COALESCE(t.region,'none') AS region, COUNT(*) AS n FROM bronze.orders o LEFT JOIN
+    bronze.suppliers s ON s.supplier_id=o.supplier_id LEFT JOIN bronze.towns t ON
+    t.town=s.town GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('North',1),('South',5),('none',1))
+- name: 'RIGHT JOIN look-up'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COALESCE(s.supplier_name,'none') AS name, COUNT(*) AS n FROM bronze.suppliers s
+    RIGHT JOIN bronze.orders o ON s.supplier_id=o.supplier_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Aldi',1),('Cobalt',2),('Dyn',1),('Eon',2),('none',1))
+- name: 'UNION of two right counts'
+  kind: right
+  expect: older
+  sql: >-
+    SELECT 'orders' AS k, COUNT(*) AS n FROM bronze.orders o LEFT JOIN bronze.suppliers s ON
+    s.supplier_id=o.supplier_id UNION ALL SELECT 'suppliers', COUNT(*) FROM bronze.suppliers
+  truth: >-
+    SELECT * FROM (VALUES ('orders',7),('suppliers',5))
+- name: 'suppliers by town, COUNT(DISTINCT)'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.town, COUNT(DISTINCT s.supplier_id) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT town,COUNT(*) FROM bronze.suppliers GROUP BY 1
+- name: 'filter on the other table in WHERE'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id WHERE o.status='Open' GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Aldi',1),('Cobalt',1),('Dyn',1),('Eon',2))
+- name: 'tickets by person, unassigned shown'
+  kind: right
+  expect: served
+  sql: >-
+    SELECT COALESCE(e.staff_name,'unassigned') AS name, COUNT(*) AS n FROM bronze.tickets k
+    LEFT JOIN bronze.staff e ON e.staff_id=k.staff_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Ben',2),('Cyd',1),('unassigned',1))
+- name: "staff with their boss's name (self join)"
+  kind: right
+  expect: older
+  sql: >-
+    SELECT COALESCE(b.staff_name,'no boss') AS boss, COUNT(*) AS n FROM bronze.staff e LEFT
+    JOIN bronze.staff b ON b.staff_id=e.boss_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Ada',2),('Ben',1),('no boss',1))
+- name: 'orders per supplier'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT supplier_name,(SELECT COUNT(*) FROM bronze.orders o WHERE o.supplier_id =
+    s.supplier_id) FROM bronze.suppliers s
+- name: 'all orders of late suppliers'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN bronze.orders o ON o.supplier_id
+    = s.supplier_id WHERE s.late=1
+  truth: >-
+    SELECT 4
+- name: 'calendar month = month'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT m.label, COUNT(*) AS n FROM bronze.months m LEFT JOIN bronze.orders o ON
+    o.month=m.month GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Jan',3),('Feb',0),('Mar',4))
+- name: 'suppliers with at most one order (HAVING <= 1 shown)'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1 HAVING COUNT(*) <= 1
+  truth: >-
+    SELECT * FROM (VALUES ('Aldi',1),('Boron',0),('Dyn',1))
+- name: 'average orders per supplier'
+  kind: wrong
+  expect: refused
+  sql: >-
+    WITH c AS (SELECT s.supplier_id, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1) SELECT AVG(n) AS a FROM c
+  truth: >-
+    SELECT 1.2
+- name: 'FULL JOIN per supplier'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s FULL JOIN
+    bronze.orders o ON o.supplier_id=s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Aldi',1),('Boron',0),('Cobalt',2),('Dyn',1),('Eon',2),(NULL,1))
+- name: 'staff per boss (self join)'
+  kind: wrong
+  expect: older
+  sql: >-
+    SELECT b.staff_name AS name, COUNT(*) AS n FROM bronze.staff b LEFT JOIN bronze.staff e
+    ON e.boss_id=b.staff_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Ada',2),('Ben',1),('Cyd',0),('Dov',0))
+- name: 'tickets per person'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT e.staff_name AS name, COUNT(*) AS n FROM bronze.staff e LEFT JOIN bronze.tickets
+    k ON k.staff_id=e.staff_id GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Ada',0),('Ben',2),('Cyd',1),('Dov',0))
+- name: 'UNION with one wrong part'
+  kind: wrong
+  expect: older
+  sql: >-
+    SELECT 'late' AS k, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN bronze.orders o ON
+    o.supplier_id = s.supplier_id WHERE s.late=1 UNION ALL SELECT 'all', COUNT(*) FROM
+    bronze.orders
+  truth: >-
+    SELECT * FROM (VALUES ('late',4),('all',7))
+- name: "COUNT of the record's own key"
+  kind: wrong
+  expect: older
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(s.supplier_id) AS n FROM bronze.suppliers s LEFT
+    JOIN bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT supplier_name,(SELECT COUNT(*) FROM bronze.orders o WHERE o.supplier_id =
+    s.supplier_id) FROM bronze.suppliers s
+- name: "COUNT of the record's own name"
+  kind: wrong
+  expect: older
+  sql: >-
+    SELECT COUNT(s.supplier_name) AS n FROM bronze.suppliers s LEFT JOIN bronze.orders o ON
+    o.supplier_id = s.supplier_id WHERE s.late=1
+  truth: >-
+    SELECT 4
+- name: 'calendar by range (first_day..last_day)'
+  kind: wrong
+  expect: older
+  sql: >-
+    SELECT m.label, COUNT(*) AS n FROM bronze.months m LEFT JOIN bronze.orders o ON o.day
+    BETWEEN m.first_day AND m.last_day GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Jan',3),('Feb',0),('Mar',4))
+- name: 'calendar, date_trunc of a time stamp'
+  kind: wrong
+  expect: older
+  sql: >-
+    SELECT m.label, COUNT(*) AS n FROM bronze.months m LEFT JOIN bronze.orders o ON
+    date_trunc('month', o.created_at)=m.month GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Jan',3),('Feb',0),('Mar',4))
+- name: 'another IS NULL filter on the record'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id WHERE s.closed_on IS NULL GROUP BY 1
+  truth: >-
+    SELECT supplier_name,(SELECT COUNT(*) FROM bronze.orders o WHERE o.supplier_id =
+    s.supplier_id) FROM bronze.suppliers s WHERE closed_on IS NULL
+- name: 'not cancelled, IS NULL on the order'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT s.supplier_name AS name, COUNT(*) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id WHERE o.cancelled_on IS NULL GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('Aldi',1),('Boron',0),('Cobalt',2),('Dyn',1),('Eon',1))
+- name: 'calendar made in the query, time stamp'
+  kind: wrong
+  expect: older
+  sql: >-
+    WITH cal AS (SELECT CAST(d AS DATE) AS month FROM generate_series(DATE '2026-01-01',
+    DATE '2026-03-01', INTERVAL 1 MONTH) AS t(d)) SELECT cal.month, COUNT(*) AS n FROM cal
+    LEFT JOIN bronze.orders o ON date_trunc('month', o.created_at)=cal.month GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES (DATE '2026-01-01',3),(DATE '2026-02-01',0),(DATE '2026-03-01',4))
+- name: 'SUM(1)'
+  kind: wrong
+  expect: gap
+  sql: >-
+    SELECT s.supplier_name AS name, SUM(1) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id GROUP BY 1
+  truth: >-
+    SELECT supplier_name,(SELECT COUNT(*) FROM bronze.orders o WHERE o.supplier_id =
+    s.supplier_id) FROM bronze.suppliers s
+- name: 'COUNT(*) FILTER on the record'
+  kind: wrong
+  expect: gap
+  sql: >-
+    SELECT COUNT(*) FILTER (WHERE s.late=1) AS n FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id
+  truth: >-
+    SELECT 4
+- name: 'two steps before the count'
+  kind: wrong
+  expect: gap
+  sql: >-
+    WITH a AS (SELECT s.supplier_name AS name, o.order_id FROM bronze.suppliers s LEFT JOIN
+    bronze.orders o ON o.supplier_id = s.supplier_id), b AS (SELECT name, order_id FROM a)
+    SELECT name, COUNT(*) AS n FROM b GROUP BY 1
+  truth: >-
+    SELECT supplier_name,(SELECT COUNT(*) FROM bronze.orders o WHERE o.supplier_id =
+    s.supplier_id) FROM bronze.suppliers s
+- name: 'step joined to a name before the count'
+  kind: wrong
+  expect: gap
+  sql: >-
+    WITH a AS (SELECT s.town, o.order_id FROM bronze.suppliers s LEFT JOIN bronze.orders o
+    ON o.supplier_id = s.supplier_id) SELECT t.region, COUNT(*) AS n FROM a JOIN
+    bronze.towns t ON t.town=a.town GROUP BY 1
+  truth: >-
+    SELECT * FROM (VALUES ('North',1),('South',5))
+- name: 'SELECT DISTINCT step'
+  kind: wrong
+  expect: gap
+  sql: >-
+    WITH a AS (SELECT DISTINCT s.supplier_name AS name, o.order_id FROM bronze.suppliers s
+    LEFT JOIN bronze.orders o ON o.supplier_id = s.supplier_id) SELECT name, COUNT(*) AS n
+    FROM a GROUP BY 1
+  truth: >-
+    SELECT supplier_name,(SELECT COUNT(*) FROM bronze.orders o WHERE o.supplier_id =
+    s.supplier_id) FROM bronze.suppliers s
+- name: 'no order at all (HAVING COUNT(*) = 0)'
+  kind: wrong
+  expect: refused
+  sql: >-
+    SELECT s.supplier_name AS name FROM bronze.suppliers s LEFT JOIN bronze.orders o ON
+    o.supplier_id = s.supplier_id GROUP BY 1 HAVING COUNT(*) = 0
+  truth: >-
+    SELECT 'Boron'

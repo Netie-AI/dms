@@ -70,6 +70,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    none_counted,
     onto_struct,
     parse_coverage,
     personal_output,
@@ -417,6 +418,7 @@ def run_plain(
             if not chosen:
                 # The model has not seen what the remembered statement was refused for.
                 state.unread = state.unread_told = None
+                state.none_told = False
             cost = _tool_loop(state, caller)
         if state.rows:
             can_skip = (
@@ -1317,6 +1319,7 @@ class _Loop:
         #: ROW-NOTICE-01: currencies added together, a last day cut at midnight
         self.notices: list[Notice] = []
         self.notice_told = False
+        self.none_told = False
         self.stored_codes: frozenset[str] = frozenset()
         self.repeat_ok = False
         self.sql_failures = 0
@@ -1904,6 +1907,9 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         )
         if told:
             return told, True, False
+        none_as_one = _none_counted(state, statement, key, partial(_probe, state))
+        if none_as_one:
+            return none_as_one
     try:
         # A peek's rows are never served, so nothing could ever fetch a stored copy.
         result, err = _execute(
@@ -2006,6 +2012,20 @@ def _tell_once(state: _Loop, key: str, behind: Behind) -> str:
     state.seen_sql.discard(key)
     state.failed = state.notices[0].name
     return json.dumps({"error": " ".join(item.hint() for item in state.notices)})
+
+
+def _none_counted(
+    state: _Loop, sql: str, key: str, run: none_counted.Run
+) -> tuple[str, bool, bool] | None:
+    """KEEP-NONE-01: a record with no match counted as one. Told once, then the ask ends."""
+    found = none_counted.hint(sql, str(state.mapped.get("dialect") or ""), run)
+    if not found:
+        return None
+    again, state.none_told = state.none_told, True
+    state.repeat_ok = True
+    state.seen_sql.discard(key)
+    state.failed = none_counted.REASON
+    return json.dumps({"error": found}), True, again
 
 
 def _unread_cells(
@@ -4521,6 +4541,14 @@ def _execute(
         "result": stored.public(),
         "dtypes": list(stored.dtypes),
     }, None
+
+
+def _probe(state: _Loop, sql: str) -> list[list[Any]]:
+    """Rows of a read-only statement DMS wrote itself, run where the answer runs."""
+    result, err = _execute(state.mapped["path"], state.mapped["dialect"], sql, store=False)
+    if err or result is None:
+        raise RuntimeError(err or "probe_failed")
+    return [list(row.values()) for row in result["rows"]]
 
 
 # ---------------------------------------------------------------- tools
