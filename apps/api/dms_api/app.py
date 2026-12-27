@@ -84,6 +84,7 @@ from dms_api.routes import (
     studio_chat,
     studio_create,
     studio_knowledge,
+    studio_rules,
     studio_sql_bind,
     studio_workflows,
     trust,
@@ -419,6 +420,8 @@ def create_app() -> FastAPI:
     app.include_router(space_period.router)
     if studio_knowledge.enabled():
         app.include_router(studio_knowledge.router)
+    if studio_rules.enabled():
+        app.include_router(studio_rules.router)
     if space_bench.enabled():
         app.include_router(space_bench.router)
     if catalog.enabled():

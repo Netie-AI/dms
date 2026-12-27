@@ -210,6 +210,7 @@ export type NavId =
   | "amend"
   | "audit"
   | "trust"
+  | "rules"
   | "runs"
   | "admin";
 

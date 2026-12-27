@@ -14,3 +14,8 @@ What is due: `python D:\Netie\scripts\bug_log.py --repo .`
 - [fixed: tests/test_conn_pool_01.py::_other_tests_do_not_pause_the_clock] 2026-12-27 tests/test_conn_pool_01.py:1638 | gc-pause-in-timed-test | the deadline probe timed out in 4 of 7 runs with five shards: one garbage collection over the 2.3 million objects of the whole shard stopped the process for 1.7 to 2.6 s
 - [open] 2026-12-27 OpenVault route for DMS on the demo | rate-limited-asks | with 3 people asking at once 12 of 28 questions got "The AI service is busy" (429); one at a time none did, should queue or allow a small team
 - [open] 2026-12-27 apps/api image, user 1200 | duckdb-extension-missing | DuckDB cannot load sqlite, postgres or mysql there (it wants to create /.duckdb), so on a SQLite file read in place each question with a filter ends in "I could not check that this question's filter values exist", should carry the extensions or say that this source cannot be asked
+
+- [open] 2026-12-27 tests/test_plain_path_01.py:683 | wall-clock | test_no_model_existing_path_still_answers asserts < 5.0 s; 8.4 s on a loaded shared host (seen on unchanged code), passed on rerun; fails on main too (9.2 s, run 2026-12-27)
+- [open] 2026-12-27 apps/ui/src/lib/publicEnv.test.ts | shell-escape | "escapes quotes and a script closer" gets a\"b\c, wants a\"b\\c on this host; files untouched by COMPANY-RULES-01, base run not done
+- [open] 2026-12-27 apps/api/dms_api/auth_sso.py:937 | no-sentence | with DMS_SSO=1 a non-steward's POST gets 403 {"code": "role_forbidden"} and no message; each page must map the code itself (the rules page does, companyRules.ts)
+
