@@ -4,11 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { AnswerMessage, layerCopy } from "@/components/AnswerMessage";
 import { AppProvider } from "@/context/AppContext";
-import {
-  type AnswerStatus,
-  type CalibrationOnAnswer,
-  type UncheckedKind,
-} from "@/lib/badgeCopy";
+import { type AnswerStatus, type UncheckedKind } from "@/lib/badgeCopy";
 import { rowsToCsv } from "@/lib/rowsToCsv";
 import type { AnswerEnvelope } from "@/lib/types";
 
@@ -243,26 +239,50 @@ describe("one verification status per answer", () => {
         reasons: ["figure_in_rows"],
       },
     });
-    const notChecked = /not checked/i.test(html);
+    const notReviewed = /generated, not reviewed/i.test(html);
     const verifiedChip = /data-confidence="verified"/.test(html) || />verified</.test(html);
-    expect(notChecked && verifiedChip, "one answer showed both not checked and verified").toBe(
+    expect(notReviewed && verifiedChip, "one answer showed both not reviewed and verified").toBe(
       false,
     );
-    expect(html).toContain("AI SQL, not checked");
+    expect(html).toContain("generated, not reviewed");
+    expect(html).not.toMatch(/AI SQL/i);
     expect(html).not.toMatch(/data-confidence="verified"/);
     expect(html).not.toMatch(/>verified</);
   });
 
-  it("makes not checked and verified unrepresentable on one AnswerStatus", () => {
+  it("lowers a certified answer rated unsure to one mute chip", () => {
+    const html = markup({
+      answer_id: "ans_cert_unsure",
+      text: "Stock is 9.",
+      values: [{ id: "v1", value: 9, label: "stock" }],
+      badge: "L0_CERTIFIED",
+      abstained: false,
+      sql_used: "SELECT 9",
+      assumptions: [],
+      as_of: "2026-12-27T00:00:00Z",
+      contributing_sources: [],
+      rows: [{ stock: 9 }],
+      confidence: {
+        label: "unsure",
+        score: null,
+        measured: null,
+        reasons: ["unchecked"],
+      },
+    });
+    expect(html).toContain("not sure yet");
+    expect(html).not.toMatch(/>certified</);
+    expect(html).not.toMatch(/data-confidence=/);
+  });
+
+  it("makes verified unrepresentable on an unchecked serving path", () => {
     expectTypeOf<Extract<AnswerStatus["label"], "verified">>().toEqualTypeOf<never>();
     expectTypeOf<
-      Extract<Extract<AnswerStatus, { kind: UncheckedKind }>, { label: "verified" }>
+      Extract<AnswerStatus, { kind: UncheckedKind; tone: "ok" }>
     >().toEqualTypeOf<never>();
-    expectTypeOf<CalibrationOnAnswer<"AI_SQL_RAN">>().toEqualTypeOf<"checked" | "unsure">();
-    expectTypeOf<CalibrationOnAnswer<"L0_CERTIFIED">>().toEqualTypeOf<
-      "verified" | "checked" | "unsure"
-    >();
+    expectTypeOf<
+      Extract<AnswerStatus, { kind: "AI_SQL_RAN"; label: "verified" | "certified" | "governed" }>
+    >().toEqualTypeOf<never>();
     type Dual = AnswerStatus & { label: "verified" };
-    expectTypeOf<Extract<Dual, { label: "AI SQL, not checked" }>>().toEqualTypeOf<never>();
+    expectTypeOf<Extract<Dual, { label: "generated, not reviewed" }>>().toEqualTypeOf<never>();
   });
 });

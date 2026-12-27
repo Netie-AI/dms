@@ -19,7 +19,7 @@ test.describe("Chat experience", () => {
     await expect(page.getByText("Thinking…")).toHaveCount(0, { timeout: 20_000 });
     await expect(
       page.getByRole("button", {
-        name: /^(no answer — on purpose|certified|governed|generated — check sources|unusual result — verify)$/,
+        name: /^(no answer, on purpose|certified|governed|generated, check sources|generated, not reviewed|unusual result, check it|checked|not sure yet)$/,
       }),
     ).toBeVisible();
   });

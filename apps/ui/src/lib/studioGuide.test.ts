@@ -156,6 +156,22 @@ describe("schema questions after the tour", () => {
       "Show kelopak invoices by region",
     ]);
     expect(questionsFromSchema([])).toEqual([]);
+    expect(
+      questionsFromSchema([
+        {
+          name: "facts",
+          attributes: [
+            { name: "year", type: "integer" },
+            { name: "fx_rate", type: "decimal" },
+            { name: "sku_code", type: "integer" },
+            { name: "amount", type: "decimal" },
+          ],
+        },
+      ]).join(" "),
+    ).not.toMatch(/total of (year|fx rate|sku code)/i);
+    expect(starterQuestions("cccccccc-cccc-cccc-cccc-cccccccccccc", ["From the model"], [
+      { name: "kelopak_invoices" },
+    ])).toEqual(["From the model"]);
     expect(starterQuestions("cccccccc-cccc-cccc-cccc-cccccccccccc", [], [])).toEqual([]);
     expect(starterQuestions("cccccccc-cccc-cccc-cccc-cccccccccccc", [], [
       {

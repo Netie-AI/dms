@@ -1,6 +1,6 @@
 /**
  * Three first questions from the loaded schema. Names come from the Space.
- * No hardcoded domain pack (SKU, warehouse, supplier).
+ * Prefer API / ontology measures. No hardcoded domain pack (SKU, warehouse).
  */
 
 import type { SpaceOntologyBody } from "@/lib/types";
@@ -19,11 +19,18 @@ type LibraryTree = {
 export type SchemaObject = {
   name: string;
   attributes?: { name: string; type: string }[];
+  /** Measure names the ontology API already returned for this view. */
+  measures?: string[];
 };
 
 const NUMERIC = /^(int|integer|bigint|smallint|tinyint|decimal|numeric|float|double|real|number|money)/i;
-const TEMPORAL = /^(date|time|timestamp|datetime)/i;
+const MAGNITUDE = /^(decimal|numeric|float|double|real|number|money)/i;
+const TEMPORAL = /^(date|time|timestamp|datetime|year)/i;
 const ID_NAME = /^(id|uuid|guid|pk)$|_id$/i;
+/** Structural tokens the founder named, not a domain vocabulary. */
+const YEAR_NAME = /(^|_)(year|yr)(_|$)/i;
+const CODE_NAME = /(^|_)code(_|$)/i;
+const RATE_NAME = /(^|_)(rate|pct|percent)(_|$)/i;
 
 export function plainName(name: string): string {
   const stem = (name.split(".").pop() ?? name).replace(/[_-]+/g, " ").trim();
@@ -37,19 +44,38 @@ function add(out: string[], seen: Set<string>, limit: number, question: string):
   out.push(text);
 }
 
-/** Up to three tap-to-ask questions from tables and columns that are actually loaded. */
+function looksLikeMeasure(col: { name: string; type: string }): boolean {
+  const type = col.type.trim();
+  const name = col.name.trim();
+  if (!NUMERIC.test(type) || TEMPORAL.test(type)) return false;
+  if (ID_NAME.test(name) || YEAR_NAME.test(name) || CODE_NAME.test(name) || RATE_NAME.test(name)) {
+    return false;
+  }
+  return MAGNITUDE.test(type) || NUMERIC.test(type);
+}
+
+/** Up to three tap-to-ask questions from measures, then tables and columns. */
 export function questionsFromSchema(objects: SchemaObject[], limit = 3): string[] {
-  const tables = objects.filter((row) => (row.name || "").trim());
+  const tables = objects.filter((row) => (row.name || "").trim() || (row.measures?.length ?? 0));
   if (!tables.length) return [];
-  const ranked = [...tables].sort(
-    (a, b) => (b.attributes?.length ?? 0) - (a.attributes?.length ?? 0) || a.name.localeCompare(b.name),
-  );
   const out: string[] = [];
   const seen = new Set<string>();
+  for (const row of tables) {
+    for (const measure of row.measures ?? []) {
+      add(out, seen, limit, `What is ${plainName(measure)}?`);
+    }
+  }
+  const ranked = [...tables]
+    .filter((row) => (row.name || "").trim())
+    .sort(
+      (a, b) =>
+        (b.attributes?.length ?? 0) - (a.attributes?.length ?? 0) || a.name.localeCompare(b.name),
+    );
+  if (!ranked.length) return out.slice(0, limit);
   const first = ranked[0];
   const label = plainName(first.name);
   add(out, seen, limit, `How many rows are in ${label}?`);
-  const numeric = first.attributes?.find((col) => NUMERIC.test(col.type) && !ID_NAME.test(col.name));
+  const numeric = first.attributes?.find((col) => looksLikeMeasure(col));
   if (numeric) {
     add(out, seen, limit, `What is the total of ${plainName(numeric.name)} in ${label}?`);
   }
@@ -58,7 +84,9 @@ export function questionsFromSchema(objects: SchemaObject[], limit = 3): string[
       col.name !== numeric?.name &&
       !NUMERIC.test(col.type) &&
       !TEMPORAL.test(col.type) &&
-      !ID_NAME.test(col.name),
+      !ID_NAME.test(col.name) &&
+      !YEAR_NAME.test(col.name) &&
+      !CODE_NAME.test(col.name),
   );
   if (dim) add(out, seen, limit, `Show ${label} by ${plainName(dim.name)}`);
   for (const extra of ranked.slice(1)) {
@@ -68,17 +96,36 @@ export function questionsFromSchema(objects: SchemaObject[], limit = 3): string[
   return out.slice(0, limit);
 }
 
+function measureName(row: unknown): string {
+  if (typeof row === "string") return row.trim();
+  if (row && typeof row === "object" && "name" in row) {
+    const name = (row as { name?: unknown }).name;
+    return typeof name === "string" ? name.trim() : "";
+  }
+  return "";
+}
+
 export function objectsFromOntology(body: SpaceOntologyBody | null | undefined): SchemaObject[] {
   const views = body?.ontologies ?? [];
   const answering = views.filter((view) => view.answers_asks);
   const use = answering.length ? answering : views;
   const objects: SchemaObject[] = [];
+  const measures: string[] = [];
   for (const view of use) {
+    for (const row of view.measures ?? []) {
+      const name = measureName(row);
+      if (name) measures.push(name);
+    }
     for (const row of view.objects ?? []) {
       const name = (row.name || row.source_table || "").trim();
       if (!name) continue;
       objects.push({ name, attributes: row.attributes });
     }
+  }
+  if (measures.length && objects.length) {
+    objects[0] = { ...objects[0], measures };
+  } else if (measures.length) {
+    objects.push({ name: measures[0], measures });
   }
   return objects;
 }

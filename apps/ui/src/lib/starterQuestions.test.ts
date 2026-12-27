@@ -10,7 +10,10 @@ describe("starter questions", () => {
   });
 
   it("keeps what the answer itself offered", () => {
-    expect(starterQuestions("8dc7a2f5-9690-4ca0-933a-c0ad13587865", ["Yes"])).toEqual(["Yes"]);
+    const schema = [{ name: "ignored_table", attributes: [{ name: "amount", type: "decimal" }] }];
+    expect(starterQuestions("8dc7a2f5-9690-4ca0-933a-c0ad13587865", ["Yes"], schema)).toEqual([
+      "Yes",
+    ]);
   });
 
   it("derives chips from loaded tables, not a hardcoded domain pack", () => {
@@ -52,5 +55,42 @@ describe("questionsFromSchema", () => {
       "What is the total of qty in orders?",
       "Show orders by city",
     ]);
+  });
+
+  it("does not total a year, code, or rate column", () => {
+    const chips = questionsFromSchema(
+      [
+        {
+          name: "facts",
+          attributes: [
+            { name: "year", type: "integer" },
+            { name: "tax_rate", type: "decimal" },
+            { name: "region_code", type: "integer" },
+            { name: "amount", type: "decimal" },
+            { name: "region", type: "text" },
+          ],
+        },
+      ],
+      3,
+    );
+    expect(chips.join(" ")).not.toMatch(/total of year/i);
+    expect(chips.join(" ")).not.toMatch(/total of tax rate/i);
+    expect(chips.join(" ")).not.toMatch(/total of region code/i);
+    expect(chips).toContain("What is the total of amount in facts?");
+  });
+
+  it("prefers ontology measure names the API already returned", () => {
+    const chips = questionsFromSchema(
+      [
+        {
+          name: "facts",
+          attributes: [{ name: "amount", type: "decimal" }],
+          measures: ["invoice_total"],
+        },
+      ],
+      3,
+    );
+    expect(chips[0]).toBe("What is invoice total?");
+    expect(chips.join(" ")).not.toMatch(/SKU|warehouse|supplier country/i);
   });
 });

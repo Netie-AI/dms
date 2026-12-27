@@ -38,8 +38,9 @@ describe("SellAnswerCard", () => {
     };
     const markup = renderToStaticMarkup(createElement(SellAnswerCard, { envelope: env }));
     expect(markup).toContain('data-testid="verification-badge"');
-    expect(markup).toContain("AI SQL, not checked");
+    expect(markup).toContain("generated, not reviewed");
     expect(markup).toContain("measured 24/30 correct");
+    expect(markup).not.toMatch(/AI SQL/i);
     expect(markup).not.toMatch(/data-confidence="verified"/);
     expect(markup).not.toMatch(/>verified</);
   });
