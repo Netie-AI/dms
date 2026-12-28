@@ -48,6 +48,8 @@ look changed. A restyle may add words. It may not remove or fold away any of the
   Unset, there is no route, nothing is loaded, and the tile and "DMS" stand there. The same with fewer
   than two apps in the list. A signed-in viewer gets the apps that were opened to viewers and no others.
 - In a container, mount the folder of that file and not the file: a change makes a new file.
+  Compose: `DMS_SUITE_DIR` is that folder (same path inside); `DMS_SUITE_FILE` names the file.
+  Both unset: no list, compose still starts.
 - "Make it a job" on an answer opens `<crew>/app#/jobs?new=<question>&from=dms&ref=<way back>`
   in a new page. Crew's address is the one in the list. Without Crew in the list it is the build setting
   `DMS_CREW_URL`, and without both there is no button.
