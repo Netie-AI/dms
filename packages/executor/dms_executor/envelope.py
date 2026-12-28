@@ -563,12 +563,6 @@ _PER_GROUP_ASK = re.compile(
     re.I,
 )
 _GROUP_BY = re.compile(r"\bgroup\s+by\b", re.I)
-#: "per month" in an average is a rate, not a request for one row per month.
-_TIME_RATE_ASK = re.compile(
-    r"\b(?:for\s+each|per|each)\s+(?:the\s+)?"
-    r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?)\b",
-    re.I,
-)
 
 
 #: Said beside a single total when the question may have asked for its parts.
@@ -665,7 +659,8 @@ def _should_demote_shape_mismatch(
         return False
     if _place_in_ranking(stripped, rows):
         return False
-    if _scalar_time_rate(question or "", stripped):
+    # SQL-only: AVG(x)/N is one rate, not a dropped grouping. No question regex.
+    if _ungrouped_scalar_rate(stripped):
         return False
     return not _conditional_pivot(stripped, rows)
 
@@ -965,7 +960,7 @@ def _should_demote_scalar_ask_got_ranking(
         return False
     if not _GROUP_BY.search(stripped):
         return False
-    # Entity lookups (School, AvgScrWrite) group attributes, not a ranking of totals.
+    # Entity lookups group attributes. Rankings project an aggregate (incl. CTE/MEAN).
     return _is_grouped_aggregation(stripped)
 
 
@@ -1032,16 +1027,8 @@ def _outer_select(sql: str) -> Any:
     return tree if isinstance(tree, exp.Select) else None
 
 
-def _scalar_time_rate(question: str, sql: str) -> bool:
-    """``AVG(x) / 12`` answering "average per month" is a rate, not a dropped grouping."""
-    if not _TIME_RATE_ASK.search(question):
-        return False
-    if _requests_multiple_rows(_TIME_RATE_ASK.sub(" ", question)):
-        return False
-    return _ungrouped_scalar_rate(sql)
-
-
 def _ungrouped_scalar_rate(sql: str) -> bool:
+    """True for a single ungrouped ``Agg / numeric-literal`` (a rate, not a breakdown)."""
     from sqlglot import exp
 
     sel = _outer_select(sql)
@@ -1050,31 +1037,41 @@ def _ungrouped_scalar_rate(sql: str) -> bool:
     expr = sel.selects[0]
     if isinstance(expr, exp.Alias):
         expr = expr.this
-    if isinstance(expr, exp.Avg):
+    if not isinstance(expr, exp.Div):
+        return False
+    top, bot = expr.this, expr.expression
+    if isinstance(bot, exp.Nullif):
+        bot = bot.this
+    return isinstance(top, exp.AggFunc) and isinstance(bot, exp.Literal) and not bot.is_string
+
+
+def _select_projects_non_column(sel: Any) -> bool:
+    from sqlglot import exp
+
+    for expr in sel.selects:
+        if isinstance(expr, exp.Alias):
+            expr = expr.this
+        if isinstance(expr, (exp.Column, exp.Star)):
+            continue
         return True
-    if isinstance(expr, exp.Div):
-        top, bot = expr.this, expr.expression
-        if isinstance(bot, exp.Nullif):
-            bot = bot.this
-        return isinstance(top, exp.AggFunc) and isinstance(bot, exp.Literal) and not bot.is_string
     return False
 
 
 def _is_grouped_aggregation(sql: str) -> bool:
-    """True when the outer SELECT groups and projects an aggregate (a ranking of totals).
+    """True when any SELECT groups and ranks (non-column projection or HAVING).
 
-    Unparsed SQL with GROUP BY in the text keeps the old E12 demote (fail closed).
+    Entity lookups group attributes only. CTE wrappers, MEAN/MODE, and
+    ``HAVING Agg`` stay rankings. Unparsed SQL with GROUP BY fails closed.
     """
     from sqlglot import exp
 
-    sel = _outer_select(sql)
-    if sel is None:
+    tree = _parse_sql(sql)
+    if tree is None:
         return True
-    if sel.args.get("group") is None:
-        return False
     return any(
-        isinstance(a, exp.AggFunc) and a.find_ancestor(exp.Select) is sel
-        for a in sel.find_all(exp.AggFunc)
+        sel.args.get("group") is not None
+        and (sel.args.get("having") is not None or _select_projects_non_column(sel))
+        for sel in tree.find_all(exp.Select)
     )
 
 

@@ -130,6 +130,25 @@ def test_entity_lookup_is_not_a_grouped_ranking() -> None:
     )
 
 
+def test_grouped_cte_and_vendor_agg_still_demote_e12() -> None:
+    """A ranking wrapped in a CTE, or MEAN/MODE, is still a grouped total."""
+    rows = [{"category": "A", "kg": 1}, {"category": "B", "kg": 2}]
+    q = "What is total inventory quantity?"
+    cte = (
+        "WITH g AS (SELECT i.category AS category, SUM(i.quantity_kg) AS kg "
+        "FROM inventory i GROUP BY i.category) SELECT category, kg FROM g"
+    )
+    assert _should_demote_scalar_ask_got_ranking(question=q, sql=cte, rows=rows) is True
+    mean_sql = "SELECT i.category, MEAN(i.quantity_kg) FROM inventory i GROUP BY i.category"
+    assert _should_demote_scalar_ask_got_ranking(question=q, sql=mean_sql, rows=rows) is True
+    mode_sql = "SELECT i.category, MODE(i.unit_cost_myr) FROM inventory i GROUP BY i.category"
+    assert _should_demote_scalar_ask_got_ranking(question=q, sql=mode_sql, rows=rows) is True
+    having_sql = (
+        "SELECT i.category FROM inventory i GROUP BY i.category HAVING SUM(i.quantity_kg) > 3000"
+    )
+    assert _should_demote_scalar_ask_got_ranking(question=q, sql=having_sql, rows=rows) is True
+
+
 def test_neq_except_and_is_null_are_negated_filters() -> None:
     assert (
         _should_demote_polarity_mismatch(
