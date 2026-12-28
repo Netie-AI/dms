@@ -153,12 +153,34 @@ def test_a_refused_statement_goes_back_to_the_model_before_the_card_is_shown(
 def test_a_pick_that_cannot_be_answered_names_why(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    model = _Model([{"text": "Most units", "sql": _BAD}], fail_after_pick=True)
+    # Two readings: one button is not a choice (NO-DEAD-END-01). The broken one is picked.
+    broken = [{"text": "Most units", "sql": _BAD}, {"text": "Most lots", "sql": _LOTS}]
+    model = _Model(broken, fail_after_pick=True)
     client = _client(model, monkeypatch, tmp_path)
     card = _ask(client)
 
+    seen = len(model.seen)
     env = _pick(client, card["clarify"], "r1")
     assert env["abstained"] is True
-    assert env["rows"] == []
+    assert env["rows"] == [] and env["sql_used"] is None
     named = " ".join(env["assumptions"])
     assert "last_gate: " in named and "quantity_missing" in named, env["assumptions"]
+    # NO-DEAD-END-01 point 4: one plain sentence, the other choice again, no model call.
+    assert env["text"] == "This choice did not work out: Most units."
+    assert [r["text"] for r in env["clarify"]["readings"]] == ["Most lots"]
+    assert len(model.seen) == seen, "no other statement was asked for in its place"
+
+    again = _pick(client, env["clarify"], "r1")
+    assert again["abstained"] is False, again["text"]
+    assert again["rows"][0] == {"sku": "b", "lots": 3}
+
+
+def test_a_refused_pick_with_no_other_choice_says_so_in_one_sentence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    model = _Model([{"text": "Most units", "sql": _BAD}], fail_after_pick=True)
+    client = _client(model, monkeypatch, tmp_path)
+    card = _ask(client)
+    env = _pick(client, card["clarify"], "r1")
+    assert env["text"] == "This choice did not work out: Most units."
+    assert not env.get("clarify") and env["rows"] == []

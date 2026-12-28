@@ -317,6 +317,295 @@ test.describe("R1-UI-CLARIFY-01", () => {
   });
 });
 
+const YES = "Yes — exclude returned lots";
+const NO = "No — show top 5 without excluding";
+const EXCLUDE = envelope({
+  answer_id: "ans_exclude",
+  text: "Some lots were returned. Leave them out of the ranking?",
+  suggestions: [YES, NO],
+});
+
+test.describe("NO-DEAD-END-01 Part B", () => {
+  test("a leave-out card waits a minute and asks nothing by itself", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.clock.install();
+    const seen = await install(page, [() => EXCLUDE, () => SERVED]);
+    await page.goto("/");
+    await expect(page.getByText("Connected")).toBeVisible();
+    await page.getByPlaceholder(/Ask about your data/i).fill("Top lots by value");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    const yes = page.getByRole("button", { name: YES, exact: true });
+    const no = page.getByRole("button", { name: NO, exact: true });
+    await expect(yes).toBeVisible();
+    await expect(no).toBeVisible();
+    await page.clock.runFor(60_000);
+    expect(seen).toHaveLength(1);
+    await expect(page.getByText(/cancels automatically/i)).toHaveCount(0);
+    await expect(page.getByText(/\((auto|\d+s)\)/)).toHaveCount(0);
+    await expect(yes).toHaveText(YES);
+    // The same weight: neither button is drawn as the default.
+    expect(await yes.getAttribute("class")).toBe(await no.getAttribute("class"));
+    await yes.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Reading served").first()).toBeVisible();
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toMatchObject({ _route: "ask", question: YES });
+  });
+});
+
+// Part C: invented tables. Each gets a plain starter, "What is in <label>, and what stands out?".
+const MAP = {
+  tables: ["press_lots", "press_machines", "press_shifts", "press_orders"].map((name, i) => ({
+    name,
+    label: name,
+    rows: 400 - i * 100,
+    columns: [{ name: "code", type: "VARCHAR", key: true }],
+    definitions: false,
+  })),
+  links: [],
+  terms: [],
+  spellings: [],
+};
+const ASK_LOTS = "What is in lots, and what stands out?";
+const REFUSED = envelope({
+  answer_id: "ans_refused",
+  text:
+    "I could not find an answer I can stand behind, so I did not give a figure. " +
+    "Try asking again in other words, naming what to measure and any filter you want.",
+});
+
+async function nextAfterRefusal(page: Page, on: boolean, map: "ok" | "fails" = "ok") {
+  await page.route("**/api/v1/features", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ next_after_refusal: on }),
+    }),
+  );
+  await page.route("**/api/v1/context/map**", (route) =>
+    map === "ok"
+      ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(MAP) })
+      : route.fulfill({ status: 404, contentType: "application/json", body: '{"detail":"Not Found"}' }),
+  );
+}
+
+async function askRefused(page: Page, question: string) {
+  await page.goto("/");
+  await page.getByPlaceholder(/Ask about your data/i).fill(question);
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByText("I could not find an answer", { exact: false }).first()).toBeVisible();
+}
+
+test.describe("NO-DEAD-END-01 Part C", () => {
+  test.describe.configure({ timeout: 60_000 });
+  test("a refusal offers up to three questions this Space can answer, not the one refused", async ({ page }) => {
+    const seen = await install(page, [() => REFUSED, () => SERVED]);
+    await nextAfterRefusal(page, true);
+    await askRefused(page, ASK_LOTS);
+    const line = page.getByTestId("ask-instead");
+    await expect(line).toBeVisible();
+    await expect(line.getByText("You can ask:", { exact: true })).toBeVisible();
+    const offered = line.getByRole("button");
+    await expect(offered).toHaveCount(3);
+    await expect(offered).toHaveText([
+      "What is in machines, and what stands out?",
+      "What is in shifts, and what stands out?",
+      "What is in orders, and what stands out?",
+    ]);
+    await expect(page.getByTestId("next-steps")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Create slides|Word report/ })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Crew/ })).toHaveCount(0);
+    await offered.first().focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Reading served").first()).toBeVisible();
+    expect(seen[1]).toMatchObject({ _route: "ask", question: "What is in machines, and what stands out?" });
+  });
+
+  for (const [why, text] of [
+    ["a missing right", "That data is not shared with this Space, so I did not give a figure. Ask the steward who manages this Space to grant it in Studio, then ask again."],
+    ["a busy AI service", "The AI service is busy, retry in 5 s. No figure was returned."],
+    ["an administrator's setup", "The model for this Space could not be loaded, so I did not give a figure. Ask your administrator to check the setup for this Space, then ask again."],
+  ]) {
+    test(`a refusal for ${why} keeps its own next step alone`, async ({ page }) => {
+      await install(page, [() => envelope({ text })]);
+      await nextAfterRefusal(page, true);
+      await page.goto("/");
+      await expect(page.getByText("Connected")).toBeVisible();
+      await page.getByPlaceholder(/Ask about your data/i).fill("Scrap by shift");
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      await expect(page.getByText(text).first()).toBeVisible();
+      await expect(page.getByTestId("ask-instead")).toHaveCount(0);
+    });
+  }
+
+  test("no table list, or the flag off: no line and no empty box", async ({ page }) => {
+    await install(page, [() => REFUSED]);
+    await nextAfterRefusal(page, true, "fails");
+    await askRefused(page, "Scrap by shift");
+    await expect(page.getByTestId("ask-instead")).toHaveCount(0);
+    await expect(page.getByText("You can ask:")).toHaveCount(0);
+
+    await install(page, [() => REFUSED]);
+    await nextAfterRefusal(page, false);
+    await askRefused(page, "Scrap by shift");
+    await expect(page.getByTestId("ask-instead")).toHaveCount(0);
+  });
+
+  test("a choice card keeps the card and adds no line", async ({ page }) => {
+    await install(page, [() => CLARIFY]);
+    await nextAfterRefusal(page, true);
+    await page.goto("/");
+    await page.getByPlaceholder(/Ask about your data/i).fill("How are sales");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByTestId("clarify-card")).toBeVisible();
+    await expect(page.getByTestId("ask-instead")).toHaveCount(0);
+  });
+
+  for (const width of [390, 1440]) {
+    test(`the line fits at ${width} px and a tap target is big enough`, async ({ page }) => {
+      // The answer glides in: measure it at rest.
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.setViewportSize({ width, height: 900 });
+      await install(page, [() => REFUSED]);
+      await nextAfterRefusal(page, true);
+      await askRefused(page, "Scrap by shift");
+      const first = page.getByTestId("ask-instead").getByRole("button").first();
+      await expect(first).toBeVisible();
+      const box = await first.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(width < 1024 ? 43.5 : 37.5);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    });
+  }
+});
+
+// NO-DEAD-END-01 repair: invented choices, as the plain path writes them.
+const LIMIT_LINE = "The AI chose this limit: 5%. Your data sets none.";
+const ASKS = envelope({
+  answer_id: "ans_asks",
+  text: "Too much by which measure?",
+  abstain_reason: "two_readings",
+  assumptions: ["two_readings"],
+  clarify: {
+    clarify_id: "c_scrap",
+    question: "Too much by which measure?",
+    readings: [
+      { reading_id: "r1", label: "Any scrap at all on PRS-03" },
+      { reading_id: "r2", label: "More than 5% of the pieces scrapped", uses: LIMIT_LINE },
+    ],
+  },
+});
+const PICK_FAILED = envelope({
+  answer_id: "ans_pick_failed",
+  text: "This choice did not work out: More than 5% of the pieces scrapped.",
+  abstain_reason: "two_readings",
+  assumptions: ["two_readings", "pick_refused"],
+  clarify: {
+    clarify_id: "c_again",
+    question: "This choice did not work out: More than 5% of the pieces scrapped.",
+    readings: [{ reading_id: "r1", label: "Any scrap at all on PRS-03" }],
+  },
+});
+
+test.describe("NO-DEAD-END-01 repair: the card and the line", () => {
+  test.describe.configure({ timeout: 60_000 });
+  for (const width of [390, 1440]) {
+    test(`a card that asks reads 'Which do you mean?' and names the chosen limit at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await install(page, [() => ASKS]);
+      await page.goto("/");
+      await page.getByPlaceholder(/Ask about your data/i).fill("Is the press line scrapping too much?");
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      const card = page.getByTestId("clarify-card");
+      await expect(card).toBeVisible();
+      await expect(card.getByRole("heading", { name: "Which do you mean?" })).toBeVisible();
+      await expect(page.getByText("one question first").first()).toBeVisible();
+      await expect(page.getByText("no answer — on purpose")).toHaveCount(0);
+      await expect(page.getByTestId("clarify-uses-r2")).toHaveText(LIMIT_LINE);
+      await expect(page.getByTestId("clarify-uses-r1")).toHaveCount(0);
+      await expect(page.getByText("Pick a table in Library")).toHaveCount(0);
+      await expect(page.getByText("Ask about this table")).toHaveCount(0);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("no line of questions under Access denied", async ({ page }) => {
+    await install(page, [
+      () =>
+        envelope({
+          text: "Access denied: you do not have permission to query the press source.",
+          abstain_reason: "source_permission_denied",
+          assumptions: ["source_permission_denied:src_press"],
+        }),
+    ]);
+    await nextAfterRefusal(page, true);
+    await page.goto("/");
+    await page.getByPlaceholder(/Ask about your data/i).fill("Scrap by shift");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByText("Access denied", { exact: false }).first()).toBeVisible();
+    await expect(page.getByTestId("ask-instead")).toHaveCount(0);
+  });
+
+  test("a question already refused in this chat is never offered", async ({ page }) => {
+    await install(page, [() => REFUSED]);
+    await nextAfterRefusal(page, true);
+    await askRefused(page, "What is in machines, and what stands out?");
+    await page.getByPlaceholder(/Ask about your data/i).fill(ASK_LOTS);
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    const line = page.getByTestId("ask-instead");
+    await expect(line.getByRole("button")).toHaveText([
+      "What is in shifts, and what stands out?",
+      "What is in orders, and what stands out?",
+    ]);
+  });
+
+  test("a pick that did not work out says so, shows the other choice and a line", async ({ page }) => {
+    const seen = await install(page, [() => ASKS, () => PICK_FAILED]);
+    await nextAfterRefusal(page, true);
+    await page.goto("/");
+    await page.getByPlaceholder(/Ask about your data/i).fill("Is the press line scrapping too much?");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await page.getByRole("button", { name: /More than 5% of the pieces/ }).click();
+    await expect(page.getByText("This choice did not work out", { exact: false }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Any scrap at all on PRS-03" })).toBeVisible();
+    await expect(page.getByTestId("ask-instead")).toBeVisible();
+    expect(seen[1]).toMatchObject({ _route: "pick", reading_id: "r2" });
+  });
+
+  test("at 390 px every question stands one below the other, nothing cut off", async ({ page }) => {
+    // The answer glides in: measure it at rest.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 900 });
+    await install(page, [() => REFUSED]);
+    await nextAfterRefusal(page, true);
+    await askRefused(page, "Scrap by shift");
+    const offered = page.getByTestId("ask-instead").getByRole("button");
+    await expect(offered).toHaveCount(3);
+    // Read in one go: the page may still be scrolling to the answer.
+    const boxes = await offered.evaluateAll((buttons) =>
+      buttons.map((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { x, y, width, height, clipped: el.scrollWidth > el.clientWidth + 1 };
+      }),
+    );
+    for (const box of boxes) {
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      // The whole question is drawn: its text is not clipped inside the button.
+      expect(box.clipped).toBe(false);
+    }
+    for (let i = 1; i < boxes.length; i += 1) {
+      expect(boxes[i].y).toBeGreaterThanOrEqual(boxes[i - 1].y + boxes[i - 1].height - 1);
+      expect(Math.abs(boxes[i].x - boxes[0].x)).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
 test.describe("R1-UI-CLARIFY-01 phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

@@ -14,6 +14,7 @@ import {
   serverSpaceIds,
   switchableSpaces,
 } from "@/components/studio/abstainReason";
+import { choiceNote, ONE_CHOICE_NOTE, plainShownReason } from "@/lib/reasonCopy";
 import type { AnswerEnvelope, ClarifyBlock } from "@/lib/types";
 
 const BLOCK: ClarifyBlock = {
@@ -285,5 +286,34 @@ describe("Chat and Studio flag off", () => {
     expect(html).not.toContain("clarify-card");
     expect(html).not.toContain("access-card");
     expect(html).not.toContain("Ask the steward for access");
+  });
+});
+
+describe("NO-DEAD-END-01: the words on a card that asks", () => {
+  const card = (readings: ClarifyBlock["readings"]) =>
+    base({
+      text: "Too much by which measure?",
+      abstain_reason: "two_readings",
+      assumptions: ["two_readings"],
+      clarify: { ...BLOCK, question: "Too much by which measure?", readings },
+    });
+  it("heads the card 'Which do you mean?' and badges it 'one question first'", () => {
+    const html = message(card(BLOCK.readings));
+    expect(html).toContain("Which do you mean?");
+    expect(html).not.toContain(">Clarify<");
+    expect(html).toContain("one question first");
+    expect(html).not.toContain("no answer — on purpose");
+  });
+  it("says 'until you choose' of one choice when one is left", () => {
+    expect(choiceNote(plainShownReason("two_readings"), 2)).toContain("Two readings");
+    expect(choiceNote(plainShownReason("two_readings"), 1)).toBe(ONE_CHOICE_NOTE);
+    const one = message(card(BLOCK.readings.slice(0, 1)));
+    expect(one).not.toContain("Two readings of this question both fit");
+  });
+  it("keeps 'no answer — on purpose' on a refusal that asks nothing", () => {
+    expect(message(base())).toContain("no answer — on purpose");
+  });
+  it("says it found no safe way, not that no query was produced", () => {
+    expect(plainShownReason("no_sql")).toBe("I found no safe way to work this out, so no figure was given.");
   });
 });

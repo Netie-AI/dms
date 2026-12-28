@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AnswerEnvelope } from "@/lib/types";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerMessage } from "@/components/AnswerMessage";
 import { CreatePanel, type CreateKind } from "@/components/CreatePanel";
@@ -7,7 +8,7 @@ import { ComposerMenu } from "@/components/slides/ComposerMenu";
 import { StepGlyph } from "@/components/slides/glyphs";
 import { NextSteps } from "@/components/slides/NextSteps";
 import { SlidesStudio, type SlideSeed } from "@/components/slides/SlidesStudio";
-import { isAbstain } from "@/components/studio/abstainReason";
+import { isAbstain, readAccess, readClarify } from "@/components/studio/abstainReason";
 import { ResultView } from "@/components/studio/ResultView";
 import { ScopeChip } from "@/components/ScopeChip";
 import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
@@ -15,7 +16,7 @@ import { SourcesOpenButton } from "@/components/SourcePanel";
 import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppContext";
 import { fetchContextMap } from "@/lib/contextLens";
 import { useFeature } from "@/lib/features";
-import { starters, type Starter } from "@/lib/nextSteps";
+import { askInstead, pickFailed, starters, type Starter } from "@/lib/nextSteps";
 import { useIsLg, useIsNarrowPhone } from "@/lib/viewport";
 import "@/components/slides/slides.css";
 
@@ -27,6 +28,11 @@ function askedBefore(messages: ChatMessage[], index: number): string {
   return "";
 }
 
+/** NO-DEAD-END-01: every question this chat already asked and was refused. */
+function refusedBefore(messages: ChatMessage[]): string[] {
+  return messages.flatMap((m, i) => (m.role === "assistant" && isAbstain(m.envelope) ? [askedBefore(messages, i)] : []));
+}
+
 /** The answers of this chat that a deck can be made of: a figure was given and its query is known. */
 function slideSeeds(messages: ChatMessage[], space: string | null): SlideSeed[] {
   return messages
@@ -35,6 +41,23 @@ function slideSeeds(messages: ChatMessage[], space: string | null): SlideSeed[] 
       : null))
     .filter((x): x is SlideSeed => x !== null)
     .slice(-12);
+}
+
+/** NO-DEAD-END-01: under a refusal, questions this Space can answer. Nothing when there are none. */
+function AskInstead({ questions, onAsk }: { questions: string[]; onAsk: (q: string) => void }) {
+  if (!questions.length) return null;
+  return (
+    <section className="steps steps--stack" aria-labelledby="ask-instead-lead" data-testid="ask-instead">
+      <p id="ask-instead-lead" className="text-sm text-[var(--color-ink-muted)]">You can ask:</p>
+      <div className="steps__row">
+        {questions.map((q) => (
+          <button key={q} type="button" className="step step--ask" onClick={() => onAsk(q)}>
+            <StepGlyph name="ask" /> {q}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 export function ChatPage() {
@@ -75,6 +98,11 @@ export function ChatPage() {
   const slidesOn = useFeature("slides");
   const mapOn = useFeature("context_lens");
   const businessOn = useFeature("business_view");
+  const nextOn = useFeature("next_after_refusal");
+  // NO-DEAD-END-01: a pick on the last card shows its answer in place; the line follows that answer.
+  const [picked, setPicked] = useState<{ id: string; envelope: AnswerEnvelope } | null>(null);
+  const lastId = messages.length ? messages[messages.length - 1].id : "";
+  const shownAnswer = picked && picked.id === lastId ? picked.envelope : latestAnswer;
   const spaceId = activeSpace?.id ?? null;
   const seeds = slideSeeds(messages, spaceId);
   const makeSlides = (business = false) => {
@@ -83,11 +111,11 @@ export function ChatPage() {
   // What a new chat offers comes from the tables of this Space, so it is never a question they cannot answer.
   useEffect(() => {
     setStarts([]);
-    if (!mapOn || !spaceId) return;
+    if (!(mapOn || nextOn) || !spaceId) return;
     const ctrl = new AbortController();
     fetchContextMap(spaceId, ctrl.signal).then((m) => setStarts(starters(m.tables))).catch(() => undefined);
     return () => ctrl.abort();
-  }, [mapOn, spaceId]);
+  }, [mapOn, nextOn, spaceId]);
   const closeCreate = useCallback(() => setCreateKind(null), []);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -345,6 +373,7 @@ export function ChatPage() {
                     envelope={m.envelope}
                     question={askedBefore(messages, index)}
                     seeds={seedsFromMessages(messages)}
+                    onFollow={(next) => setPicked({ id: m.id, envelope: next })}
                   />
                 </div>
               ),
@@ -370,6 +399,16 @@ export function ChatPage() {
                   const last = seeds.at(-1);
                   if (spaceId && last) setStudio({ seeds: [last], business: false });
                 }}
+              />
+            )}
+            {nextOn && shownAnswer && !asking && isAbstain(shownAnswer) && (
+              <AskInstead
+                questions={
+                  (readClarify(shownAnswer) && !pickFailed(shownAnswer)) || readAccess(shownAnswer)
+                    ? []
+                    : askInstead(shownAnswer, refusedBefore(messages), starts)
+                }
+                onAsk={(q) => void ask(q)}
               />
             )}
             <div ref={bottomRef} />

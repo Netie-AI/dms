@@ -35,6 +35,7 @@ export const REASON_COPY: Record<string, string> = {
   definition_mismatch:
     "The query does not match the approved definition, so no figure was given until you confirm it.",
   demo_scope: "That question is outside the demo data, so no figure was given.",
+  empty_result: "No rows pass this, so no figure was given.",
   empty_result_unverified:
     "The query returned nothing, and that empty result is not verified, so no figure was given.",
   envelope_demoted: "The result could not be certified, so no figure was given.",
@@ -96,7 +97,7 @@ export const REASON_COPY: Record<string, string> = {
   no_path: "No join connects that question to the data, so no figure was given.",
   no_plan: "No plan was produced for that question, so no figure was given.",
   no_space: "No Space was selected, so no figure was given.",
-  no_sql: "No query was produced for that question, so no figure was given.",
+  no_sql: "I found no safe way to work this out, so no figure was given.",
   not_in_data: "The data does not contain what the question asks for, so no figure was given.",
   not_in_ontology:
     "That item is not in the approved model for this Space, so no figure was given until you confirm it.",
@@ -109,6 +110,7 @@ export const REASON_COPY: Record<string, string> = {
   path_not_allowed: "That path is not allowed, so no figure was given.",
   pii: "That asks for personal data, so no figure was given.",
   pick_kind_unknown: "That choice is not one this card offers, so nothing was run.",
+  pick_refused: "This choice did not work out, so no figure was given.",
   pick_rewrite_failed: "Your choice could not be applied to this question, so no figure was given.",
   pick_rewrite_rejected:
     "Your choice produced a query that did not pass the checks, so no figure was given.",
@@ -279,6 +281,13 @@ export function visibleReason(text: string | undefined, code: string | undefined
   const prose = (text ?? "").trim();
   if (prose && !isBareCode(prose)) return replaceBadgeTokens(prose);
   return plainShownReason(prose || (code ?? ""));
+}
+
+/** NO-DEAD-END-01: with one choice left, "until you choose" speaks of that one choice. */
+export const ONE_CHOICE_NOTE = "No figure was given until you choose the reading below.";
+
+export function choiceNote(note: string, choices: number): string {
+  return choices === 1 && /until you choose\.$/.test(note) ? ONE_CHOICE_NOTE : note;
 }
 
 export function badgeSentence(kind: string): string {

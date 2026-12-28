@@ -171,7 +171,7 @@ export function ActionCardView({
 
 /**
  * A pending governed action. Apply and Decline both need an approval
- * reference; a firedRef guard (as AnswerMessage's confirmFired) stops a
+ * reference; a firedRef guard stops a
  * double click from sending the token twice. A definite refusal re-arms the
  * guard so the steward can retry the same token after, say, a ledger outage.
  * An unknown outcome does not: the card locks and asks the parent to refresh

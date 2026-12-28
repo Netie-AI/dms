@@ -5,8 +5,8 @@ import { SimpleChart } from "@/components/SimpleChart";
 import { copyText } from "@/lib/copilotPrompts";
 import { postAskConfirm } from "@/lib/api";
 import { splitInsights } from "@/lib/splitInsights";
-import { plainShownReason, visibleReason } from "@/lib/reasonCopy";
-import { isAbstain, namedAbstainReason, type AbstainFields } from "./abstainReason";
+import { visibleReason } from "@/lib/reasonCopy";
+import { isAbstain, shownAbstainReason, type AbstainFields } from "./abstainReason";
 import { AskStages, type AskStageEvent } from "./AskStages";
 import { chartFromRows } from "./chartShape";
 import {
@@ -212,7 +212,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
             No answer
           </p>
           <p data-testid="studio-abstain-reason" className="mt-2 text-sm font-medium text-[var(--color-ink)]">
-            {plainShownReason(namedAbstainReason(shown))}
+            {shownAbstainReason(shown)}
           </p>
         </div>
       ) : null}

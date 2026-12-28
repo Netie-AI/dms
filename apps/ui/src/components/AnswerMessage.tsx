@@ -8,10 +8,10 @@ import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import {
   isAbstain,
-  namedAbstainReason,
   readAccess,
   readClarify,
   serverSpaceIds,
+  shownAbstainReason,
   switchableSpaces,
 } from "@/components/studio/abstainReason";
 import { CreateDocsPanel, seedFromEnvelope, type CreateDocsSeed } from "@/components/studio/CreateDocsPanel";
@@ -41,7 +41,7 @@ import {
   rowsToCsv,
   xlsxDownloadName,
 } from "@/lib/rowsToCsv";
-import { plainReceiptWhy, plainShownReason, visibleReason } from "@/lib/reasonCopy";
+import { plainReceiptWhy, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
 import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
@@ -223,10 +223,13 @@ export function AnswerMessage({
   envelope,
   question,
   seeds,
+  onFollow,
 }: {
   envelope: AnswerEnvelope;
   question?: string;
   seeds?: CreateDocsSeed[];
+  /** NO-DEAD-END-01: the answer a pick on this card came back with. */
+  onFollow?: (next: AnswerEnvelope) => void;
 }) {
   const {
     selectValue,
@@ -261,10 +264,8 @@ export function AnswerMessage({
   const [biFocus, setBiFocus] = useState<BiTarget | null>(null);
   const [biNote, setBiNote] = useState<string | null>(null);
   const [checkNote, setCheckNote] = useState<string | null>(null);
-  const [confirmLeft, setConfirmLeft] = useState<number | null>(null);
   const [cardBusy, setCardBusy] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
-  const confirmFired = useRef(false);
   useEffect(() => {
     setFollow(null);
     setConfirmError(null);
@@ -293,30 +294,6 @@ export function AnswerMessage({
   const yesChip = chipSuggestions.find((q) => EXCLUSION_YES_RE.test(q));
   const noChip = chipSuggestions.find((q) => EXCLUSION_NO_RE.test(q));
   const isExclusionConfirm = Boolean(yesChip && noChip && envelope.badge === "ABSTAIN");
-
-  useEffect(() => {
-    confirmFired.current = false;
-    if (!isExclusionConfirm || !noChip) {
-      setConfirmLeft(null);
-      return;
-    }
-    setConfirmLeft(5);
-    const tick = window.setInterval(() => {
-      setConfirmLeft((n) => {
-        if (n == null) return n;
-        if (n <= 1) {
-          window.clearInterval(tick);
-          if (!confirmFired.current) {
-            confirmFired.current = true;
-            void ask(resolveExclusionNoChip(noChip));
-          }
-          return 0;
-        }
-        return n - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(tick);
-  }, [ask, envelope.answer_id, isExclusionConfirm, noChip]);
 
   async function rowsForExport(): Promise<Record<string, unknown>[]> {
     let exportRows = drillRows ?? rows;
@@ -439,7 +416,7 @@ export function AnswerMessage({
   const access = readAccess(envelope);
   // One sentence is shown once: the clarify card's question, else the answer text, else the note.
   const asked = clarify?.question.trim();
-  const note = plainShownReason(namedAbstainReason(envelope));
+  const note = shownAbstainReason(envelope);
   const noteRepeats = note === asked || note === prose.trim();
 
   async function pickReading(reading: ClarifyReading) {
@@ -455,6 +432,7 @@ export function AnswerMessage({
         }),
       );
       setFollow(next);
+      onFollow?.(next);
     } catch {
       setCardError("The reading did not run.");
     } finally {
@@ -486,7 +464,7 @@ export function AnswerMessage({
   }
 
   if (follow) {
-    return <AnswerMessage envelope={follow} question={question} seeds={seeds} />;
+    return <AnswerMessage envelope={follow} question={question} seeds={seeds} onFollow={onFollow} />;
   }
 
   if (envelope.sell_profile === true) {
@@ -527,7 +505,7 @@ export function AnswerMessage({
       title="What does this badge mean?"
       className="inline-flex cursor-pointer items-center"
     >
-      <Badge kind={envelope.badge} />
+      <Badge kind={envelope.badge} asks={Boolean(clarify)} />
     </button>
     {envelope.confidence?.label ? (
       <ConfidenceBadge
@@ -901,39 +879,25 @@ export function AnswerMessage({
         )}
         <ul className="mt-2 flex flex-wrap gap-1.5">
           {chipSuggestions.slice(0, 4).map((q) => {
-            const isYes = EXCLUSION_YES_RE.test(q);
             const isNo = EXCLUSION_NO_RE.test(q);
+            // NO-DEAD-END-01: the card waits. Nothing runs without a press, and Yes and No
+            // carry the same weight.
             return (
               <li key={q}>
                 <button
                   type="button"
-                  onClick={() => {
-                    confirmFired.current = true;
-                    setConfirmLeft(null);
-                    void ask(isNo ? resolveExclusionNoChip(q) : q);
-                  }}
-                  className={
-                    isYes
-                      ? "border border-[var(--color-accent)] bg-[var(--color-accent-soft)] px-2.5 py-1.5 text-sm font-semibold text-[var(--color-accent)]"
-                      : "border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-left text-sm hover:border-[var(--color-accent)]"
-                  }
+                  onClick={() => void ask(isNo ? resolveExclusionNoChip(q) : q)}
+                  className="border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-2.5 py-1.5 text-left text-sm hover:border-[var(--color-accent)]"
                 >
-                  {isYes && confirmLeft != null && confirmLeft > 0
-                    ? `${q} (${confirmLeft}s)`
-                    : isNo && confirmLeft === 0
-                      ? `${q} (auto)`
-                      : q}
+                  {q}
                 </button>
               </li>
             );
           })}
         </ul>
-        {isExclusionConfirm && confirmLeft != null && confirmLeft > 0 && (
-          <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
-            Yes cancels automatically in {confirmLeft}s — then the unfiltered top ranking runs.
-          </p>
-        )}
-        <p className="mt-2 flex flex-wrap gap-3 text-sm">
+        {/* NO-DEAD-END-01: the "table" links only where the answer names a table it meant. */}
+        {(productMode !== "cream" || (envelope.grounded_tables?.length ?? 0) > 0) && (
+        <p className="mt-2 flex flex-wrap gap-3 text-sm" data-testid="abstain-table-links">
           <Link
             to={ceoSafeHref(productMode, "/ontology")}
             className="tap-pad text-[var(--color-accent)] hover:underline"
@@ -947,6 +911,7 @@ export function AnswerMessage({
             {productMode === "cream" ? "Ask about this table" : "Attach the missing source"}
           </Link>
         </p>
+        )}
       </div>
     )}
     </>

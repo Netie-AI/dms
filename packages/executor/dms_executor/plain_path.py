@@ -59,6 +59,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -259,8 +261,17 @@ _PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default
 _LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
 
 
+#: The other readings of the card a reading was picked from: (text, statement, second line).
+_OTHERS: ContextVar[tuple[tuple[str, str, str], ...]] = ContextVar("plain_others", default=())
+
+
 @contextmanager
-def picked_reading(reading: str, sql: str, leaves_out: bool = False) -> Iterator[None]:
+def picked_reading(
+    reading: str,
+    sql: str,
+    leaves_out: bool = False,
+    others: Sequence[tuple[str, str, str]] = (),
+) -> Iterator[None]:
     """Ask the question again as the picked reading, running its statement first.
 
     The question keeps its own words, so no check reads the reading's text as a
@@ -269,9 +280,11 @@ def picked_reading(reading: str, sql: str, leaves_out: bool = False) -> Iterator
     """
     token = _PICKED.set((reading, sql))
     told = _LEAVES_OUT.set(leaves_out)
+    rest = _OTHERS.set(tuple(others))
     try:
         yield
     finally:
+        _OTHERS.reset(rest)
         _LEAVES_OUT.reset(told)
         _PICKED.reset(token)
 
@@ -406,7 +419,12 @@ def run_plain(
                 state.messages.append(_tool_result(call, payload, is_error))
                 if is_error:
                     _note_refusal(state, payload)
-        if not remembered_rows and not state.stopped_ungranted:
+        if chosen and remembered and not remembered_rows and not state.stopped_ungranted:
+            # NO-DEAD-END-01 point 4: no other statement is ever served as the picked
+            # choice, and the model is not asked again. No rows is an answer; a refusal
+            # shows the other choices again.
+            state.pick_outcome = "refused" if _is_refusal(payload) else "empty"
+        elif not remembered_rows and not state.stopped_ungranted:
             # Stored SQL that did not return rows is not replayed. The model
             # writes a new statement. identical_sql still stops a repeat.
             state.failed = ""
@@ -1341,6 +1359,13 @@ class _Loop:
         #: the reading a person picked, and why a question ended without an answer
         self.picked = ""
         self.reading_sql_told = False
+        #: told once that fewer than two readings were left to offer
+        self.readings_told = False
+        #: "empty" or "refused" when the picked statement gave no rows
+        self.pick_outcome = ""
+        #: the card made before that one extra call, and whether the call was spent
+        self.card_before: dict[str, Any] | None = None
+        self.extra_spent = False
         self.last_gate = ""
         self.model_error = ""
         # What the model declared about its result (answer_declared).
@@ -1417,7 +1442,28 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=model_call_s())
+        before = state.card_before
+        if before is not None and state.extra_spent:
+            state.asked = state.asked or before
+            break
+        if before is not None:
+            state.extra_spent = True
+            # NO-DEAD-END-01 point 5: one call that may only improve the card. Failed, late,
+            # or anything but a question back: the card already made is shown.
+            left = _turn_left_s()
+            wait = model_call_s() if left is None else max(1.0, min(model_call_s(), left - 2))
+            try:
+                reply = chat(state.messages, tools=tools, timeout=wait)
+            except Exception:  # noqa: BLE001 - the card already made stands
+                state.asked = before
+                break
+            calls = _tool_calls(reply)
+            late = (_turn_left_s() or 1.0) <= 0
+            if late or not any(call["name"] == "ask_person" for call in calls):
+                state.asked = before
+                break
+        else:
+            reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
@@ -1467,6 +1513,29 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
     return cost
 
 
+#: The extra call for a card is never made with less of the turn left than this.
+EXTRA_CALL_MIN_LEFT_S = 20.0
+
+
+def _turn_left_s() -> float | None:
+    """Seconds left on this turn, from the serving deadline or the ask clock. None: no clock."""
+    from cortex_client.ask_clock import current_clock
+
+    from dms_executor.lake_registry import serving_time_left_s
+
+    lefts = [serving_time_left_s()]
+    clock = current_clock()
+    if clock is not None and clock.deadline is not None:
+        lefts.append(clock.deadline - time.monotonic())
+    known = [left for left in lefts if left is not None]
+    return min(known) if known else None
+
+
+def _time_for_one_more() -> bool:
+    left = _turn_left_s()
+    return left is None or left >= EXTRA_CALL_MIN_LEFT_S
+
+
 def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     name = call["name"]
     args = call["args"]
@@ -1497,7 +1566,36 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
                 True,
                 False,
             )
+        several = asked["why"] == "several_readings"
+        if (
+            several
+            and asked["dropped"]
+            and len(asked["readings"]) < 2
+            and not state.readings_told
+            and state.tool_turns < MAX_TOOL_TURNS
+            and _time_for_one_more()
+        ):
+            # A reading fell away for its number: the model hears once which one. Its answer
+            # may only improve this card, so the card stays ready (NO-DEAD-END-01 point 5).
+            state.readings_told = state.repeat_ok = True
+            state.card_before = asked
+            body = {
+                "error": "readings_fell_away",
+                "readings": asked["dropped"],
+                "next": "Offer two or more readings, each with its statement. A reading may "
+                "name a number only when the question or its own statement holds it. Call "
+                "ask_person again, or run_sql when only one reading is honest.",
+            }
+            state.last_gate = "readings_fell_away"
+            return json.dumps(body), True, False
         refused = _check_readings(state, asked)
+        before = state.card_before
+        if before is not None:
+            # The one extra call is spent: its card is shown only when it offers more.
+            if len(asked["readings"]) <= len(before["readings"]):
+                asked = before
+            state.asked = asked
+            return json.dumps({"asked": True}), False, True
         if refused and not state.reading_sql_told and state.tool_turns < MAX_TOOL_TURNS:
             state.reading_sql_told = state.repeat_ok = True
             body = {
@@ -1540,29 +1638,337 @@ def _figures_said(text: str) -> set[str]:
     return {f.lower() for f in _FIGURE_WORDS.findall(text)}
 
 
+#: A number as written: a currency sign before it, and a percent sign or a unit after it.
+_AMOUNT = re.compile(r"(?<![A-Za-z0-9_.])([$€£¥]?)(\d+(?:[.,]\d+)*)(\s*%|[^\W\d_]+)?")
+#: Chinese in a choice, picked as dms_core.deck_design picks the language of a deck.
+_CJK = re.compile(r"[㐀-鿿]")
+
+
+def _amount(digits: str) -> Decimal | None:
+    """The value of a number as written. One with two dots (28.12.2026) has none."""
+    try:
+        return Decimal(digits.replace(",", ""))
+    except ArithmeticError:
+        return None
+
+
+@dataclass(frozen=True)
+class _Compared:
+    """A number a statement compares the data with.
+
+    ``share``: a factor of the data side (``scrap > 0.05 * pieces``), held only as a percent.
+    ``limit``: the model chose it as a limit (above, below, between, an interval, the first N
+    rows of an order), not as a value to match. ``unit``: an interval, so the word after
+    the number in the choice is its unit.
+    """
+
+    value: Decimal
+    share: bool = False
+    limit: bool = False
+    unit: bool = False
+
+
+@dataclass
+class _Holds:
+    """What a statement vouches for: the numbers it compares the data with, and the whole
+    text values (a code, a date) it compares the data with."""
+
+    compared: list[_Compared] = field(default_factory=list)
+    names: set[str] = field(default_factory=set)
+
+    def add(self, other: _Holds) -> None:
+        self.compared += other.compared
+        self.names |= other.names
+
+
+def _from_data(node: Any) -> bool:
+    """The side of a comparison is a column, or worked out from columns or rows."""
+    from sqlglot import exp
+
+    return node is not None and node.find(exp.Column, exp.AggFunc) is not None
+
+
+def _in_condition(node: Any) -> bool:
+    """The comparison decides which rows count: WHERE, HAVING, ON, QUALIFY or a CASE condition."""
+    from sqlglot import exp
+
+    child, parent = node, node.parent
+    while parent is not None:
+        if isinstance(parent, (exp.Where, exp.Having, exp.Qualify)):
+            return True
+        if isinstance(parent, exp.Join):
+            return child is parent.args.get("on")
+        if isinstance(parent, exp.If):
+            return child is parent.this
+        if isinstance(parent, (exp.Select, exp.Subquery, exp.Union)):
+            return False
+        child, parent = parent, parent.parent
+    return False
+
+
+def _date_side(state: _Loop, side: Any) -> bool:
+    """The data side is a date, a part of one, or a yes/no column: no limit was chosen there."""
+    from sqlglot import exp
+
+    parts = (exp.Extract, exp.Year, exp.Month, exp.Day, exp.Quarter, exp.Week, exp.DateTrunc)
+    if side.find(*parts) is not None:
+        return True
+    kinds: dict[str, str] = {}
+    for info in (state.mapped.get("tables") or {}).values():
+        for col in info.get("columns") or []:
+            kinds[str(col.get("name") or "").lower()] = str(col.get("type") or "").upper()
+    for col in side.find_all(exp.Column):
+        kind = kinds.get(col.name.lower(), "")
+        if any(word in kind for word in ("DATE", "TIME", "BOOL")):
+            return True
+    return False
+
+
+def _fixed(side: Any, holds: _Holds, *, limit: bool) -> None:
+    """Read the fixed side of a comparison with the data."""
+    from sqlglot import exp
+
+    for text in side.find_all(exp.Literal):
+        if text.is_string and not isinstance(text.parent, exp.Interval):
+            holds.names.add(str(text.this).strip().lower())
+    for interval in side.find_all(exp.Interval):
+        value = _amount(str(interval.this.name if interval.this else ""))
+        if value is not None:
+            holds.compared.append(_Compared(value, limit=True, unit=True))
+    node, sign = side, ""
+    while isinstance(node, (exp.Paren, exp.Cast, exp.Neg)):
+        if isinstance(node, exp.Neg):
+            sign = "" if sign else "-"
+        node = node.this
+    if isinstance(node, exp.Literal) and not node.is_string:
+        value = _amount(sign + str(node.this))
+        if value is not None:
+            holds.compared.append(_Compared(value, limit=limit))
+
+
+def _shares(side: Any, holds: _Holds) -> None:
+    """``0.05 * pieces`` on a side that is worked out from the data: 0.05 is a share."""
+    from sqlglot import exp
+
+    for product in side.find_all(exp.Mul):
+        up, inside = product.parent, False
+        while up is not None and up is not side.parent:
+            # ROUND(0.05 * x, 2) and the like: a factor inside a function is not a share.
+            inside = inside or (isinstance(up, exp.Func) and not isinstance(up, exp.AggFunc))
+            up = up.parent
+        if inside:
+            continue
+        pairs = ((product.this, product.expression), (product.expression, product.this))
+        for factor, other in pairs:
+            if isinstance(factor, exp.Literal) and not factor.is_string and _from_data(other):
+                value = _amount(str(factor.this))
+                if value is not None:
+                    holds.compared.append(_Compared(value, share=True, limit=True))
+
+
+def _statement_holds(state: _Loop, sql: str) -> _Holds:
+    """What a reading's statement compares the data with (sqlglot). A statement that does
+    not parse holds nothing."""
+    from sqlglot import exp, parse_one
+
+    holds = _Holds()
+    if not sql:
+        return holds
+    try:
+        mapped = getattr(state, "mapped", None) or {}
+        tree = parse_one(sql, read=str(mapped.get("dialect") or "") or None)
+    except Exception:  # noqa: BLE001 - an unreadable statement allows no number
+        return holds
+    if tree is None:
+        return holds
+    limits = (exp.GT, exp.GTE, exp.LT, exp.LTE)
+    for node in tree.find_all(*limits, exp.EQ, exp.NEQ, exp.Between, exp.In):
+        if not _in_condition(node):
+            continue
+        if isinstance(node, exp.Between):
+            if _from_data(node.this):
+                limit = not _date_side(state, node.this)
+                for side in (node.args.get("low"), node.args.get("high")):
+                    if side is not None and not _from_data(side):
+                        _fixed(side, holds, limit=limit)
+            continue
+        if isinstance(node, exp.In):
+            if _from_data(node.this):
+                for side in node.expressions:
+                    if not _from_data(side):
+                        _fixed(side, holds, limit=False)
+            continue
+        left, right = node.this, node.expression
+        for data, side in ((left, right), (right, left)):
+            if _from_data(data) and not _from_data(side):
+                chosen = isinstance(node, limits) and not _date_side(state, data)
+                _fixed(side, holds, limit=chosen)
+        if _from_data(left) and _from_data(right) and isinstance(node, limits):
+            _shares(left, holds)
+            _shares(right, holds)
+    for select in tree.find_all(exp.Select):
+        top = select.args.get("limit")
+        if top is not None and select.args.get("order") is not None:
+            count = top.expression
+            if isinstance(count, exp.Literal) and not count.is_string:
+                value = _amount(str(count.this))
+                if value is not None:
+                    holds.compared.append(_Compared(value, limit=True))
+    return holds
+
+
+def _vouched(m: re.Match[str], holds: _Holds) -> _Compared | None:
+    """The comparison that holds one number of a choice, if one does."""
+    value = _amount(m.group(2))
+    if value is None:
+        return None
+    percent = (m.group(3) or "").strip() == "%"
+    for said in holds.compared:
+        if (said.value == value and not said.share) or (percent and said.value == value / 100):
+            return said
+    return None
+
+
+def _named_away(text: str, holds: _Holds) -> str:
+    """The choice with every whole code or date its statement compares with taken out."""
+    rest = text
+    for name in sorted(holds.names, key=len, reverse=True):
+        if name:
+            pattern = rf"(?<![\w.-]){re.escape(name)}(?![\w-])"
+            rest = re.sub(pattern, lambda m: " " * len(m.group(0)), rest, flags=re.I)
+    return rest
+
+
+def _held(text: str, given: set[str], holds: _Holds) -> bool:
+    """Every figure in ``text`` is in the question, or compared with the data by the statement.
+
+    A number that cannot be read is held only when the question holds its figures.
+    """
+    rest = _named_away(text, holds)
+    for m in reversed(list(_AMOUNT.finditer(rest))):
+        if _vouched(m, holds) is not None:
+            rest = f"{rest[: m.start()]} {rest[m.end() :]}"
+    return _figures_said(rest) <= given
+
+
+#: The second line under a choice whose limit the model chose (NO-DEAD-END-01).
+_CHOSE = {
+    "en": ("The AI chose this limit: {}. Your data sets none.",
+           "The AI chose these limits: {}. Your data sets none.", ", ", " and "),
+    "zh": ("这个界限是 AI 选的：{}。你的数据没有设定界限。",
+           "这些界限是 AI 选的：{}。你的数据没有设定界限。", "、", "、"),
+    "ms": ("AI memilih had ini: {}. Data anda tidak menetapkan had.",
+           "AI memilih had-had ini: {}. Data anda tidak menetapkan had.", ", ", " dan "),
+}
+
+
+def _language(text: str, declared: str) -> str:
+    """zh when Chinese is a share of the choice (as dms_core.deck_design picks it), else the
+    language the model declared for its question back, else en."""
+    if len(_CJK.findall(text)) > len(text) * 0.15:
+        return "zh"
+    return declared if declared in _CHOSE else "en"
+
+
+def _suggested(text: str, given: set[str], holds: _Holds, declared: str = "") -> str:
+    """The limits the model chose for this choice, as the choice writes them.
+
+    ``given`` is the figures of the question, as ``_asked`` reads them for ``_held``. A
+    number whose figures are all there came from the person, not from the model.
+    """
+    said: list[str] = []
+    for m in _AMOUNT.finditer(_named_away(text, holds)):
+        found = _vouched(m, holds)
+        if found is None or not found.limit or found.value == 0:
+            continue
+        if _figures_said(m.group(2)) <= given:
+            continue
+        unit = m.group(3) or ""
+        if found.unit and not unit:
+            # An interval: the word after the number is its unit (30 days, 30 hari).
+            after = re.match(r"\s[^\W\d_]+", text[m.end() :])
+            unit = after.group(0) if after else ""
+        shown = f"{m.group(1)}{m.group(2)}{unit}"
+        if shown not in said:
+            said.append(shown)
+    if not said:
+        return ""
+    one, many, comma, last = _CHOSE[_language(text, declared)]
+    if len(said) == 1:
+        return one.format(said[0])
+    return many.format(comma.join(said[:-1]) + last + said[-1])
+
+
+def _refused(state: _Loop, sql: str, seen: dict[str, tuple[str, bool]]) -> bool:
+    """The statement is refused or not allowed by the run_sql checks. No rows is not a refusal."""
+    if sql not in seen:
+        seen[sql] = _dry_run(state, sql)
+    payload, is_error = seen[sql]
+    if not is_error:
+        return False
+    try:
+        return "error" in json.loads(payload)
+    except ValueError:
+        return True
+
+
 def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
-    """The model's question back. No query ran, so it may state no figure (E9)."""
+    """The model's question back. No query ran, so it may state no figure (E9).
+
+    A choice may name a number its own statement compares the data with (NO-DEAD-END-01).
+    A limit the model chose gets a second line that says so. The message may name a number
+    only the question or a shown choice holds; for "not in the data" only the question.
+    """
     why = "not_in_data" if str(args.get("why")) == "not_in_data" else "several_readings"
     given = _figures_said(state.question)
+    declared = str(args.get("language") or "").strip().lower()
 
-    def clean(text: Any) -> str:
-        said = " ".join(str(text or "").split())[:300]
-        return said if _figures_said(said) <= given else ""
+    def said(text: Any) -> str:
+        return " ".join(str(text or "").split())[:300]
 
-    readings = args.get("readings")
-    shown: list[str] = []
-    statements: list[str] = []
+    def clean(text: Any, holds: _Holds | None = None) -> str:
+        line = said(text)
+        return line if _held(line, given, holds or _Holds()) else ""
+
+    readings = args.get("readings") if why == "several_readings" else None
+    kept: list[tuple[str, str, _Holds]] = []
+    dropped: list[dict[str, str]] = []
+    checked: dict[str, tuple[str, bool]] = {}
     for item in readings if isinstance(readings, list) else []:
         given_as = item if isinstance(item, Mapping) else {"text": item}
-        text = clean(given_as.get("text"))
-        if text:
-            shown.append(text)
-            statements.append(str(given_as.get("sql") or "").strip())
+        text = said(given_as.get("text"))
+        sql = str(given_as.get("sql") or "").strip()
+        if not text:
+            continue
+        if _figures_said(text) <= given:
+            # No number of its own: nothing to vouch for, as on main.
+            kept.append((text, sql, _Holds()))
+            continue
+        holds = _statement_holds(state, sql)
+        if (holds.compared or holds.names) and _refused(state, sql, checked):
+            holds = _Holds()
+        if _held(text, given, holds):
+            kept.append((text, sql, holds))
+        else:
+            dropped.append(
+                {
+                    "reading": text,
+                    "error": "it states a number its own statement does not compare the data "
+                    "with; no query has run, so it may state no result",
+                }
+            )
+    kept = kept[:3]
+    shown_holds = _Holds()
+    for _text, _sql, holds in kept:
+        shown_holds.add(holds)
     return {
         "why": why,
-        "message": clean(args.get("message")) or _UNSTATED[why],
-        "readings": shown[:3],
-        "statements": statements[:3],
+        "message": clean(args.get("message"), shown_holds) or _UNSTATED[why],
+        "readings": [text for text, _sql, _holds in kept],
+        "statements": [sql for _text, sql, _holds in kept],
+        "uses": [_suggested(text, given, holds, declared) for text, _sql, holds in kept],
+        "dropped": dropped,
+        "checked": checked,
         "closest": clean(args.get("closest_question")) if why == "not_in_data" else "",
     }
 
@@ -1576,10 +1982,12 @@ def _check_readings(state: _Loop, asked: dict[str, Any]) -> list[dict[str, str]]
     refused: list[dict[str, str]] = []
     if asked["why"] != "several_readings":
         return refused
+    checked = asked.get("checked") or {}
     for at, sql in enumerate(asked["statements"]):
         if not sql:
             continue
-        payload, is_error = _dry_run(state, sql)
+        # A statement already checked for its numbers is not run a second time.
+        payload, is_error = checked[sql] if sql in checked else _dry_run(state, sql)
         if is_error:
             _note_refusal(state, payload)
             refused.append({"reading": asked["readings"][at], "error": state.last_gate})
@@ -4621,6 +5029,11 @@ def _tool_defs() -> list[dict[str, Any]]:
                         "close, or when several_readings."
                     ),
                 },
+                "language": {
+                    "type": "string",
+                    "enum": ["en", "zh", "ms"],
+                    "description": "The language the message and readings are written in.",
+                },
             },
             ["why", "message", "readings", "closest_question"],
         ),
@@ -5211,6 +5624,75 @@ def _unread_envelope(
     return env
 
 
+def _is_refusal(payload: str) -> bool:
+    """A run_sql error payload that refuses the statement. No rows is not a refusal."""
+    try:
+        body = json.loads(payload)
+    except ValueError:
+        return True
+    return not isinstance(body, dict) or "error" in body
+
+
+def _pick_envelope(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    """The picked statement gave no rows, or was refused. Nothing else ran in its place."""
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+
+    reading = state.picked.rstrip(" .。")
+    if state.pick_outcome == "empty":
+        env = build_abstain(
+            reason="empty_result",
+            question=state.question,
+            sql=state.sql,
+            stage="plain",
+            answer_id=mint_id("ans"),
+            text=f"No rows pass this: {reading}.",
+            values=[],
+            rows=[],
+            sql_used=state.sql,
+            assumptions=["empty_result"],
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="abstain",
+        )
+        return env
+    said = f"This choice did not work out: {reading}."
+    others = [item for item in _OTHERS.get() if item[0] and item[1]]
+    gate = [f"last_gate: {state.last_gate}"] if state.last_gate else []
+    if others:
+        state.asked = {
+            "why": "several_readings",
+            "message": said,
+            "readings": [text for text, _sql, _uses in others],
+            "statements": [sql for _text, sql, _uses in others],
+            "uses": [uses for _text, _sql, uses in others],
+            "dropped": [],
+            "closest": "",
+        }
+        env = _asked_envelope(state, space_id=space_id, session_id=session_id)
+        env["assumptions"] = [*(env.get("assumptions") or []), "pick_refused", *gate]
+        return env
+    return build_abstain(
+        reason="pick_refused",
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text=said,
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=["pick_refused"],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="abstain",
+    )
+
+
 def _asked_envelope(
     state: _Loop, *, space_id: str | None, session_id: str | None
 ) -> dict[str, Any]:
@@ -5223,6 +5705,9 @@ def _asked_envelope(
     closest = str(asked.get("closest") or "")
     several = asked["why"] == "several_readings"
     reason = "two_readings" if several else "plain_not_in_data"
+    # As on main: a question back is a card. One choice left is a card of one, whose
+    # sentence fits one choice (NO-DEAD-END-01 point 8).
+    card = several
     env = build_abstain(
         reason=reason,
         question=state.question,
@@ -5236,11 +5721,12 @@ def _asked_envelope(
         space_id=space_id,
         session_id=session_id,
         ask_mode="live",
-        route="needs_clarification" if several else "abstain",
+        route="needs_clarification" if card else "abstain",
     )
-    if several:
+    if card:
         texts = asked["readings"] or [asked["message"]]
         statements = asked.get("statements") or [""] * len(texts)
+        uses = asked.get("uses") or [""] * len(texts)
         from dms_executor.clarify import save_question_readings
         from dms_executor.envelope import attach_clarify_block
 
@@ -5256,8 +5742,10 @@ def _asked_envelope(
                 # reading and runs this statement first.
                 "plain": True,
                 "sql": sql,
+                # The limit the choice would use, when the model chose it.
+                "uses": said,
             }
-            for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
+            for n, (text, sql, said) in enumerate(zip(texts, statements, uses, strict=True), 1)
         ]
         attach_clarify_block(
             env, question=state.question, readings=readings, clarify_id=clarify_id
@@ -5306,6 +5794,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             log_ticket=False,
         )
         return _stamp(env, state)
+    if state.pick_outcome and not state.rows:
+        return _stamp(_pick_envelope(state, space_id=space_id, session_id=session_id), state)
     if state.asked and not state.rows:
         return _stamp(_asked_envelope(state, space_id=space_id, session_id=session_id), state)
     if state.ask_back or (state.ungranted and not state.rows):
