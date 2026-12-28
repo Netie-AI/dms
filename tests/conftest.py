@@ -7,6 +7,10 @@ them. The suite exercises those defaults.
 ``0``: the suite has no model, so the rule lanes stay the thing under test
 unless a case sets the flag.
 
+``DMS_JUDGE_GATES`` is on in the product unless the digit ``0``. Pytest pins
+``0``: the suite has no model, so the AST E10/E11/E12 gates stay under test
+unless a case sets the flag.
+
 Hermetic OpenVault (F125a, refs #273). ``dms_api.app`` runs ``create_app()`` at
 import, which runs ``Executor.startup()``: it probes OpenVault on :5000 and, if
 one answers, loads the live intermediate signing key into the pytest process.
@@ -46,6 +50,7 @@ from dms_executor.manifest import OV_MINT_FAILED, ManifestMinter, OpenVaultToken
 # fixtures ask (redteam harness, pack door, findings). A test of the on
 # path sets 1. A test of the default-on reading deletes the flag.
 os.environ["DMS_PLAIN_PATH"] = "0"
+os.environ["DMS_JUDGE_GATES"] = "0"
 
 # Product default is on since dms#980: a refusal reads as a plain sentence and its
 # code stays in ``assumptions``. About 40 files find WHICH check refused by the code in
@@ -117,6 +122,7 @@ def _plain_path_off_before_module_asks() -> None:
     """Re-pin before a module fixture asks. Function autouse is too late."""
     os.environ["DMS_PLAIN_PATH"] = "0"
     os.environ["DMS_PLAIN_REASONS"] = "0"
+    os.environ["DMS_JUDGE_GATES"] = "0"
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +139,7 @@ def _plain_path_off_in_pytest() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("DMS_PLAIN_PATH", "0")
         mp.setenv("DMS_PLAIN_REASONS", "0")
+        mp.setenv("DMS_JUDGE_GATES", "0")
         yield
 
 

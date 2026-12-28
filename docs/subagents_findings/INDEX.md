@@ -11,6 +11,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-28 | e11-polarity-ast | E11, FF-02, E10, E12, DMS_JUDGE_GATES, sqlglot, NOT IS, CASE WHEN | AST polarity: a covering negative (Not / NEQ / EXCEPT / IS NULL / CASE invert) agrees; judge gates on unless 0. Not PASS. | `2026-12-28_e11-polarity-ast.md` |
 | 2026-12-27 | oidc-guest-demo | OIDC, PKCE, DMS_SSO, Google, Entra, Okta, guest demo, HttpOnly, trycloudflare | Providers discovery, PKCE S256, env or OpenVault secrets, session cookies, opt-in guest demo pinned to one Space. Not PASS. | `2026-12-27_oidc-guest-demo.md` |
 | 2026-12-27 | studio-onboarding-tour | studio, onboarding, pipeline intro, spotlight tour, localStorage, prefers-reduced-motion | Studio first-run walkthrough preview (connect -> schema -> ask -> export) plus spotlight tour on real anchors. Live Space line only. Replay from Guide. UI only. | `2026-12-27_studio-onboarding-tour.md` |
 | 2026-12-27 | sqlserver-odbc-image | sqlserver, pyodbc, msodbcsql18, ACCEPT_EULA, Dockerfile, inplace TLS, guest trial | API image installs msodbcsql18 + unixodbc + pyodbc; dms-executor pins pyodbc like PyMySQL; live TLS follows settings.tls. Not PASS. | `2026-12-27_sqlserver-odbc-image.md` |

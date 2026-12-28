@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-28 - AST polarity gate (E11/FF-02) and `DMS_JUDGE_GATES` default-on
+
+- **Fixed.** E11 reads filter polarity from the sqlglot AST: `NOT col IS 'val'`, `<>` / `!=`, `NOT IN`, `NOT LIKE`, `EXCEPT`'s right arm, `IS NULL`, and `CASE WHEN pred THEN 0 ELSE 1` are negated filters. A negative predicate that covers the negated phrase is agreement, so a related positive literal (`originalType = 'Summon - Angel'` beside `NOT subtypes IS 'Angel'`) no longer false-demotes.
+- **Fixed.** E10 does not treat `AVG(x) / N` answering "average per month" as a dropped grouping. E12 does not treat a grouped entity lookup (no aggregate) as a ranking of totals.
+- **Changed.** `DMS_JUDGE_GATES` is on unless the digit `0`. With a judge chat the word gates stay out of a passed result; with no chat the AST gates stay in force. Pytest pins `0`.
+
 ## 2026-12-27 - SQL Server in the API image (`pyodbc` + `msodbcsql18`)
 
 - **Added.** The API Dockerfile installs Microsoft's Linux ODBC Driver 18 (`msodbcsql18`, `ACCEPT_EULA=Y`, founder 2026-12-27) and `unixodbc`, and pip-installs `pyodbc`. The Microsoft apt repo is added from `packages-microsoft-prod.deb` so Debian 13 (`python:3.11-slim`) gets the 2025 signing key. `dms-executor` declares `pyodbc` the same way it already declares `PyMySQL`, so live DMS and the guest trial can connect to external SQL Server next to MySQL and PostgreSQL without an optional extra.

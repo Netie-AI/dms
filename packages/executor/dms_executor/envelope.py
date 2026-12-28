@@ -563,6 +563,12 @@ _PER_GROUP_ASK = re.compile(
     re.I,
 )
 _GROUP_BY = re.compile(r"\bgroup\s+by\b", re.I)
+#: "per month" in an average is a rate, not a request for one row per month.
+_TIME_RATE_ASK = re.compile(
+    r"\b(?:for\s+each|per|each)\s+(?:the\s+)?"
+    r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?)\b",
+    re.I,
+)
 
 
 #: Said beside a single total when the question may have asked for its parts.
@@ -658,6 +664,8 @@ def _should_demote_shape_mismatch(
     if not _requests_multiple_rows(_without_filtered_by(question or "", stripped)):
         return False
     if _place_in_ranking(stripped, rows):
+        return False
+    if _scalar_time_rate(question or "", stripped):
         return False
     return not _conditional_pivot(stripped, rows)
 
@@ -955,7 +963,10 @@ def _should_demote_scalar_ask_got_ranking(
     stripped = _SQL_COMMENT.sub("", str(sql))
     if not stripped.strip():
         return False
-    return bool(_GROUP_BY.search(stripped))
+    if not _GROUP_BY.search(stripped):
+        return False
+    # Entity lookups (School, AvgScrWrite) group attributes, not a ranking of totals.
+    return _is_grouped_aggregation(stripped)
 
 
 # Closed list from FF-02. Not a parser: these are the markers that flip a
@@ -989,10 +1000,211 @@ _FORBIDDEN_RECEIPT_STATUS = frozenset({"complete", "completed"})
 
 
 def _norm_concept_tokens(raw: str) -> frozenset[str]:
-    parts = [p for p in re.split(r"[^a-z0-9]+", raw.lower()) if p]
+    split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw)
+    parts = [p for p in re.split(r"[^a-z0-9]+", split.lower()) if p]
     if parts and parts[0] in {"is", "has"}:
         parts = parts[1:]
     return frozenset(parts)
+
+
+def _parse_sql(sql: str) -> Any:
+    """One statement. sqlite first (``NOT col IS 'val'``), then serving dialect."""
+    import sqlglot
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    for dialect in ("sqlite", SERVING_DIALECT):
+        try:
+            trees = [t for t in sqlglot.parse(sql, read=dialect) if t is not None]
+        except Exception:  # noqa: BLE001 - unread is not a polarity signal
+            continue
+        if len(trees) == 1:
+            return trees[0]
+    return None
+
+
+def _outer_select(sql: str) -> Any:
+    from sqlglot import exp
+
+    tree = _parse_sql(sql)
+    if isinstance(tree, exp.With):
+        tree = tree.this
+    return tree if isinstance(tree, exp.Select) else None
+
+
+def _scalar_time_rate(question: str, sql: str) -> bool:
+    """``AVG(x) / 12`` answering "average per month" is a rate, not a dropped grouping."""
+    if not _TIME_RATE_ASK.search(question):
+        return False
+    if _requests_multiple_rows(_TIME_RATE_ASK.sub(" ", question)):
+        return False
+    return _ungrouped_scalar_rate(sql)
+
+
+def _ungrouped_scalar_rate(sql: str) -> bool:
+    from sqlglot import exp
+
+    sel = _outer_select(sql)
+    if sel is None or sel.args.get("group") is not None or len(sel.selects) != 1:
+        return False
+    expr = sel.selects[0]
+    if isinstance(expr, exp.Alias):
+        expr = expr.this
+    if isinstance(expr, exp.Avg):
+        return True
+    if isinstance(expr, exp.Div):
+        top, bot = expr.this, expr.expression
+        if isinstance(bot, exp.Nullif):
+            bot = bot.this
+        return isinstance(top, exp.AggFunc) and isinstance(bot, exp.Literal) and not bot.is_string
+    return False
+
+
+def _is_grouped_aggregation(sql: str) -> bool:
+    """True when the outer SELECT groups and projects an aggregate (a ranking of totals).
+
+    Unparsed SQL with GROUP BY in the text keeps the old E12 demote (fail closed).
+    """
+    from sqlglot import exp
+
+    sel = _outer_select(sql)
+    if sel is None:
+        return True
+    if sel.args.get("group") is None:
+        return False
+    return any(
+        isinstance(a, exp.AggFunc) and a.find_ancestor(exp.Select) is sel
+        for a in sel.find_all(exp.AggFunc)
+    )
+
+
+def _zeroish(node: object) -> bool:
+    from sqlglot import exp
+
+    if isinstance(node, exp.Null):
+        return True
+    if isinstance(node, exp.Boolean):
+        return not bool(node.this)
+    if isinstance(node, exp.Literal) and not node.is_string:
+        return str(node.this).lower() in {"0", "false"}
+    return False
+
+
+def _oneish(node: object) -> bool:
+    from sqlglot import exp
+
+    if isinstance(node, exp.Boolean):
+        return bool(node.this)
+    if isinstance(node, exp.Literal) and not node.is_string:
+        return str(node.this).lower() in {"1", "true"}
+    return False
+
+
+def _polarity_negative(node: object) -> bool:
+    """True when this comparison or boolean column is asserted in the negative.
+
+    ``exp.Not`` (including ``NOT col IS 'val'``), ``exp.NEQ``, ``NOT IN``,
+    ``NOT LIKE``, ``IS NULL``, ``EXCEPT``'s right arm, and
+    ``CASE WHEN pred THEN 0 ELSE 1`` each flip once.
+    """
+    from sqlglot import exp
+
+    flips = 0
+    if isinstance(node, exp.NEQ):
+        flips += 1
+    if isinstance(node, (exp.EQ, exp.Is)) and _zeroish(getattr(node, "expression", None)):
+        flips += 1
+    cur: object | None = node
+    while cur is not None:
+        parent = getattr(cur, "parent", None)
+        if isinstance(parent, exp.Not):
+            flips += 1
+        elif isinstance(parent, exp.If) and cur is parent.this:
+            case = parent.parent
+            ifs = (case.args.get("ifs") or ()) if isinstance(case, exp.Case) else ()
+            if (
+                len(ifs) == 1
+                and ifs[0] is parent
+                and _zeroish(parent.args.get("true"))
+                and _oneish(case.args.get("default"))
+            ):
+                flips += 1
+        elif isinstance(parent, exp.Except) and cur is parent.args.get("expression"):
+            flips += 1
+        cur = parent
+    return flips % 2 == 1
+
+
+def _atom_token_sets(node: object) -> list[frozenset[str]]:
+    """Each column or string literal on its own. Unioning them hid a clean literal match."""
+    from sqlglot import exp
+
+    out: list[frozenset[str]] = []
+    walk = node.walk() if hasattr(node, "walk") else (node,)
+    for child in walk:
+        if isinstance(child, exp.Column):
+            out.append(_norm_concept_tokens(child.name))
+        elif isinstance(child, exp.Literal) and child.is_string:
+            out.append(_norm_concept_tokens(str(child.this)))
+    return out
+
+
+def _ast_filter_polarities(sql: str, concept: frozenset[str]) -> set[str] | None:
+    """Polarities of predicates that overlap ``concept``. None if the statement is unread."""
+    from sqlglot import exp
+
+    tree = _parse_sql(sql)
+    if tree is None:
+        return None
+    compares = (exp.EQ, exp.NEQ, exp.Is, exp.In, exp.Like, exp.ILike)
+    wrappers = (exp.Not, exp.Where, exp.Having, exp.And, exp.Or, exp.Paren)
+    seen: set[str] = set()
+    for node in tree.walk():
+        atom: object | None = None
+        if isinstance(node, compares):
+            atom = node
+        elif isinstance(node, exp.Column):
+            parent = node.parent
+            while isinstance(parent, exp.Paren):
+                parent = parent.parent
+            if isinstance(parent, compares):
+                continue
+            if isinstance(parent, wrappers):
+                atom = node
+        if atom is None:
+            continue
+        if not any(_concepts_overlap(concept, tokens) for tokens in _atom_token_sets(atom)):
+            continue
+        seen.add("negative" if _polarity_negative(atom) else "positive")
+    return seen
+
+
+def _regex_filter_polarities(sql: str, concept: frozenset[str]) -> set[str]:
+    """Fallback when sqlglot cannot read the statement."""
+    seen: set[str] = set()
+    for m in _SQL_ATOM.finditer(sql):
+        quoted = m.group(2)
+        ident = m.group(3)
+        if quoted is not None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", quoted):
+            ident = quoted
+            quoted = None
+        literal = m.group(1) if m.group(1) is not None else quoted
+        if ident is not None and ident.lower() in _SQL_KW:
+            continue
+        if literal is not None:
+            tokens = _norm_concept_tokens(literal)
+            if not _concepts_overlap(concept, tokens):
+                continue
+            pol = _literal_polarity(sql[: m.start()])
+        else:
+            assert ident is not None
+            tokens = _norm_concept_tokens(ident)
+            if not _concepts_overlap(concept, tokens):
+                continue
+            pol = _ident_polarity(sql, m.start(), m.end(), ident)
+        if pol is not None:
+            seen.add(pol)
+    return seen
 
 
 def _negated_concepts(question: str | None) -> list[frozenset[str]]:
@@ -1098,40 +1310,32 @@ def _ident_polarity(sql: str, start: int, end: int, name: str) -> str | None:
 
 
 def _sql_filter_polarity(sql: str, concept: frozenset[str]) -> str | None:
-    """'positive' / 'negative' if a filter atom overlaps ``concept``, else None."""
-    seen: set[str] = set()
-    for m in _SQL_ATOM.finditer(sql):
-        quoted = m.group(2)
-        ident = m.group(3)
-        # DuckDB / ANSI quoted identifiers. Treating "is_cold_storage" as a
-        # string literal left E11 blind (F-0057): `f."is_cold_storage" = TRUE`
-        # has the `=` after the atom, so literal polarity was None and a
-        # not-cold ask shipped the inverted filter under L2.
-        if quoted is not None and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", quoted):
-            ident = quoted
-            quoted = None
-        literal = m.group(1) if m.group(1) is not None else quoted
-        if ident is not None and ident.lower() in _SQL_KW:
-            continue
-        if literal is not None:
-            tokens = _norm_concept_tokens(literal)
-            if not _concepts_overlap(concept, tokens):
-                continue
-            pol = _literal_polarity(sql[: m.start()])
-        else:
-            assert ident is not None
-            tokens = _norm_concept_tokens(ident)
-            if not _concepts_overlap(concept, tokens):
-                continue
-            pol = _ident_polarity(sql, m.start(), m.end(), ident)
-        if pol is None:
-            continue
-        seen.add(pol)
-    if "positive" in seen:
-        return "positive"
+    """'positive' / 'negative' if a filter atom overlaps ``concept``, else None.
+
+    A negative predicate that covers the concept is agreement: ``NOT subtypes
+    IS 'Angel'`` honours "not Angel" even when ``originalType = 'Summon - Angel'``
+    also overlaps the word. Unparsed SQL falls back to the token scan.
+    """
+    seen = _ast_filter_polarities(sql, concept)
+    if seen is None:
+        seen = _regex_filter_polarities(sql, concept)
     if "negative" in seen:
         return "negative"
+    if "positive" in seen:
+        return "positive"
     return None
+
+
+def _should_demote_polarity_mismatch(
+    *,
+    question: str | None,
+    sql: str | None,
+    judged: bool = False,
+) -> bool:
+    """True when a negated ask was answered by a positive filter (E11/FF-02)."""
+    if judged:
+        return False
+    return _polarity_conflict_label(question=question, sql=sql) is not None
 
 
 def _polarity_conflict_label(
@@ -2599,7 +2803,9 @@ def build_answer_envelope(
     # is more useful than saying the shape was wrong.
     # ``judged`` (ANSWER-CHECK-01, DMS_JUDGE_GATES): the model check passed this
     # result against its question, so the four gates below that read the
-    # question's words (E10, E12, E11, named year) do not run. Default False.
+    # question's words (E10, E12, E11, named year) do not run. The flag is on
+    # unless ``0``; with no judge chat, judged stays False and these AST gates
+    # run. Default False.
     if (
         not abstained
         and not judged
