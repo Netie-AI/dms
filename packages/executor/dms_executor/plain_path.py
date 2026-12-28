@@ -4457,9 +4457,9 @@ def _execute(
     """Run ``sql``. ``store=False`` when no caller hands out the result id: the copy on
     disk could never be fetched, and nothing prunes it."""
     from dms_executor.ai_floor_direct import Db
-    from dms_executor.sql_loop import align_star_union_sql
+    from dms_executor.sql_loop import align_star_union_sql, rewrite_sqlite_strftime
 
-    sql = align_star_union_sql(sql, dialect)
+    sql = rewrite_sqlite_strftime(align_star_union_sql(sql, dialect), dialect)
     db = Db(path, dialect)
     fired = {"hit": False}
 

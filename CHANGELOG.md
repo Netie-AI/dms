@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-28 - SQLite STRFTIME arg order and all-NULL computed-column repair
+
+- **Fixed.** Serving DuckDB rewrites SQLite-ordered `STRFTIME('%Y', date)` to `STRFTIME(date, '%Y')` (timestamp first) before execute, on `run_readonly` and plain `run_sql`. Native DuckDB `STRFTIME(DATE '2020-05-01', '%Y')` is unchanged. A format-first string date no longer binds as NULL.
+- **Fixed.** A non-empty result whose computed expression column is NULL on every row gets one self-repair turn (computed column <col> evaluated to NULL on every row; check date/cast dialect syntax) instead of serving None.
+- **Changed.** Plain-path system prompt names DuckDB `STRFTIME(date_expr, '%Y')`.
+
 ## 2026-12-27 - SQL Server in the API image (`pyodbc` + `msodbcsql18`)
 
 - **Added.** The API Dockerfile installs Microsoft's Linux ODBC Driver 18 (`msodbcsql18`, `ACCEPT_EULA=Y`, founder 2026-12-27) and `unixodbc`, and pip-installs `pyodbc`. The Microsoft apt repo is added from `packages-microsoft-prod.deb` so Debian 13 (`python:3.11-slim`) gets the 2025 signing key. `dms-executor` declares `pyodbc` the same way it already declares `PyMySQL`, so live DMS and the guest trial can connect to external SQL Server next to MySQL and PostgreSQL without an optional extra.

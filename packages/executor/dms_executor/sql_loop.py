@@ -666,6 +666,171 @@ def align_star_union_sql(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
         return _insert_union_by_name(source)
 
 
+def _is_strftime_format_literal(node: Any) -> bool:
+    """True when ``node`` is a string literal that starts with ``%`` (a format)."""
+    from sqlglot import exp
+
+    return (
+        isinstance(node, exp.Literal)
+        and bool(node.is_string)
+        and isinstance(node.this, str)
+        and node.this.startswith("%")
+    )
+
+
+def _timestamp_arg(node: Any) -> Any:
+    """DuckDB binds ``strftime(timestamp, format)``. A string date needs a cast."""
+    from sqlglot import exp
+
+    return exp.Cast(this=node, to=exp.DataType.build("TIMESTAMP"))
+
+
+def rewrite_sqlite_strftime(sql: str, dialect: str = EXTRACT_DIALECT) -> str:
+    """Swap SQLite-ordered ``STRFTIME('%...', expr)`` to DuckDB ``STRFTIME(expr, '%...')``.
+
+    DuckDB's ``strftime`` takes the timestamp first. SQLite (and BIRD gold)
+    takes the format first. Parsed as DuckDB, that lands as ``TimeToStr``
+    whose ``this`` is a format literal starting with ``%``. Swapping and
+    casting the date argument to ``TIMESTAMP`` is the sqlite-to-duckdb
+    translation sqlglot already knows; native DuckDB calls (date first)
+    are left byte-identical. Unparseable SQL is unchanged.
+    """
+    if dialect not in {EXTRACT_DIALECT, SERVING_DIALECT}:
+        return sql
+    if "strftime" not in sql.lower():
+        return sql
+    from sqlglot import exp, parse_one
+
+    try:
+        tree = parse_one(sql, read=dialect)
+    except Exception:
+        return sql
+    changed = False
+
+    def _swap(node: Any) -> Any:
+        nonlocal changed
+        if isinstance(node, exp.TimeToStr):
+            this = node.this
+            fmt = node.args.get("format")
+            if (
+                this is not None
+                and fmt is not None
+                and _is_strftime_format_literal(this)
+                and not _is_strftime_format_literal(fmt)
+            ):
+                node.set("this", _timestamp_arg(fmt.copy()))
+                node.set("format", this.copy())
+                changed = True
+            return node
+        name = ""
+        if isinstance(node, exp.Anonymous):
+            name = str(node.name or node.this or "").casefold()
+        if name == "strftime":
+            args = list(node.expressions)
+            if (
+                len(args) >= 2
+                and _is_strftime_format_literal(args[0])
+                and not _is_strftime_format_literal(args[1])
+            ):
+                swapped = [_timestamp_arg(args[1].copy()), args[0].copy()]
+                swapped.extend(a.copy() for a in args[2:])
+                node.set("expressions", swapped)
+                changed = True
+        return node
+
+    tree = tree.transform(_swap, copy=False)
+    if not changed:
+        return sql
+    try:
+        return tree.sql(dialect=dialect)
+    except Exception:
+        return sql
+
+
+def _unwrap_paren(node: Any) -> Any:
+    from sqlglot import exp
+
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node
+
+
+def _is_bare_column(node: Any) -> bool:
+    """True when the projection is a table column, not an expression."""
+    from sqlglot import exp
+
+    node = _unwrap_paren(node)
+    return isinstance(node, exp.Column) and not isinstance(node.this, exp.Star)
+
+
+def _output_select(tree: Any) -> Any | None:
+    """The outermost SELECT whose projections are the result columns."""
+    from sqlglot import exp
+
+    node = tree
+    if isinstance(node, exp.With):
+        node = node.this
+    while isinstance(node, (exp.Subquery, exp.Paren)):
+        node = node.this
+    if isinstance(node, exp.Union):
+        node = node.this
+        while isinstance(node, (exp.Subquery, exp.Paren, exp.Union)):
+            node = node.this
+    if isinstance(node, exp.Select):
+        return node
+    return None
+
+
+def _computed_output_names(sql: str, dialect: str) -> list[str]:
+    """Aliases of outer projections that are expressions, not bare columns."""
+    from sqlglot import exp, parse_one
+
+    try:
+        tree = parse_one(sql, read=dialect or EXTRACT_DIALECT)
+    except Exception:
+        return []
+    select = _output_select(tree)
+    if select is None:
+        return []
+    names: list[str] = []
+    for proj in select.expressions:
+        inner = proj.this if isinstance(proj, exp.Alias) else proj
+        if isinstance(inner, (exp.Star, exp.Columns)):
+            continue
+        if _is_bare_column(inner):
+            continue
+        name = proj.alias_or_name
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def all_null_computed_reason(sql: str, rows: list[dict[str, Any]], dialect: str) -> str | None:
+    """Reason when a computed expression column is NULL on every returned row.
+
+    Empty results are not this case. A bare table column that happens to be
+    all NULL is data, not a dialect miss. Parse failure returns None so a
+    checker-clean result is still served.
+    """
+    if not rows:
+        return None
+    names = _computed_output_names(sql, dialect)
+    if not names:
+        return None
+    keys = list(rows[0].keys())
+    folded = {str(key).casefold(): str(key) for key in keys}
+    for name in names:
+        key = name if name in rows[0] else folded.get(name.casefold())
+        if key is None:
+            continue
+        if all(row.get(key) is None for row in rows):
+            return (
+                f"computed column `{key}` evaluated to NULL on every row; "
+                "check date/cast dialect syntax"
+            )
+    return None
+
+
 def run_readonly(
     sql: str,
     warehouse: Path,
@@ -695,7 +860,7 @@ def run_readonly(
     """
     from dms_core.harness_sec import enabled as harness_enabled
 
-    run_sql = align_star_union_sql(sql, EXTRACT_DIALECT)
+    run_sql = rewrite_sqlite_strftime(align_star_union_sql(sql, EXTRACT_DIALECT), EXTRACT_DIALECT)
     scope = None
     guarded = False
     if harness_enabled():
@@ -1411,6 +1576,7 @@ def _run_model_loop_inner(
     """
     retries = 0
     shape_repairs = 0
+    null_repairs = 0
     current = payload if isinstance(payload, dict) else None
     reason: str | None = None
     prev_sql: str | None = None
@@ -1727,6 +1893,24 @@ def _run_model_loop_inner(
             )
             _tag_rung(attempts, schema_ladder)
             return env
+        null_why = all_null_computed_reason(sql, got, dialect)
+        if null_why and null_repairs < 1 and _can_retry(retries=retries, budget=budget):
+            attempts.append(
+                loop_entry(
+                    prompt=prompt,
+                    payload=current,
+                    sql=sql,
+                    outcome=null_why,
+                    dialect=dialect,
+                )
+            )
+            null_repairs += 1
+            retries += 1
+            budget.take()
+            prev_sql = sql
+            reason = null_why
+            current = _call(compute, ctx, prompt, reason, sql)
+            continue
         env = _finish_attempt(
             submit_sql(sql, attempts),
             attempts=attempts,
