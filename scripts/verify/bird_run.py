@@ -420,6 +420,39 @@ def connect_space(post: Post, db_id: str, sqlite_file: Path, tag: str) -> str:
     return space_id
 
 
+def connected(
+    post: Post, wanted: dict[str, Path], keep: Path | None, tag: str, *, get: Post | None = None
+) -> dict[str, str]:
+    """A Space per database. One that ``keep`` names and DMS still has is used again.
+
+    ``keep`` stands beside the warehouse it speaks of, so a copy of that folder
+    is a DMS with every database connected already.
+    """
+    kept: dict[str, dict[str, str]] = {}
+    if keep is not None and keep.is_file():
+        kept = json.loads(keep.read_text(encoding="utf-8"))
+    there: set[str] = set()
+    if kept and get is not None:
+        status, body = get("/v1/spaces", {})
+        if status != 200:
+            raise RuntimeError(f"cannot see which spaces are there: {status}")
+        rows = body if isinstance(body, list) else body.get("spaces") or body.get("items") or []
+        there = {str(r["id"]) for r in rows}
+    spaces: dict[str, str] = {}
+    for db, path in wanted.items():
+        have = kept.get(db)
+        if have and have["file"] == str(path.resolve()) and have["space"] in there:
+            spaces[db] = have["space"]
+            continue
+        spaces[db] = connect_space(post, db, path, tag)
+        kept[db] = {"file": str(path.resolve()), "space": spaces[db]}
+        if keep is not None:
+            tmp = keep.with_name(keep.name + ".new")
+            tmp.write_text(json.dumps(kept, indent=1), encoding="utf-8")
+            os.replace(tmp, keep)
+    return spaces
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--api-base", required=True)
@@ -432,6 +465,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--client-model", default="haiku")
     ap.add_argument("--gold-cache", help="indexed copies of the databases, for gold only")
     ap.add_argument("--gold-limit-s", type=float, default=300.0)
+    ap.add_argument("--spaces-file", help="keeps which Space has which database, for the next run")
+    ap.add_argument("--connect-only", action="store_true", help="connect every database and stop")
     ap.add_argument("--usage-file")
     ap.add_argument("--usage-stop", type=float, default=0.91)
     args = ap.parse_args(argv)
@@ -445,6 +480,9 @@ def main(argv: list[str] | None = None) -> int:
             return api.request("POST", path, json_body=body)
         except Exception as exc:  # noqa: BLE001 - counted as no answer
             return 0, type(exc).__name__
+
+    def get(path: str, _body: dict[str, Any]) -> tuple[int, Any]:
+        return api.request("GET", path)
 
     bird = Path(args.bird_dir)
     out = Path(args.out)
@@ -462,10 +500,13 @@ def main(argv: list[str] | None = None) -> int:
 
     db_root = bird / "dev_databases"
     tag = uuid.uuid4().hex[:8]
-    spaces = {
-        db: connect_space(post, db, locate_db(db_root, db), tag)
-        for db in sorted({db_id_of(by_id[q]) for q in todo})
-    }
+    need = sorted({db_id_of(by_id[q]) for q in (by_id if args.connect_only else todo)})
+    keep = Path(args.spaces_file) if args.spaces_file else None
+    began = time.monotonic()
+    spaces = connected(post, {db: locate_db(db_root, db) for db in need}, keep, tag, get=get)
+    print(f"{len(spaces)} databases ready in {time.monotonic() - began:.1f} s", flush=True)
+    if args.connect_only:
+        return 0
     gold_dbs = {db: locate_db(db_root, db) for db in spaces}
     if args.gold_cache:
         cache = Path(args.gold_cache)
