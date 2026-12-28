@@ -6,7 +6,7 @@ grep -q 8131 $Q/env.list && { echo "still the bridge"; exit 1; }
 docker ps --format '{{.Names}}' | grep -qx mock-erp || bash $M/scripts/verify/mock_company/up.sh netie-core /mnt/cache/netie-apps/mock 0-3
 # the first lines of run.sh rebuild env.list from the old container: skip them, use ours
 grep -v 'rel-test-api --format\|env.new' $T/run.sh | sed "s#--env-file \$T/env.list#--env-file $Q/env.list#" > $Q/run-api.sh
-bash $Q/run-api.sh $1; sleep 8; rm -f $T/sql.log $T/link.log
+bash $Q/run-api.sh $1; sleep 8; docker update --cpus 2 --cpu-shares 128 rel-test-api mock-erp mock-crm >/dev/null; rm -f $T/sql.log $T/link.log
 docker exec -u 0 rel-test-api sh -c 'python /mv/mock_company/trace_sql.py $(python -c "import dms_executor.inplace_ask as m;print(m.__file__)"); touch /t/sql.log /t/link.log; chmod 666 /t/sql.log /t/link.log'
 docker restart rel-test-api >/dev/null
 for i in $(seq 90); do docker exec rel-test-api python -c "import socket;s=socket.socket();s.settimeout(2);raise SystemExit(s.connect_ex(('127.0.0.1',8250)))" && break; sleep 2; done
