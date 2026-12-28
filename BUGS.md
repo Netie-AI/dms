@@ -13,3 +13,6 @@ No security holes, keys or customer data here. Keep fixed lines: they show a cau
 What is due: `python D:\Netie\scripts\bug_log.py --repo .`
 - [fixed: tests/test_conn_pool_01.py::_other_tests_do_not_pause_the_clock] 2026-12-27 tests/test_conn_pool_01.py:1638 | gc-pause-in-timed-test | the deadline probe timed out in 4 of 7 runs with five shards: one garbage collection over the 2.3 million objects of the whole shard stopped the process for 1.7 to 2.6 s
 - [open] 2026-12-27 OpenVault route for DMS on the demo | rate-limited-asks | with 3 people asking at once 12 of 28 questions got "The AI service is busy" (429); one at a time none did, should queue or allow a small team
+- [open] 2026-12-28 apps/api/dms_api/routes/health.py:240 | slow-liveness | /health asks Cortex, OpenVault and the database one after the other; it took 2 to 9 s on a busy NAS, so Docker's 5 s check called a working API unhealthy, should have a liveness route that asks nobody
+- [open] 2026-12-28 packages/executor/dms_executor/plain_figures.py | open-prs-disagree | #1148 (which carries #1141) with #1151 fails 13 of their own tests, each passes alone; settle which rule wins for a month total before merging both
+- [open] 2026-12-28 scripts/verify/mock_company/up.sh (#1110) | test-data-reloaded | it deletes and reloads both mock databases on every start, should start the ones that exist

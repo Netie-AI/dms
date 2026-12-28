@@ -17,3 +17,7 @@ test:
 # UI
 ui-dev:
     cd apps/ui; npm run dev
+
+# Lint and the tests you touched run on this machine before every push (.githooks/pre-push)
+hooks:
+    git config core.hooksPath .githooks
