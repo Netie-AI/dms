@@ -18,6 +18,8 @@ only add refusals.
 
 Ceiling: a column whose name and values do not look personal to ``dms_core.pii`` is not known
 to be personal (a person's name in ``buyer``). A steward's approved ``pii`` mark closes that.
+A free-text scan that hits the ask deadline is ``unknown``: that output is withheld, and
+the rest of the statement still runs.
 """
 
 from __future__ import annotations
@@ -26,9 +28,10 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from dms_core import pii
 from sqlglot import exp, parse
@@ -48,8 +51,9 @@ MARK = "personal_data"
 UNKNOWN = "unknown"
 
 SAMPLE = 200
-#: A free-text column is read whole, up to this many different values. Past it: personal.
-FREE_TEXT_MAX = 5000
+#: Distinct values per page of a free-text scan. Not a personal/clear cutoff.
+PAGE = 500
+ScanStatus = Literal["clear", "personal", "unknown"]
 #: Free text the classifier's own list leaves out.
 _MORE_FREE_TEXT = re.compile(
     r"(?i)(?:^|_)(?:comments|remarks?|memos?|messages?|feedbacks?|complaints?|narratives?)$"
@@ -97,6 +101,13 @@ class Verdict(NamedTuple):
     untraced: str = ""
 
 
+class Scan(NamedTuple):
+    """Paged value scan: finished clear, a PII hit, or the deadline."""
+
+    status: ScanStatus
+    kind: str | None = None
+
+
 def enabled() -> bool:
     return os.environ.get(FLAG, "0").strip() == "1"
 
@@ -124,6 +135,83 @@ def column_grants(person: str | None) -> set[tuple[str, str]]:
 
 def _bare_main(table: str) -> str:
     return table.casefold().removeprefix("main.")
+
+
+def _page_kind(
+    column: str,
+    values: Sequence[Any],
+    *,
+    table: str,
+    siblings: Sequence[str],
+    free: bool,
+) -> str | None:
+    """PII kind of one scanned page, or None when this page is clear."""
+    found = pii.classify_column(column, values, table=table, siblings=siblings)
+    if found == "passport" and pii._source_is_code(column):
+        found = None
+    if found == "dob" and all(v is None or pii._cell_is_date(v) for v in values):
+        # A column of whole dates with no birth in its name is a birth date only in a
+        # table about people: everywhere else it is when something happened.
+        found = "dob" if free or pii._table_points_to_birth(table) else None
+    if not found and _MORE_FREE_TEXT.search(column):
+        hit = any(isinstance(v, str) and pii._PERSON_NAME_FIND.search(v) for v in values)
+        found = "name" if hit else None
+    return found
+
+
+def scan_column_values(
+    run: Run,
+    table: str,
+    column: str,
+    *,
+    siblings: Sequence[str] = (),
+    free: bool = True,
+    deadline: float | None = None,
+    clock: Callable[[], float] | None = None,
+    page: int | None = None,
+) -> Scan:
+    """Paged DISTINCT scan. ``clear`` finished with no hit; ``personal`` a hit;
+    ``unknown`` the deadline arrived first.
+    """
+    now = clock or time.monotonic
+    size = PAGE if free else SAMPLE
+    if page is not None:
+        size = page
+    ref = ".".join(_quote(part) for part in table.split("."))
+    col = _quote(column)
+    offset = 0
+    started = False
+    while True:
+        # Always read the first page. A neighbour column must still get its sample
+        # after a slow free-text scan has spent the clock.
+        if free and started and deadline is not None and now() >= deadline:
+            return Scan("unknown")
+        started = True
+        sql = (
+            f"SELECT DISTINCT {col} AS v FROM {ref} WHERE {col} IS NOT NULL "
+            f"ORDER BY 1 LIMIT {size} OFFSET {offset}"
+        )
+        try:
+            rows = run(sql)
+        except Exception:
+            sql = (
+                f"SELECT DISTINCT {col} AS v FROM {ref} WHERE {col} IS NOT NULL "
+                f"LIMIT {size} OFFSET {offset}"
+            )
+            rows = run(sql)
+        if not rows:
+            return Scan("clear")
+        values = [row[0] for row in rows]
+        kind = _page_kind(column, values, table=table, siblings=siblings, free=free)
+        if kind:
+            return Scan("personal", kind)
+        if not free or len(rows) < size:
+            return Scan("clear")
+        offset += size
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _steward(space_id: str | None, kind: str) -> set[tuple[str, str]]:
@@ -154,6 +242,8 @@ class Judge:
         dialect: str,
         space_id: str | None,
         unmask: Collection[str] = (),
+        deadline: float | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         from dms_core.people_map import current_caller
 
@@ -179,6 +269,10 @@ class Judge:
             self.marks_read = False
         self.kinds: dict[tuple[str, str], str | None] = {}
         self.seen: dict[str, Verdict] = {}
+        #: Free-text scans that hit the deadline: withhold the column, do not refuse.
+        self.unfinished: set[tuple[str, str]] = set()
+        self.deadline = deadline
+        self.clock = clock or time.monotonic
 
     def cleared(self, table: str, column: str) -> bool:
         """This asker may see the column, or a steward said it is not personal."""
@@ -191,13 +285,24 @@ class Judge:
             return key[1] in _DIRECTORY_UNMASK_COLS
         return key in self.tagged and key not in self.marked
 
+    def _siblings(self, table: str, column: str) -> tuple[str, ...]:
+        cols = self.columns.get(table)
+        if cols is None:
+            bare = _bare_main(table)
+            for name, found in self.columns.items():
+                if _bare_main(name) == bare:
+                    cols = found
+                    break
+        return tuple(c for c in (cols or ()) if c.casefold() != column.casefold())
+
     def kind(self, table: str, column: str, *, read: bool) -> str | None:
         """The PII kind of a stored column, by name, steward mark, then its values."""
         from dms_executor.space_ontology import PROVENANCE_COLUMNS
 
         if column in PROVENANCE_COLUMNS or self.cleared(table, column):
             return None
-        named = pii.classify_column(column, (), table=table)
+        siblings = self._siblings(table, column)
+        named = pii.classify_column(column, (), table=table, siblings=siblings)
         if named:
             return named
         name = column.casefold()
@@ -208,36 +313,44 @@ class Judge:
             return None
         key = (table, column)
         if key not in self.kinds:
-            self.kinds[key] = self._kind_from_data(table, column)
+            self.kinds[key] = self._kind_from_data(table, column, siblings)
         return self.kinds[key]
 
-    def _kind_from_data(self, table: str, column: str) -> str | None:
+    def _scan_deadline(self) -> float | None:
+        if self.deadline is not None:
+            return self.deadline
+        try:
+            from dms_executor.lake_registry import serving_time_left_s
+
+            left = serving_time_left_s()
+        except Exception:  # noqa: BLE001 - no bound clock: scan until the pages end
+            return None
+        if left is None:
+            return None
+        return self.clock() + left
+
+    def _kind_from_data(
+        self, table: str, column: str, siblings: Sequence[str]
+    ) -> str | None:
         more = _MORE_FREE_TEXT.search(column)
         free = bool(more or pii._FREE_TEXT_COL.search(column))
-        cap = FREE_TEXT_MAX + 1 if free else SAMPLE
-        ref = ".".join(_quote(part) for part in table.split("."))
-        col = _quote(column)
         try:
-            rows = self.run(
-                f"SELECT DISTINCT {col} AS v FROM {ref} WHERE {col} IS NOT NULL LIMIT {cap}"
+            got = scan_column_values(
+                self.run,
+                table,
+                column,
+                siblings=siblings,
+                free=free,
+                deadline=self._scan_deadline(),
+                clock=self.clock,
             )
-            values = [row[0] for row in rows]
-            if free and len(values) > FREE_TEXT_MAX:
-                return UNKNOWN
-            found = pii.classify_column(column, values, table=table)
-            if found == "passport" and pii._source_is_code(column):
-                return None
-            if found == "dob" and all(pii._cell_is_date(v) for v in values):
-                # A column of whole dates with no birth in its name is a birth date only in a
-                # table about people: everywhere else it is when something happened.
-                return "dob" if free or pii._table_points_to_birth(table) else None
-            if not found and more:
-                hit = any(isinstance(v, str) and pii._PERSON_NAME_FIND.search(v) for v in values)
-                return "name" if hit else None
-            return found
         except Exception as exc:  # noqa: BLE001 - an unread column is not known to be clear
             logger.warning("pii_column_unread kind=%s", type(exc).__name__)
             return UNKNOWN
+        if got.status == "unknown":
+            self.unfinished.add((_bare_main(table), column.casefold()))
+            return UNKNOWN
+        return got.kind
 
     def stored(self, leaf: str) -> tuple[str, str] | None:
         """The granted ``(table, column)`` a lineage leaf names, when only one fits."""
@@ -291,6 +404,11 @@ class Judge:
             return Verdict((), reads=False)
         pay = {t: {c for c, k in cols.items() if k == "pay"} for t, cols in kinds.items()}
         other = {t: set(cols) - pay[t] for t, cols in kinds.items()}
+        unfinished = {
+            t: {c for c in cols if (_bare_main(t), c) in self.unfinished}
+            for t, cols in other.items()
+        }
+        refuse = {t: cols - unfinished[t] for t, cols in other.items()}
         columns = {_bare_main(t): c for t, c in self.columns.items() if _bare_main(t) in read}
         try:
             tree = _qualified(sql, columns, self.dialect)
@@ -305,17 +423,13 @@ class Judge:
             return Verdict(None, untraced=type(exc).__name__)
         assert root is not None
         try:
-            _Uses(root, columns, other, pay=False).check()
+            _Uses(root, columns, refuse, pay=False).check()
             _Uses(root, columns, pay, pay=True).check()
         except _Refused as exc:
             return Verdict(withheld, refused=exc.columns)
         except Exception as exc:  # noqa: BLE001
             return Verdict(None, untraced=type(exc).__name__)
         return Verdict(withheld)
-
-
-def _quote(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 def _refuse_untraceable(tree: exp.Expression) -> None:

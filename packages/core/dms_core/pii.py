@@ -73,13 +73,22 @@ _PERSON_TABLE = re.compile(
     re.I,
 )
 _NAME_COL = re.compile(
-    r"(?:display_?names?$|forenames?$|surnames?$|"
+    r"(?:forenames?$|surnames?$|"
     r"(?:^|_)(?:(?:customer|person|people|employee|staff|user|contact|client|"
     r"patient|member|holder|beneficiary|applicant|signatory|director|owner|"
     r"payee|payer|full|first|last|given|family|middle|maiden|preferred|legal|"
     r"pic|player|driver|cust|pax|passenger|crew|guest)_?names?|nama(?:_penuh|_pemegang|_pengguna)?)$|"
     r"(?:^|_)adm_?[fl]_?names?\d*$)",
     re.I,
+)
+# Header alone is not personal: DisplayName, product_name, team_name, bare name.
+# Needs a person-entity sibling or a hard PII value (email/phone/ID).
+_GENERIC_NAME_COL = re.compile(
+    r"(?i)(?:display_?names?$|(?:^|_)(?:full_?)?(?:nm|names?)$)"
+)
+_GENERIC_DATE_COL = re.compile(r"(?i)^dates?$")
+_SSN_COL = re.compile(
+    r"(?i)(?:^|_)(?:ssns?|social_security(?:_n(?:o|um(?:ber)?)?)?)$"
 )
 # First alternative is the dms#303 name set, unchanged. The rest widens (dms#318).
 _DOB_COL = re.compile(
@@ -398,18 +407,57 @@ def _typed_date_column(column: str) -> bool:
     return _TYPED_DATE_COL.search(col) is not None
 
 
-def _whole_date_is_dob(column: str, table: str | None) -> bool:
+def _snake_column(column: str) -> str:
+    raw = str(column or "").replace('"', "").replace("`", "").split(".")[-1].strip()
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", "_", raw)
+
+
+def _person_entity_column(column: str) -> bool:
+    """True for dob/email/phone/nric/ssn/passport headers (sibling corroboration)."""
+    col = _snake_column(column)
+    if not col:
+        return False
+    return bool(
+        _DOB_COL.search(col)
+        or _EMAIL_COL.search(col)
+        or _PHONE_COL.search(col)
+        or _NRIC_COL.search(col)
+        or _SSN_COL.search(col)
+    )
+
+
+def _has_person_sibling(siblings: Sequence[str]) -> bool:
+    return any(_person_entity_column(name) for name in siblings)
+
+
+def _generic_name_column(column: str) -> bool:
+    col = _snake_column(column)
+    return bool(col) and _GENERIC_NAME_COL.search(col) is not None
+
+
+def _generic_date_column(column: str) -> bool:
+    return _GENERIC_DATE_COL.fullmatch(_snake_column(column)) is not None
+
+
+def _whole_date_is_dob(
+    column: str,
+    table: str | None,
+    siblings: Sequence[str] = (),
+) -> bool:
     """Whole-value date with no SQL lineage.
 
     Free-text cells stay masked. A person or birth table stays masked when
     the column is not a typed date. Typed date and timestamp columns stay
-    visible. Any other column stays masked: it is not the over-mask fix.
+    visible. A bare ``date`` header needs a person-entity sibling. Any other
+    column stays masked: it is not the over-mask fix.
     """
     col = str(column or "").strip()
     if _FREE_TEXT_COL.fullmatch(col):
         return True
     if _table_points_to_birth(table) and not _typed_date_column(col):
         return True
+    if _generic_date_column(col):
+        return _has_person_sibling(siblings)
     return not _typed_date_column(col)
 
 
@@ -699,8 +747,12 @@ def classify_column(
     values: Sequence[object] = (),
     *,
     table: str | None = None,
+    siblings: Sequence[str] = (),
 ) -> Kind | None:
-    """Return a PII kind, or None. Name signal wins; values catch misnamed columns."""
+    """Return a PII kind, or None. Strong name headers win; values catch misnamed
+    columns. A generic ``name`` / ``date`` / ``DisplayName`` header needs a
+    person-entity sibling or a hard PII value before it is personal.
+    """
     named = _kind_from_name(table, column)
     if named:
         return named
@@ -712,8 +764,10 @@ def classify_column(
         return "name"
     # Shape alone is not a cue on a typed date or timestamp column.
     # Free-text cells and a person/birth table still mask a whole-value date.
-    if _values_look_like_dob(values) and _whole_date_is_dob(col, table):
+    if _values_look_like_dob(values) and _whole_date_is_dob(col, table, siblings):
         return "dob"
+    if _has_person_sibling(siblings) and _generic_name_column(col):
+        return "name"
     return None
 
 
@@ -722,10 +776,11 @@ def column_is_pii(
     values: Sequence[object] = (),
     *,
     table: str | None = None,
+    siblings: Sequence[str] = (),
 ) -> bool:
     """True when the column must not leave DMS as raw values. Errors fail closed."""
     try:
-        return classify_column(column, values, table=table) is not None
+        return classify_column(column, values, table=table, siblings=siblings) is not None
     except Exception:
         return True
 
@@ -1034,6 +1089,7 @@ def _column_kinds(
     for key in keys:
         sample = [row.get(key) for row in rows if key in row]
         table, col = _split_key(key)
+        siblings = tuple(k for k in keys if k != key)
         kind = None
         try:
             dates = _values_look_like_dob(sample)
@@ -1056,7 +1112,7 @@ def _column_kinds(
                 else:
                     kind = "dob"
             else:
-                kind = classify_column(col, sample, table=table)
+                kind = classify_column(col, sample, table=table, siblings=siblings)
         except Exception:
             kind = "unknown"
         if kind:
