@@ -13,6 +13,7 @@ import { ScopeChip } from "@/components/ScopeChip";
 import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { SourcesOpenButton } from "@/components/SourcePanel";
 import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppContext";
+import { readAsk } from "@/lib/askLink";
 import { fetchContextMap } from "@/lib/contextLens";
 import { useFeature } from "@/lib/features";
 import { starters, type Starter } from "@/lib/nextSteps";
@@ -61,6 +62,7 @@ export function ChatPage() {
     groundedTables,
     groundedLabels,
     setGrounded,
+    setActiveSpaceId,
     productMode,
   } = useApp();
   const isLg = useIsLg();
@@ -169,10 +171,18 @@ export function ChatPage() {
       setCreateKind(s.deliverable);
       consumed = true;
     }
+    // An address with a question in it, such as the way back from a job in Netie Crew (lib/askLink.ts).
+    // It fills the box in its Space. The person reads it and presses.
+    const linked = readAsk(location.hash);
+    if (linked) {
+      if (linked.spaceId) setActiveSpaceId(linked.spaceId);
+      setDraft(linked.question);
+      consumed = true;
+    }
     if (consumed) {
       navigate(location.pathname, { replace: true, state: null });
     }
-  }, [location, navigate, setGrounded]);
+  }, [location, navigate, setGrounded, setActiveSpaceId]);
 
   const submit = (q: string) => {
     const trimmed = q.trim();
@@ -196,7 +206,7 @@ export function ChatPage() {
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       {groundedTables.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-accent)]/40 bg-[var(--color-accent)]/5 px-6 py-2 text-xs max-lg:px-4">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-accent)]/40 bg-[var(--color-fill)]/5 px-6 py-2 text-xs max-lg:px-4">
           <span className="font-medium text-[var(--color-ink)]">
             Grounded in {groundedTables.length}{" "}
             {groundedTables.length === 1 ? "file" : "files"}
@@ -223,7 +233,7 @@ export function ChatPage() {
       >
         {empty ? (
           <div className={`hello mx-auto ${chatWidth}`}>
-            <h1 className="font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight text-[var(--color-ink)]">
+            <h1 className="text-page font-semibold text-[var(--color-ink)]">
               {productMode === "cream" ? "Ask your company's data" : "Ask about your data"}
             </h1>
             <p className="mt-2 text-[var(--color-ink-muted)]">
@@ -287,7 +297,7 @@ export function ChatPage() {
               </div></div>
             )}
             {suggestions.length > 0 && starts.length === 0 && (
-              <p className="mt-8 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+              <p className="mt-8 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
                 Suggested
               </p>
             )}
@@ -344,6 +354,7 @@ export function ChatPage() {
                   <AnswerMessage
                     envelope={m.envelope}
                     question={askedBefore(messages, index)}
+                    spaceId={m.spaceId}
                     seeds={seedsFromMessages(messages)}
                   />
                 </div>
@@ -409,7 +420,7 @@ export function ChatPage() {
             </p>
           )}
           {askQueueDepth > 0 && (
-            <p className="text-[11px] text-[var(--color-ink-muted)]">
+            <p className="text-xs text-[var(--color-ink-muted)]">
               {askQueueDepth} question{askQueueDepth === 1 ? "" : "s"} queued. It is sent after the
               current answer.
             </p>

@@ -117,7 +117,7 @@ export function SignPanel({ enabled, spaceId = null }: { enabled: boolean; space
 
   return (
     <section className="mt-8 max-w-xl" data-testid="sign-panel">
-      <h2 className="font-[family-name:var(--font-display)] text-xl font-semibold">Sign</h2>
+      <h2 className="text-sm font-medium">Sign</h2>
       <p className="mt-2 text-sm" data-testid="sign-purpose">
         Put your signature on a title and keep a signed record of it.
       </p>
@@ -160,7 +160,7 @@ export function SignPanel({ enabled, spaceId = null }: { enabled: boolean; space
       </div>
       {kind === "typed" ? (
         <input
-          className="mt-4 w-full border border-[var(--color-line)] px-3 py-2 font-serif text-2xl italic"
+          className="mt-4 w-full border border-[var(--color-line)] px-3 py-2 text-page"
           value={typed}
           onChange={(event) => setTyped(event.target.value)}
           placeholder="Your name"
@@ -172,7 +172,7 @@ export function SignPanel({ enabled, spaceId = null }: { enabled: boolean; space
           ref={canvasRef}
           width={320}
           height={80}
-          className="mt-4 w-full border border-[var(--color-line)] bg-white"
+          className="mt-4 w-full border border-[var(--color-line)] bg-[#fff]"
           aria-label="Draw a signature"
           onPointerDown={(event) => pointer(event, true)}
           onPointerMove={(event) => {

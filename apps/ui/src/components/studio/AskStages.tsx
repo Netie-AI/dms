@@ -137,52 +137,69 @@ export function AskStages({
 
   const waiting = waitingNote(Math.floor((last?.t_ms ?? 0) / 1000) + (open ? tick : 0));
 
+  const now = rows[rows.length - 1];
+  const nowSeconds = Math.max(0, Math.floor(now.t_ms / 1000)) + (open ? tick : 0);
+
+  // Crew issue #13: while it works, one line says what it does now and does not jump: the dot, the
+  // words and the seconds keep their places, and only the words and the count change. Stop is on
+  // the same line. Every step so far stays one tap away, folded under it.
   return (
-    <div data-testid={testId} className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
-          {heading}
+    <div data-testid={testId} className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2">
+      <div className="flex min-h-11 items-center gap-3 lg:min-h-8">
+        {open ? (
+          <span
+            data-testid="ask-breath"
+            aria-hidden="true"
+            className="ask-breath inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-fill)]"
+          />
+        ) : (
+          <span aria-hidden="true" className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-line)]" />
+        )}
+        <p data-testid="ask-now" role="status" aria-live="polite" className="min-w-0 flex-1 truncate text-sm text-[var(--color-ink)]">
+          {stageLabel(now)}
         </p>
+        <span className="w-10 shrink-0 text-right text-xs tabular-nums text-[var(--color-ink-muted)]">{nowSeconds}s</span>
         {onCancel ? (
           <button
             type="button"
             data-testid="ask-stages-cancel"
             onClick={onCancel}
-            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+            className="shrink-0 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 text-sm font-medium text-[var(--color-ink)]"
           >
-            Cancel
+            Stop
           </button>
         ) : null}
       </div>
-      <ol className="mt-2 grid gap-1">
-        {rows.map((event, index) => {
-          const base = Math.max(0, Math.floor(event.t_ms / 1000));
-          const live = index === rows.length - 1 && event.status === "started";
-          const seconds = live ? base + tick : base;
-          return (
-            <li
-              key={`${event.stage}-${event.table ?? ""}`}
-              data-testid="ask-stage"
-              data-stage={event.stage}
-              data-status={event.status}
-              className="flex items-baseline justify-between gap-3 text-sm text-[var(--color-ink)] transition-opacity duration-300 motion-reduce:transition-none"
-            >
-              <span className="flex items-center gap-2">
-                {live ? (
+      <details className="mt-1">
+        <summary className="cursor-pointer text-xs text-[var(--color-ink-muted)]">
+          {heading}, {rows.length} {rows.length === 1 ? "step" : "steps"}
+        </summary>
+        <ol className="mt-1 grid gap-1 pb-1">
+          {rows.map((event, index) => {
+            const base = Math.max(0, Math.floor(event.t_ms / 1000));
+            const live = index === rows.length - 1 && event.status === "started";
+            const seconds = live ? base + tick : base;
+            return (
+              <li
+                key={`${event.stage}-${event.table ?? ""}`}
+                data-testid="ask-stage"
+                data-stage={event.stage}
+                data-status={event.status}
+                className="flex items-baseline justify-between gap-3 text-sm text-[var(--color-ink)] transition-opacity duration-300 motion-reduce:transition-none"
+              >
+                <span className="flex items-center gap-2">
                   <span
-                    data-testid="ask-breath"
-                    className="ask-breath inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]"
+                    aria-hidden="true"
+                    className={`inline-block h-2 w-2 shrink-0 rounded-full ${live ? "bg-[var(--color-fill)]" : "bg-[var(--color-line)]"}`}
                   />
-                ) : (
-                  <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-line)]" />
-                )}
-                {stageLabel(event)}
-              </span>
-              <span className="text-xs text-[var(--color-ink-muted)]">{seconds}s</span>
-            </li>
-          );
-        })}
-      </ol>
+                  {stageLabel(event)}
+                </span>
+                <span className="text-xs tabular-nums text-[var(--color-ink-muted)]">{seconds}s</span>
+              </li>
+            );
+          })}
+        </ol>
+      </details>
       {waiting ? (
         <p data-testid="ask-waiting" className="mt-2 text-sm text-[var(--color-ink-muted)]">
           {waiting}

@@ -530,7 +530,7 @@ test.describe("IPHONE-PWA charts on desktop", () => {
     await page.waitForLoadState("networkidle");
     const answer = await askQuestion(page, "Top 5 selling SKUs by revenue");
     const chart = answer.getByTestId("answer-chart").first();
-    const rects = await chart.locator('svg rect[fill="var(--color-accent)"]').evaluateAll((els) => els.map((e) => e.getAttribute("height")));
+    const rects = await chart.locator('svg rect[fill="var(--color-series)"]').evaluateAll((els) => els.map((e) => e.getAttribute("height")));
     expect(rects[1]).toBe(rects[2]); // negative and zero: the same 2 unit minimum, as in the reference
     expect(await chart.evaluate((el) => el.innerHTML.includes("repeating-linear-gradient"))).toBe(false);
     // The empty label draws as empty text in the SVG, as the reference did.

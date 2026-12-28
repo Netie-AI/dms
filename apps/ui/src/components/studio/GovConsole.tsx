@@ -161,10 +161,10 @@ export function GovConsole() {
         .gov-rise { animation: gov-rise 0.45s ease; }
         .gov-bar { transition: width 0.6s ease; }
       `}</style>
-      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
         Governance
       </p>
-      <h2 className="mt-2 font-[family-name:var(--font-display)] text-2xl font-semibold tracking-tight">
+      <h2 className="mt-2 text-page font-semibold">
         Spend, questions, and blocks
       </h2>
       <p className="mt-2 max-w-2xl text-sm text-[var(--color-ink-muted)]">
@@ -183,10 +183,10 @@ export function GovConsole() {
             key={label}
             className="border border-[var(--color-line)] bg-[var(--color-surface)]/80 px-4 py-3"
           >
-            <p className="text-[11px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+            <p className="text-xs uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
               {label}
             </p>
-            <p className="mt-1 text-2xl font-semibold text-[var(--color-ink)]">{value}</p>
+            <p className="mt-1 text-page font-semibold tabular-nums text-[var(--color-ink)]">{value}</p>
           </div>
         ))}
       </div>
@@ -215,7 +215,7 @@ export function GovConsole() {
                   </div>
                   <div className="mt-1 h-1.5 bg-[var(--color-paper-2)]">
                     <div
-                      className="gov-bar h-1.5 bg-[var(--color-accent)]"
+                      className="gov-bar h-1.5 bg-[var(--color-fill)]"
                       style={{ width: `${Math.round(tokenRatio * 100)}%` }}
                     />
                   </div>

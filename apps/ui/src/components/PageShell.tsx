@@ -20,10 +20,10 @@ export function PageHeader({
   return (
     <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--color-line)] pb-5">
       <div className="min-w-0">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
           {phase}
         </p>
-        <h1 className="mt-1.5 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight">
+        <h1 className="mt-1.5 text-page font-semibold">
           {title}
         </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--color-ink-muted)]">
@@ -64,13 +64,13 @@ export function StatTile({
           : "text-[var(--color-ink)]";
   return (
     <div className="border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-3.5 py-3">
-      <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
         {label}
       </p>
-      <p className={`mt-1 font-[family-name:var(--font-display)] text-2xl leading-none ${accent}`}>
+      <p className={`mt-1 text-page font-semibold leading-none tabular-nums ${accent}`}>
         {value}
       </p>
-      {hint ? <p className="mt-1.5 text-[11px] text-[var(--color-ink-muted)]">{hint}</p> : null}
+      {hint ? <p className="mt-1.5 text-xs text-[var(--color-ink-muted)]">{hint}</p> : null}
     </div>
   );
 }
@@ -91,7 +91,7 @@ export function Section({
   return (
     <section className="mt-8">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="font-[family-name:var(--font-display)] text-xl font-semibold tracking-tight">
+        <h2 className="text-sm font-medium">
           {title}
           {count != null && (
             <span className="ml-2 text-sm font-normal text-[var(--color-ink-muted)]">{count}</span>
@@ -228,7 +228,7 @@ export function Pill({
   return (
     <span
       title={title}
-      className={`inline-flex items-center border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${cls}`}
+      className={`inline-flex items-center border px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide ${cls}`}
     >
       {children}
     </span>

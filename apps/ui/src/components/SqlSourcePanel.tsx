@@ -97,7 +97,7 @@ export function SqlSourcePanel({
       data-testid="sql-source-panel"
       className="border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4"
     >
-      <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
         Connector
       </p>
       <p className="mt-2 max-w-2xl text-sm text-[var(--color-ink-muted)]">
@@ -243,7 +243,7 @@ export function SqlSourcePanel({
             type="submit"
             disabled={busy || !host.trim() || !database.trim() || !user.trim()}
             data-testid="sql-source-submit"
-            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
+            className="border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1.5 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90 disabled:opacity-50"
           >
             {busy ? "Copying…" : "Copy the rows in"}
           </button>

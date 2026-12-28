@@ -24,7 +24,7 @@ const ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
 const cell =
   "flex min-h-[3.25rem] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 border-t-2 px-1 pt-1.5 pb-1";
-const label = "max-w-full truncate text-[11px] font-semibold tracking-wide";
+const label = "max-w-full truncate text-[11px] font-medium tracking-wide";
 const idle = "border-transparent text-[var(--color-ink-muted)]";
 const active = "border-[var(--color-accent)] text-[var(--color-accent)]";
 

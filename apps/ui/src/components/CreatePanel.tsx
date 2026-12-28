@@ -28,7 +28,7 @@ const COPY: Record<CreateKind, { title: string; first: string; ready: string }> 
 };
 
 const MAIN =
-  "min-h-11 bg-[var(--color-accent)] px-4 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90";
+  "min-h-11 bg-[var(--color-fill)] px-4 text-sm font-medium text-[var(--color-on-accent)] hover:opacity-90";
 
 /**
  * STUDIO-UI-03: what "+ New, Create ..." opens. It sits inside the page, so the top bar and the
@@ -58,7 +58,7 @@ export function CreatePanel({
       <div
         aria-hidden="true"
         data-testid="create-panel-backdrop"
-        className="absolute inset-0 z-20 bg-black/40"
+        className="absolute inset-0 z-20 bg-[var(--color-scrim)]"
         onClick={onClose}
       />
       <section
@@ -69,7 +69,7 @@ export function CreatePanel({
         className="absolute inset-y-0 right-0 z-30 flex w-full max-w-lg flex-col border-l border-[var(--color-line)] bg-[var(--color-panel)]"
       >
         <div className="flex items-center justify-between gap-3 border-b border-[var(--color-line)] py-2 pr-2 pl-5">
-          <h2 className="font-[family-name:var(--font-display)] text-xl font-semibold tracking-tight text-[var(--color-ink)]">
+          <h2 className="text-page font-semibold text-[var(--color-ink)]">
             {copy.title}
           </h2>
           <button

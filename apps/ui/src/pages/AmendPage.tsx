@@ -125,10 +125,10 @@ export function AmendPage({
 
   return (
     <div className="h-full overflow-y-auto px-8 py-8">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
         Corrections
       </p>
-      <h1 className="mt-2 font-[family-name:var(--font-display)] text-3xl font-semibold tracking-tight">
+      <h1 className="mt-2 text-page font-semibold">
         Amend
       </h1>
       <p className="mt-3 max-w-xl text-[var(--color-ink-muted)]">
@@ -143,7 +143,7 @@ export function AmendPage({
         <button
           type="button"
           onClick={() => void propose()}
-          className="h-10 bg-[var(--color-accent)] px-4 text-sm text-[var(--color-on-accent)]"
+          className="h-10 bg-[var(--color-fill)] px-4 text-sm text-[var(--color-on-accent)]"
         >
           Propose
         </button>

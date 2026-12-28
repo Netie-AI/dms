@@ -24,8 +24,7 @@
 
 .pipeline-intro__title {
   margin-top: 0.35rem;
-  font-family: var(--font-display);
-  font-size: 1.35rem;
+  font-size: 1.25rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--color-ink);
@@ -34,7 +33,7 @@
 .pipeline-intro__lede {
   margin-top: 0.35rem;
   max-width: 36rem;
-  font-size: 0.9rem;
+  font-size: 0.875rem;
   line-height: 1.45;
   color: var(--color-ink-muted);
 }
@@ -55,7 +54,7 @@
 
 .pipeline-intro__space {
   margin-top: 0.45rem;
-  font-size: 0.85rem;
+  font-size: 0.8125rem;
   color: var(--color-ink);
 }
 
@@ -94,17 +93,17 @@
   border-radius: 999px;
   background: var(--color-line);
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-ink);
 }
 
 .pipeline-intro__step[aria-current="step"] .pipeline-intro__n {
-  background: var(--color-accent);
+  background: var(--color-fill);
   color: var(--color-on-accent);
 }
 
 .pipeline-intro__step-title {
-  font-size: 0.9rem;
+  font-size: 0.875rem;
   font-weight: 600;
 }
 
@@ -120,9 +119,7 @@
   margin-top: 0.85rem;
   min-height: 11.5rem;
   border: 1px solid var(--color-line);
-  background:
-    radial-gradient(900px 180px at 0% 0%, var(--color-accent-soft) 0%, transparent 55%),
-    var(--color-paper);
+  background: var(--color-paper);
   overflow: hidden;
 }
 
@@ -151,14 +148,14 @@
 
 .pipeline-intro__caption p {
   margin: 0.35rem 0 0;
-  font-size: 0.85rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
   color: var(--color-ink-muted);
 }
 
 .pipeline-intro__caption strong {
   display: block;
-  font-size: 0.95rem;
+  font-size: 0.9375rem;
   color: var(--color-ink);
 }
 
@@ -305,7 +302,7 @@
   inset: 0;
   border: 1px solid var(--color-line);
   background: var(--color-surface);
-  box-shadow: 0 6px 16px rgb(26 35 50 / 0.08);
+  box-shadow: var(--shade-3);
   animation: pipe-stack 500ms ease both;
 }
 
@@ -343,8 +340,8 @@
 }
 
 .pipeline-intro__tour {
-  border: 1px solid var(--color-accent);
-  background: var(--color-accent);
+  border: 1px solid var(--color-fill);
+  background: var(--color-fill);
   padding: 0.4rem 0.85rem;
   font-size: 0.875rem;
   font-weight: 600;

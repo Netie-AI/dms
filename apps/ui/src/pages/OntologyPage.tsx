@@ -140,7 +140,7 @@ function OntologyMap({
                   x={mx}
                   y={my - 4}
                   textAnchor="middle"
-                  className="fill-[var(--color-ink-muted)] text-[10px]"
+                  className="fill-[var(--color-ink-muted)] text-xs"
                 >
                   {e.source_property} → {e.target_property} · {e.cardinality}
                 </text>
@@ -171,7 +171,7 @@ function OntologyMap({
                 x={w / 2}
                 y={18}
                 textAnchor="middle"
-                className="fill-[var(--color-ink)] text-[12px] font-semibold"
+                className="fill-[var(--color-ink)] text-xs font-semibold"
               >
                 {n.label}
               </text>
@@ -179,7 +179,7 @@ function OntologyMap({
                 x={w / 2}
                 y={32}
                 textAnchor="middle"
-                className="fill-[var(--color-ink-muted)] text-[10px]"
+                className="fill-[var(--color-ink-muted)] text-xs"
               >
                 {n.property_count} props · {n.metric_count} metrics
               </text>
@@ -241,7 +241,7 @@ function OntologyNeighbourhood({
         ← All object types
       </button>
       <div className="px-3.5 py-3">
-        <h3 className="break-all font-[family-name:var(--font-display)] text-xl font-semibold">
+        <h3 className="break-all text-base font-medium">
           {current.label}
         </h3>
         <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
@@ -307,7 +307,7 @@ function ObjectCard({
         <div className="min-w-0">
           <p className="font-medium text-[var(--color-ink)]">
             {object.id}
-            <span className="ml-2 font-mono text-[11px] text-[var(--color-ink-muted)]">
+            <span className="ml-2 font-mono text-xs text-[var(--color-ink-muted)]">
               pk {object.primary_key}
             </span>
           </p>
@@ -335,7 +335,7 @@ function ObjectCard({
         <div className="border-t border-[var(--color-line)] px-3.5 py-3">
           <table className="w-full text-left text-sm">
             <thead>
-              <tr className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+              <tr className="text-xs uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
                 <th className="pb-1.5 pr-3 font-semibold">Property</th>
                 <th className="pb-1.5 pr-3 font-semibold">Type</th>
                 <th className="pb-1.5 font-semibold">Agent access</th>
@@ -348,7 +348,7 @@ function ObjectCard({
                   <td className="py-1.5 pr-3 font-mono text-xs">
                     {p.name}
                     {p.name === object.primary_key && (
-                      <span className="ml-1.5 text-[10px] text-[var(--color-accent)]">pk</span>
+                      <span className="ml-1.5 text-xs text-[var(--color-accent)]">pk</span>
                     )}
                   </td>
                   <td className="py-1.5 pr-3 text-xs text-[var(--color-ink-muted)]">{p.type}</td>
@@ -388,7 +388,7 @@ function ObjectCard({
           )}
           {object.metric_ids.length > 0 && (
             <div className="mt-3">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
                 Governed ways to ask
               </p>
               <ul className="mt-1.5 flex flex-wrap gap-1.5">
@@ -437,16 +437,16 @@ function MetricRow({ metric }: { metric: OntologyMetric }) {
       </button>
       {open && (
         <div className="border-t border-[var(--color-line)] px-3.5 py-3">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             Recognised phrasings
           </p>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
             {metric.synonyms.length ? metric.synonyms.join(" · ") : "— none registered —"}
           </p>
-          <p className="mt-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="mt-3 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             Compiled SQL
           </p>
-          <pre className="mt-1 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-2.5 text-[11px] leading-relaxed">
+          <pre className="mt-1 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-2.5 text-xs leading-relaxed">
             {metric.sql}
           </pre>
         </div>
@@ -510,7 +510,7 @@ export function OntologyPage() {
   return (
     <Page>
       {/* Shared components set 10-11px labels; below lg lift them to the 12px floor. */}
-      <div className="max-lg:[&_[class*='text-[10px]']]:!text-xs max-lg:[&_[class*='text-[11px]']]:!text-xs">
+      <div className="max-lg:[&_[class*='text-xs']]:!text-xs max-lg:[&_[class*='text-xs']]:!text-xs">
       <PageHeader
         phase="Shared vocabulary"
         title="Ontology"
@@ -771,7 +771,7 @@ export function OntologyPage() {
                       </span>
                     </div>
                     <p className="mt-1 text-sm text-[var(--color-ink-muted)]">{a.description}</p>
-                    <p className="mt-1 font-mono text-[11px] text-[var(--color-ink-muted)]">
+                    <p className="mt-1 font-mono text-xs text-[var(--color-ink-muted)]">
                       ledger: {a.ledger_event_type}
                       {a.params.length ? ` · params: ${a.params.join(", ")}` : ""}
                     </p>
@@ -817,7 +817,7 @@ export function OntologyPage() {
                 <li key={f.id} className="px-3.5 py-2.5">
                   <p className="font-mono text-sm">{f.id}</p>
                   <p className="mt-0.5 text-sm text-[var(--color-ink-muted)]">{f.description}</p>
-                  <p className="mt-0.5 font-mono text-[11px] text-[var(--color-ink-muted)]">
+                  <p className="mt-0.5 font-mono text-xs text-[var(--color-ink-muted)]">
                     {f.module}:{f.callable}
                   </p>
                 </li>

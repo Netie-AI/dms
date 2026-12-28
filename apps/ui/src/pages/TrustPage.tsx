@@ -56,7 +56,7 @@ function VerificationBar({
           style={{ width: pctOf(scored) }}
         />
         <div
-          className="absolute inset-y-0 left-0 bg-[var(--color-accent)]"
+          className="absolute inset-y-0 left-0 bg-[var(--color-fill)]"
           style={{ width: pctOf(verified) }}
         />
       </div>
@@ -161,11 +161,11 @@ function RunCard({
                 Show the {wrong} wrong
               </button>
             )}
-            <span className="font-mono text-[10px] text-[var(--color-ink-muted)]">{run.file}</span>
+            <span className="font-mono text-xs text-[var(--color-ink-muted)]">{run.file}</span>
           </div>
         </>
       ) : (
-        <p className="mt-2 font-mono text-[11px] text-[var(--color-ink-muted)]">
+        <p className="mt-2 font-mono text-xs text-[var(--color-ink-muted)]">
           no artifact at {run.file}
         </p>
       )}
@@ -180,7 +180,7 @@ function CategoryTable({ run }: { run: TrustRun }) {
     <div className="overflow-x-auto border border-[var(--color-line)] bg-[var(--color-surface)]/60">
       <table className="w-full text-left text-sm">
         <thead>
-          <tr className="text-[10px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <tr className="text-xs uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             <th className="px-3 py-2 font-semibold">Category</th>
             <th className="px-3 py-2 font-semibold">n</th>
             <th className="px-3 py-2 font-semibold">Correct</th>
@@ -254,7 +254,7 @@ function CaseList({ items }: { items: TrustRunDetailItem[] }) {
             <p className="mt-0.5 text-xs text-[var(--color-ink-muted)]">{item.detail}</p>
           )}
           {item.sql_used && (
-            <pre className="mt-1.5 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-2 text-[11px]">
+            <pre className="mt-1.5 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-2 text-xs">
               {item.sql_used}
             </pre>
           )}
@@ -400,7 +400,7 @@ export function TrustPage() {
             }`}
           >
             <div className="flex flex-wrap items-center gap-2">
-              <p className="font-[family-name:var(--font-display)] text-xl font-semibold">
+              <p className="text-base font-medium">
                 “{claimHeadline(claim)}”
               </p>
               <Pill tone={claim.supported ? "ok" : "warn"}>

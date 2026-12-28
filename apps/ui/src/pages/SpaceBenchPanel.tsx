@@ -72,7 +72,7 @@ export function SpaceBenchView({
           <>
             <p
               data-testid="trust-bench-wrong"
-              className={`font-[family-name:var(--font-display)] text-3xl font-semibold ${
+              className={`text-hero font-semibold ${
                 score.WRONG > 0 ? "text-[var(--color-danger)]" : ""
               }`}
             >
@@ -194,7 +194,7 @@ function BenchRow({
         {row.review ? `, marked ${row.review}` : ""}
       </p>
       {row.served_sql && (
-        <pre className="mt-1 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-2 text-[11px]">
+        <pre className="mt-1 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-2 text-xs">
           {row.served_sql}
         </pre>
       )}

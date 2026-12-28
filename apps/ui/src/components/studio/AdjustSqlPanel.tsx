@@ -144,7 +144,7 @@ export function AdjustSqlEditorView({
     question.trim().length > 0;
   return (
     <div data-testid="studio-adjust-panel" className="mt-3 border border-[var(--color-line)] px-3 py-3">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
         Adjust SQL
       </p>
       <textarea
@@ -169,7 +169,7 @@ export function AdjustSqlEditorView({
           data-testid="studio-adjust-save"
           disabled={!canSave}
           onClick={onSave}
-          className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 py-1 text-sm text-[var(--color-on-accent)] disabled:opacity-50"
+          className="border border-[var(--color-fill)] bg-[var(--color-fill)] px-3 py-1 text-sm text-[var(--color-on-accent)] disabled:opacity-50"
         >
           Save as verified for this question
         </button>

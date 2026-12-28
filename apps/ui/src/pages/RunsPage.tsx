@@ -75,7 +75,7 @@ function RunRow({ run }: { run: RunRecord }) {
               {[run.stage, run.reason].filter(Boolean).join(" · ")}
             </p>
           ) : null}
-          <p className="mt-0.5 font-mono text-[10px] text-[var(--color-ink-muted)]">
+          <p className="mt-0.5 font-mono text-xs text-[var(--color-ink-muted)]">
             {run.created_at ?? "no timestamp"} · {run.id}
             {run.ledger_seq != null ? ` · ledger #${run.ledger_seq}` : ""}
           </p>

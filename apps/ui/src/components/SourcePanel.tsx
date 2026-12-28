@@ -107,7 +107,7 @@ export function SourcePanel() {
         type="button"
         data-testid="source-panel-backdrop"
         aria-label="Dismiss sources"
-        className="fixed inset-0 top-12 z-30 bg-black/40 lg:hidden"
+        className="fixed inset-0 top-12 z-30 bg-[var(--color-scrim)] lg:hidden"
         onClick={() => setSourcePanelOpen(false)}
       />
       <aside
@@ -120,7 +120,7 @@ export function SourcePanel() {
       >
       <div className="flex items-center justify-between border-b border-[var(--color-line)] px-3 py-3">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             Sources
           </p>
           <p className="mt-0.5 text-sm text-[var(--color-ink)]">
@@ -196,7 +196,7 @@ export function SourcePanel() {
                     {src.source_kind === "sql" && src.extracted_at ? (
                       <p
                         data-testid="source-extracted-at"
-                        className="mt-1 text-[10px] text-[var(--color-ink-muted)]"
+                        className="mt-1 text-xs text-[var(--color-ink-muted)]"
                       >
                         extracted {src.extracted_at}
                       </p>
@@ -205,7 +205,7 @@ export function SourcePanel() {
                   {open && (
                     <div className="mt-1 space-y-2 px-1 pb-2">
                       {src.origin_uri && (
-                        <p className="break-all font-mono text-[10px] text-[var(--color-ink-muted)]">
+                        <p className="break-all font-mono text-xs text-[var(--color-ink-muted)]">
                           {src.origin_uri}
                         </p>
                       )}

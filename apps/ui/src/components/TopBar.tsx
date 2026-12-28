@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { AppSwitchSlot } from "@/components/AppSwitchSlot";
+import { LookSwitch } from "@/components/LookSwitch";
 import { NavIcon } from "@/components/NavIcon";
 import { useSession } from "@/components/SignInGate";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
@@ -59,7 +61,8 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
     <header
       // An open drawer or Sources sheet is modal: the top bar behind it takes no focus or taps.
       inert={inert}
-      className="relative z-40 flex h-12 max-lg:short:h-[45px] min-w-0 shrink-0 items-center gap-2 overflow-visible border-b border-[var(--color-line)] bg-[var(--color-panel)]/90 px-2 backdrop-blur-sm lg:gap-3 lg:px-3">
+      className="relative z-40 flex h-12 max-lg:short:h-[45px] min-w-0 shrink-0 items-center gap-2 max-[359px]:gap-1 overflow-visible border-b border-[var(--color-line-soft)] bg-[var(--color-panel)] px-2 lg:gap-3 lg:px-3">
+      <AppSwitchSlot />
       <button
         ref={toggle}
         type="button"
@@ -82,7 +85,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         onChange={(e) =>
           setActiveSpaceId(e.target.value === "" ? null : e.target.value)
         }
-        className="h-11 min-w-[8rem] flex-1 lg:h-8 border border-[var(--color-line)] bg-transparent px-2 text-sm lg:max-w-[12rem] lg:flex-none"
+        className="h-11 min-w-[4.5rem] flex-1 lg:h-8 border border-[var(--color-line)] bg-transparent px-2 text-sm lg:max-w-[12rem] lg:flex-none"
       >
         <option value="">Company-wide</option>
         {spaces.map((s) => (
@@ -97,7 +100,8 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
           type="button"
           data-testid="topbar-new"
           onClick={() => setNewOpen((o) => !o)}
-          className="h-11 shrink-0 border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 lg:h-8 text-sm font-medium text-[var(--color-on-accent)]"
+          // One green button on a screen (crew issue #13): the page's own action keeps the fill.
+          className="h-11 shrink-0 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 lg:h-8 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-paper-2)]"
           aria-expanded={newOpen}
           aria-haspopup="menu"
         >
@@ -107,7 +111,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         {newOpen && (
           <div
             data-testid="topbar-new-menu"
-            className="absolute top-full z-50 mt-1 w-max min-w-[13rem] max-w-[calc(100vw-1rem)] border border-[var(--color-line)] bg-[var(--color-panel)] py-1 shadow-sm max-lg:right-0 max-lg:left-auto lg:left-0"
+            className="absolute top-full z-50 mt-1 w-max min-w-[13rem] max-w-[calc(100vw-1rem)] border border-[var(--color-line)] bg-[var(--color-panel)] py-1 shadow-[var(--shade-3)] max-lg:right-0 max-lg:left-auto lg:left-0"
           >
             <button
               type="button"
@@ -249,7 +253,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         {apiOnline === true ? "Connected" : apiOnline === false ? "Offline" : "Connecting…"}
       </span>
 
-      <span className="hidden text-[10px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)] lg:inline">
+      <span className="hidden text-xs uppercase tracking-[0.12em] text-[var(--color-ink-muted)] lg:inline">
         {productMode === "cream" ? "Ask" : "Operate"}
       </span>
 
@@ -273,10 +277,12 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         </span>
       )}
 
+      <LookSwitch />
+
       <button
         type="button"
         onClick={() => setProductMode(nextMode)}
-        className="h-11 shrink-0 border border-[var(--color-accent)] px-2.5 text-sm lg:h-8 font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]"
+        className="h-11 shrink-0 border border-[var(--color-line)] px-2.5 text-sm lg:h-8 font-medium text-[var(--color-ink)] hover:bg-[var(--color-paper-2)]"
         aria-label={
           productMode === "cream" ? "Switch to operator mode" : "Switch to ask mode"
         }

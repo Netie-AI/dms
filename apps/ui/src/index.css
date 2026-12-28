@@ -1,59 +1,74 @@
 @import "tailwindcss";
+@import "./crew-tokens.css";
 
 /* A landscape phone: short, and (with max-lg:) narrower than lg. Used only as max-lg:short:. */
 @custom-variant short (@media (max-height: 30rem));
 
+/*
+ * The Tailwind theme is the Crew list (crew-tokens.css) and nothing else: Tailwind's own palette,
+ * sizes and weights are cleared, so a class outside the list draws nothing and
+ * src/lib/crewLook.test.ts names it. The --color-* names the pages already use are kept and point
+ * at the Crew tokens, so light and dark come from one place.
+ */
 @theme {
-  --font-sans: "Figtree", ui-sans-serif, sans-serif;
-  --font-display: "Fraunces", ui-serif, Georgia, serif;
-  --color-ink: #1a2332;
-  --color-ink-muted: #5a6578;
-  --color-paper: #f3f0ea;
-  --color-paper-2: #e8e4db;
-  --color-panel: #faf8f4;
-  --color-surface: #ffffff;
-  --color-line: #d4cfc4;
-  --color-accent: #0d6b5c;
-  --color-accent-soft: #d8efe9;
-  --color-on-accent: #ffffff;
-  /* 5.8:1 on warn-soft. The demo banner is 12px text that rule 11 says must be unmissable. */
-  --color-warn: #7a5210;
-  --color-warn-soft: #f5ebd4;
-  --color-danger: #9b2c2c;
-  --color-badge-ok: #1f6b45;
-  --color-badge-warn: #8a5a10;
-  --color-badge-mute: #5a6578;
-}
+  --color-*: initial;
+  --text-*: initial;
+  --font-weight-*: initial;
+  --shadow-*: initial;
 
-:root {
-  color-scheme: light;
-  --app-background:
-    radial-gradient(1200px 600px at 10% -10%, #e4efe9 0%, transparent 55%),
-    radial-gradient(900px 500px at 100% 0%, #ebe4d6 0%, transparent 50%),
-    var(--color-paper);
-}
+  --font-sans: var(--sans);
 
-:root[data-theme="graphite"] {
-  color-scheme: dark;
-  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
-  --font-display: Inter, ui-sans-serif, system-ui, sans-serif;
-  --color-ink: #e5e5e5;
-  --color-ink-muted: #888888;
-  --color-paper: #050505;
-  --color-paper-2: #0a0a0a;
-  --color-panel: #111111;
-  --color-surface: #0d0d0d;
-  --color-line: #333333;
-  --color-accent: #00ff87;
-  --color-accent-soft: #123d2a;
-  --color-on-accent: #050505;
-  --color-warn: #ffaa00;
-  --color-warn-soft: #382b0d;
-  --color-danger: #ff4444;
-  --color-badge-ok: #00ff87;
-  --color-badge-warn: #ffaa00;
-  --color-badge-mute: #888888;
-  --app-background: var(--color-paper);
+  /* 12 small, 13 table, 14 body and section, 15 talk, 20 page, 28 one figure. */
+  --text-xs: 12px;
+  --text-xs--line-height: 1.45;
+  --text-table: 13px;
+  --text-table--line-height: 1.45;
+  --text-sm: 14px;
+  --text-sm--line-height: 1.5;
+  --text-base: 15px;
+  --text-base--line-height: 1.55;
+  --text-page: 20px;
+  --text-page--line-height: 1.3;
+  --text-hero: 28px;
+  --text-hero--line-height: 1.15;
+
+  /* 600 page title, big figure, unread; 500 names and buttons; 400 the rest. */
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  --radius-work: var(--r-work);
+  --radius-control: var(--r-control);
+  --radius-lift: var(--r-lift);
+  --radius-glass: var(--r-glass);
+
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--mute);
+  --color-paper: var(--ground);
+  --color-paper-2: var(--raise);
+  --color-panel: var(--sheet);
+  --color-surface: var(--sheet);
+  --color-line: var(--line-2);
+  --color-line-soft: var(--line);
+  --color-accent: var(--main);
+  --color-accent-soft: var(--soft);
+  --color-fill: var(--fill);
+  --color-fill-2: var(--fill-2);
+  --color-on-fill: var(--on-fill);
+  --color-on-accent: var(--on-fill);
+  --color-warn: var(--ask);
+  --color-warn-soft: var(--ask-soft);
+  --color-warn-line: var(--ask-line);
+  --color-danger: var(--bad);
+  --color-danger-soft: var(--bad-soft);
+  --color-badge-ok: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-badge-warn: var(--ask);
+  --color-badge-mute: var(--mute);
+  --color-series: var(--series);
+  --color-scrim: var(--scrim);
 }
 
 * {
@@ -68,10 +83,14 @@ body,
 
 body {
   margin: 0;
-  font-family: var(--font-sans);
-  color: var(--color-ink);
-  background: var(--app-background);
+  font-family: var(--sans);
+  font-size: var(--s-body);
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--ground);
   -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss01";
 }
 
 /* In the base layer, so a utility on the same element still wins. */
@@ -87,12 +106,29 @@ body {
     align-content: center;
   }
 
+  /* One shape: a control is 7px round, a raised box 6px. A rounded-* utility still wins. */
+  button,
+  select,
+  input,
+  textarea {
+    border-radius: var(--r-control);
+  }
+
+  :where(main, aside, dialog, [role="dialog"]) :where(div, section, article, form, p, ul, ol, pre, details, label, a)[class~="border"] {
+    border-radius: var(--r-work);
+  }
+
+  /* A bordered link or chip in the top bar is a control. */
+  header :where(a, span)[class~="border"] {
+    border-radius: var(--r-control);
+  }
+
   input[type="radio"],
   input[type="checkbox"] {
     width: 1rem;
     height: 1rem;
     flex: none;
-    accent-color: var(--color-accent);
+    accent-color: var(--main);
   }
 
   label:has(> input[type="radio"], > input[type="checkbox"]) {
@@ -100,20 +136,28 @@ body {
   }
 
   :focus-visible {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--main);
     outline-offset: 2px;
+  }
+
+  /* Only transform and opacity move, on the one ease. */
+  button,
+  a,
+  summary {
+    transition-property: opacity, transform;
+    transition-duration: var(--t-press);
+    transition-timing-function: var(--ease);
+  }
+
+  table {
+    font-size: var(--s-table);
+    font-variant-numeric: tabular-nums;
   }
 }
 
 /* A figure or link inside a sentence keeps the line height of its text. */
 main .tap-pad {
   min-height: 0;
-}
-
-/* 12px text floor at every width. The one rule covers every 10px and 11px micro-label. */
-[class*="text-[10px]"],
-[class*="text-[11px]"] {
-  font-size: 0.75rem;
 }
 
 /* iPhone home-screen app (IPHONE-PWA-01). */
@@ -127,7 +171,19 @@ html {
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
+/* The Netie app switcher, top left. Until <netie-switch> is loaded the Netie tile and "DMS" inside
+   it show. */
+netie-switch:not(:defined) {
+  display: contents;
+}
+
 @media (max-width: 1023.98px) {
+  /* The top bar of a phone has room for the tile alone. */
+  netie-switch::part(name),
+  netie-switch::part(arrow) {
+    display: none;
+  }
+
   /* The shell scrolls its own panes; the page itself must not rubber-band. A phone rule: at lg the
      browser keeps its own overscroll gesture (swipe back on a trackpad). */
   body {
@@ -172,15 +228,16 @@ html {
     align-items: center;
     min-height: 2.75rem;
     padding: 0 0.75rem;
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--line-2);
+    border-radius: var(--r-control);
+    background: var(--sheet);
     white-space: nowrap;
     text-decoration: none;
   }
 
-  /* More chips are off to the right: fade the edge. A mask draws nothing, so no chip is hidden and no tap is caught. */
+  /* More chips are off to the right: the row ends on a thin line, so no chip is hidden and no tap is caught. */
   [data-testid="answer-actions"][data-more="true"] {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+    border-right: 1px solid var(--line-2);
   }
 }
 
@@ -193,11 +250,10 @@ html {
   }
 }
 
-/* A placeholder is the muted ink, not Tailwind's 50% of the text colour: that mix measured
-   3.12:1 in cream and 4.48:1 in graphite. */
+/* A placeholder is the muted ink, not Tailwind's 50% of the text colour. */
 input::placeholder,
 textarea::placeholder {
-  color: var(--color-ink-muted);
+  color: var(--mute);
   opacity: 1;
 }
 
@@ -214,7 +270,7 @@ textarea::placeholder {
 }
 
 .ask-breath {
-  animation: ask-breath 1.4s ease-in-out infinite;
+  animation: ask-breath 1.4s var(--ease) infinite;
 }
 
 @keyframes answer-land {
@@ -229,7 +285,7 @@ textarea::placeholder {
 }
 
 .answer-landed {
-  animation: answer-land 280ms ease-out;
+  animation: answer-land var(--t-page) var(--ease);
 }
 
 @keyframes choice-progress {
@@ -245,7 +301,7 @@ textarea::placeholder {
   position: relative;
   overflow: hidden;
   height: 3px;
-  background: var(--color-line);
+  background: var(--line);
 }
 
 .choice-progress::after {
@@ -255,8 +311,8 @@ textarea::placeholder {
   top: 0;
   height: 100%;
   width: 40%;
-  background: var(--color-accent);
-  animation: choice-progress 1.1s ease-in-out infinite;
+  background: var(--main);
+  animation: choice-progress 1.1s var(--ease) infinite;
 }
 
 .choice-progress-idle::after {
@@ -272,58 +328,45 @@ textarea::placeholder {
   }
 }
 
-/* BUSINESS-VIEW-01. The colours of a carbon-copy invoice book: white, pink and yellow slips, blue
-   carbon ink. Its own set, so no other page moves. */
+/* BUSINESS-VIEW-01. The business view had its own carbon-copy palette; it now reads the Crew
+   tokens like every other page. The --biz-* names stay so the page markup does not move. */
 .biz {
-  --biz-ground: #edf1f1;
-  --biz-sheet: #ffffff;
-  --biz-ink: #14211f;
-  --biz-soft: #56635f;
-  --biz-rule: #dfe5e3;
-  --biz-hover: #eef2fb;
-  --biz-blue: #2f55b0;
-  --biz-bar: #7691dc;
-  --biz-bar-in: #2f55b0;
-  --biz-pink: #fbe0e6;
-  --biz-yellow: #fdf0b8;
-  --biz-bad: #a3203f;
-  --biz-good: #17674f;
+  --biz-ground: var(--ground);
+  --biz-sheet: var(--sheet);
+  --biz-ink: var(--ink);
+  --biz-soft: var(--mute);
+  --biz-rule: var(--line);
+  --biz-hover: var(--glass-hover);
+  --biz-blue: var(--main);
+  --biz-bar: var(--series);
+  --biz-bar-in: var(--main);
+  --biz-pink: var(--bad-soft);
+  --biz-yellow: var(--ask-soft);
+  --biz-bad: var(--bad);
+  --biz-good: var(--good);
   background: var(--biz-ground);
   color: var(--biz-ink);
-  font-family: "Figtree", ui-sans-serif, system-ui, sans-serif;
-}
-:root[data-theme="graphite"] .biz {
-  --biz-ground: #0c1110;
-  --biz-sheet: #151c1b;
-  --biz-ink: #e8eeec;
-  --biz-soft: #9daaa6;
-  --biz-rule: #29322f;
-  --biz-hover: #1d2738;
-  --biz-blue: #94aef0;
-  --biz-bar: #4a68b8;
-  --biz-bar-in: #8aa8f0;
-  --biz-pink: #3d1f28;
-  --biz-yellow: #3a3212;
-  --biz-bad: #ff9db2;
-  --biz-good: #7fd6b8;
+  font-family: var(--sans);
 }
 .biz-sheet {
   background: var(--biz-sheet);
+  border-radius: var(--r-lift);
+  box-shadow: var(--edge);
   padding: 1.25rem;
 }
 .biz-link {
   color: var(--biz-blue);
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 .biz-main {
-  background: var(--biz-blue);
-  color: var(--biz-sheet);
-  font-weight: 600;
+  background: var(--fill);
+  color: var(--on-fill);
+  font-weight: 500;
   padding: 0.6rem 1.1rem;
-  border-radius: 3px;
+  border-radius: var(--r-control);
 }
 .biz-main:disabled {
   opacity: 0.55;
@@ -335,7 +378,7 @@ textarea::placeholder {
 .biz-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem;
+  font-size: var(--s-table);
   font-variant-numeric: tabular-nums;
 }
 .biz-table th {

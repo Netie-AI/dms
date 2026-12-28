@@ -15,7 +15,7 @@ export function StampsPanel({ envelope }: Props) {
       data-testid="studio-stamps"
       className="mt-4 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3"
     >
-      <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
         Stamps
       </p>
       <dl className="mt-2 grid gap-1 text-xs">

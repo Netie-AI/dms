@@ -25,8 +25,23 @@ describe("AskStages", () => {
     expect(markup).toContain(">2s<");
     expect(markup).toContain(">3s<");
     expect(markup).toContain('data-testid="ask-stages-cancel"');
-    expect(markup).toContain(">Cancel<");
+    expect(markup).toContain(">Stop<");
     expect(stageLabel(stages[2])).toBe("Retry rung 2");
+  });
+
+  it("says what it does now on one line beside Stop, with the steps folded under it", () => {
+    const markup = renderToStaticMarkup(createElement(AskStages, { stages, onCancel: () => undefined }));
+    const line = markup.slice(0, markup.indexOf("<details"));
+    // The line names the latest step only, and Stop sits on it.
+    expect(line).toContain('data-testid="ask-now"');
+    expect(line).toMatch(/data-testid="ask-now"[^>]*>Retry rung 2</);
+    expect(line).toContain('data-testid="ask-stages-cancel"');
+    expect(line).not.toContain("Retrieve");
+    // Every step is still there, one tap away.
+    const folded = markup.slice(markup.indexOf("<details"));
+    expect(folded).not.toMatch(/<details[^>]*\sopen/);
+    expect(folded.split('data-testid="ask-stage"').length - 1).toBe(3);
+    expect(folded).toContain("Ask progress, 3 steps");
   });
 
   it("hides cancel when the ask is finished and renders nothing when empty", () => {

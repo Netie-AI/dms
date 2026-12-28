@@ -138,7 +138,7 @@ function BarLineChart({ chart, rows }: Props) {
         <p className={`${TITLE_SIZE} font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]`}>
           {chart.label || title}
         </p>
-        <p className="mt-2 text-3xl font-semibold tabular-nums text-[var(--color-ink)]">
+        <p className="mt-2 text-hero font-semibold tabular-nums text-[var(--color-ink)]">
           {money(shown)}
         </p>
       </div>
@@ -206,7 +206,7 @@ function BarLineChart({ chart, rows }: Props) {
                   <span className="block h-3 overflow-hidden bg-[var(--color-paper-2)]">
                     <span
                       data-testid="chart-mark"
-                      className="block h-full bg-[var(--color-accent)] transition-[width] duration-500"
+                      className="block h-full bg-[var(--color-series)] transition-[width] duration-500"
                       style={useNeg ? { width: `${pct}%`, ...NEG_MARK } : { width: `${pct}%` }}
                     />
                   </span>
@@ -261,7 +261,7 @@ function BarLineChart({ chart, rows }: Props) {
                 >
                   <polyline
                     fill="none"
-                    stroke="var(--color-accent)"
+                    stroke="var(--color-series)"
                     strokeWidth="2"
                     vectorEffect="non-scaling-stroke"
                     points={line}
@@ -284,7 +284,7 @@ function BarLineChart({ chart, rows }: Props) {
                     <span className="relative block w-full" style={{ height: PLOT }}>
                       {isLine ? (
                         <span
-                          className="absolute left-1/2 block h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-[var(--color-accent)]"
+                          className="absolute left-1/2 block h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-[var(--color-series)]"
                           style={{
                             bottom: `calc(${lineOf(p.value)}% - 5px)`,
                             ...(p.neg ? { background: "var(--color-danger)" } : {}),
@@ -293,7 +293,7 @@ function BarLineChart({ chart, rows }: Props) {
                       ) : (
                         <span
                           data-testid="chart-mark"
-                          className="absolute bottom-0 left-1/2 block w-8 -translate-x-1/2 bg-[var(--color-accent)]"
+                          className="absolute bottom-0 left-1/2 block w-8 -translate-x-1/2 bg-[var(--color-series)]"
                           style={{
                             height: `max(2px, ${pctOf(p.value)}%)`,
                             ...(p.neg ? NEG_MARK : {}),
@@ -318,7 +318,7 @@ function BarLineChart({ chart, rows }: Props) {
             <span
               data-testid="chart-scroll-cue"
               aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 right-0 flex w-8 items-center justify-end bg-gradient-to-l from-[var(--color-panel)] to-transparent pr-1 text-base font-semibold text-[var(--color-ink-muted)]"
+              className="pointer-events-none absolute inset-y-0 right-0 flex w-6 items-center justify-center border-l border-[var(--color-line)] bg-[var(--color-panel)] text-base font-semibold text-[var(--color-ink-muted)]"
             >
               ›
             </span>
@@ -356,7 +356,7 @@ function BarLineChart({ chart, rows }: Props) {
         aria-label={title}
       >
         {isLine && count > 1 && (
-          <polyline fill="none" stroke="var(--color-accent)" strokeWidth="2" points={polyline} />
+          <polyline fill="none" stroke="var(--color-series)" strokeWidth="2" points={polyline} />
         )}
         {points.map((p, i) => {
           const bh = Math.max(2, (p.value / max) * h);
@@ -385,7 +385,7 @@ function BarLineChart({ chart, rows }: Props) {
                   y={h - bh}
                   width={barW}
                   height={bh}
-                  fill="var(--color-accent)"
+                  fill="var(--color-series)"
                   stroke={on ? "var(--color-ink)" : "none"}
                   strokeWidth={on ? 1.5 : 0}
                 />
@@ -395,7 +395,7 @@ function BarLineChart({ chart, rows }: Props) {
                   cx={px + barW / 2}
                   cy={h - bh}
                   r={on ? 4.5 : 3}
-                  fill="var(--color-accent)"
+                  fill="var(--color-series)"
                 />
               )}
               <text
@@ -416,9 +416,9 @@ function BarLineChart({ chart, rows }: Props) {
   );
 }
 
-// ponytail: five fills, then they repeat. Upgrade: more theme tokens for a wide series.
+// Crew issue #13: the first is the Crew data colour (--series). ponytail: five fills, then they repeat. Upgrade: more theme tokens for a wide series.
 const FILLS = [
-  "var(--color-accent)",
+  "var(--color-series)",
   "var(--color-warn)",
   "var(--color-badge-ok)",
   "var(--color-danger)",
@@ -428,7 +428,7 @@ const FILLS = [
 function Frame({ title, shape, children }: { title: string; shape: string; children: ReactNode }) {
   return (
     <div className="mt-4 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3">
-      <p className="mb-3 text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+      <p className="mb-3 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
         {title}
       </p>
       <svg
@@ -682,7 +682,7 @@ function ScatterChart({ chart, rows }: { chart: ModelChartSpec; rows: Record<str
           cx={sx(point.x)}
           cy={sy(point.y)}
           r="4"
-          fill="var(--color-accent)"
+          fill="var(--color-series)"
         />
       ))}
     </Frame>

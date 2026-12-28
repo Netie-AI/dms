@@ -156,7 +156,7 @@ export function GovernedActions({
 
   return (
     <section data-testid="governed-actions" className="mt-10 max-w-3xl">
-      <h2 className="font-[family-name:var(--font-display)] text-xl font-semibold tracking-tight">
+      <h2 className="text-sm font-medium">
         Governed actions
       </h2>
       <p className="mt-2 text-sm text-[var(--color-ink-muted)]">
@@ -187,7 +187,7 @@ export function GovernedActions({
         <button
           type="submit"
           disabled={!spaceId || proposing || !sku.trim() || !loc.trim() || !value.trim()}
-          className="col-span-2 h-9 bg-[var(--color-accent)] px-4 text-sm text-[var(--color-on-accent)]"
+          className="col-span-2 h-9 bg-[var(--color-fill)] px-4 text-sm text-[var(--color-on-accent)]"
         >
           Propose action
         </button>

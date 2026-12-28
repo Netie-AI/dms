@@ -19,12 +19,15 @@ test.describe("sell profile demo warehouse", () => {
       await box.fill(QUESTIONS[i]);
       await ask.click();
       const steps = page.getByTestId("ask-stages");
-      await expect(steps.getByText("Understanding your question")).toBeVisible();
-      await expect(steps.getByText("Finding tables")).toBeVisible();
-      await expect(steps.getByText("Writing SQL")).toBeVisible();
-      await expect(steps.getByText("Running", { exact: true })).toBeVisible();
-      await expect(steps.getByText("Checking result")).toBeVisible();
-      await expect(steps.getByText("Answer", { exact: true })).toBeVisible();
+      // Crew issue #13: one line says the step it is on; every step is in the folded list under it.
+      await expect(steps.getByTestId("ask-now")).toBeVisible();
+      const step = (name: string) => steps.getByTestId("ask-stage").filter({ hasText: new RegExp(`^${name}\\d+s$`) });
+      await expect(step("Understanding your question")).toBeAttached();
+      await expect(step("Finding tables")).toBeAttached();
+      await expect(step("Writing SQL")).toBeAttached();
+      await expect(step("Running")).toBeAttached();
+      await expect(step("Checking result")).toBeAttached();
+      await expect(step("Answer")).toBeAttached();
       const card = page.getByTestId("sell-answer").last();
       await expect(card).toBeVisible();
       await card.getByTestId("sell-see-sql").click();

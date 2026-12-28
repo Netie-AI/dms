@@ -68,7 +68,7 @@ export function PreviewGrid({ sheet }: Props) {
           >
             Prev
           </button>
-          <span className="text-[11px] text-[var(--color-ink-muted)] max-lg:text-xs">
+          <span className="text-xs text-[var(--color-ink-muted)] max-lg:text-xs">
             {contributingRowList.length
               ? `${cursor + 1}/${contributingRowList.length}`
               : "0"}

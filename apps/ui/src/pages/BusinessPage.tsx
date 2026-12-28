@@ -190,9 +190,9 @@ export function BusinessPage() {
         {lead ? (
           <div className="grid gap-6 lg:grid-cols-[1.25fr_1fr] lg:gap-10">
             <div>
-              <h1 className="max-w-[20ch] text-[2rem] leading-[1.08] font-bold tracking-[-0.02em] text-balance lg:text-[3.1rem]">{lead.headline}</h1>
-              <p className="mt-4 max-w-prose text-[17px] leading-relaxed">{lead.because}</p>
-              <p className="mt-3 max-w-prose text-[17px] leading-relaxed"><span className="font-semibold">Do this week: </span>{lead.do_next}</p>
+              <h1 className="max-w-[28ch] text-page font-semibold text-balance">{lead.headline}</h1>
+              <p className="mt-4 max-w-prose text-base leading-relaxed">{lead.because}</p>
+              <p className="mt-3 max-w-prose text-base leading-relaxed"><span className="font-semibold">Do this week: </span>{lead.do_next}</p>
               <p className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
                 {take(lead, "biz-main")}
                 <button className="biz-link" onClick={() => go(lead.tile)}>See the figures</button>
@@ -214,7 +214,7 @@ export function BusinessPage() {
           </div>
         ) : (
           <div>
-            <h1 className="text-[2rem] font-bold tracking-[-0.02em]">{activeSpace?.name}</h1>
+            <h1 className="text-page font-semibold">{activeSpace?.name}</h1>
             {!busy && view.tiles.some((t) => t.status === "ok") ? <button className="biz-main mt-4" onClick={() => void advise(activeSpaceId)}>Tell me what matters</button> : null}
           </div>
         )}
@@ -222,7 +222,7 @@ export function BusinessPage() {
 
       {actions.length ? (
         <section className="biz-sheet mt-8">
-          <h2 className="text-lg font-bold">What you are working on</h2>
+          <h2 className="text-sm font-medium">What you are working on</h2>
           <ul className="mt-2 divide-y divide-[var(--biz-rule)]">
             {actions.map((a) => (
               <li key={a.id} data-testid="biz-action" className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3">
@@ -243,7 +243,7 @@ export function BusinessPage() {
           {figures.map((k) => (
             <div key={k.id} className="biz-sheet !p-4">
               <dt className="text-sm text-[var(--biz-soft)]">{k.label}</dt>
-              <dd className="mt-1 text-2xl font-bold tracking-tight lg:text-[1.75rem]">{k.value}</dd>
+              <dd className="mt-1 text-page font-semibold tabular-nums">{k.value}</dd>
               <dd className={`text-sm ${k.bad ? "text-[var(--biz-bad)]" : "text-[var(--biz-soft)]"}`}>{k.note}</dd>
             </div>
           ))}
@@ -286,14 +286,14 @@ export function BusinessPage() {
 
       {unwritten.length && !busy ? (
         <section className="mt-10">
-          <h2 className="text-xl font-bold">Not ready yet</h2>
+          <h2 className="text-sm font-medium">Not ready yet</h2>
           <p className="mt-2 max-w-prose text-[var(--biz-soft)]">The AI did not get a checked query for {unwritten.map((t) => t.title.toLowerCase()).join(", ")}. Your data may well hold this.</p>
           <button className="biz-main mt-4" onClick={() => void fit(unwritten)}>Try again</button>
         </section>
       ) : null}
       {missing.length && !busy ? (
         <section className="mt-10">
-          <h2 className="text-xl font-bold">Connect these to see more</h2>
+          <h2 className="text-sm font-medium">Connect these to see more</h2>
           <ul className="mt-3 grid gap-x-8 gap-y-2 lg:grid-cols-2">
             {missing.map((t) => (
               <li key={t.id} className="border-t border-[var(--biz-rule)] pt-2">
@@ -318,12 +318,12 @@ function Shell({ children }: { children: ReactNode }) {
   return <div className="biz h-full overflow-y-auto"><div className="mx-auto max-w-6xl px-4 py-7 lg:px-10 lg:py-12">{children}</div></div>;
 }
 function Notice({ title, body, children }: { title: string; body: string; children?: ReactNode }) {
-  return <div className="max-w-xl"><h1 className="text-[2rem] leading-tight font-bold tracking-[-0.02em] lg:text-[2.75rem]">{title}</h1><p className="mt-3 text-[17px] leading-relaxed">{body}</p>{children}</div>;
+  return <div className="max-w-xl"><h1 className="text-page font-semibold">{title}</h1><p className="mt-3 text-base leading-relaxed">{body}</p>{children}</div>;
 }
 function TileCard({ tile, title, className, children }: { tile: Tile; title: string; className: string; children: ReactNode }) {
   return (
     <section id={`tile-${tile.id}`} data-testid="biz-tile" className={`biz-sheet flex min-w-0 flex-col ${className}`}>
-      <h2 className="mb-4 text-lg font-bold">{title}</h2>
+      <h2 className="mb-4 text-sm font-medium">{title}</h2>
       <div className="flex-1">{children}</div>
       <details className="mt-4 text-sm">
         <summary className="biz-link cursor-pointer">How this is worked out</summary>

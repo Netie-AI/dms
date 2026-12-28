@@ -175,7 +175,7 @@ export function FeedbackBarView({
 
   return (
     <div data-testid="feedback-bar" className="mt-4 border border-[var(--color-line)] px-3 py-3">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+      <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
         Was this right?
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -384,7 +384,7 @@ export function ReportProblemButton() {
         type="button"
         data-testid="report-problem"
         onClick={() => setOpen((value) => !value)}
-        className="border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-sm shadow-sm"
+        className="border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-sm shadow-[var(--shade-3)]"
       >
         Report a problem
       </button>

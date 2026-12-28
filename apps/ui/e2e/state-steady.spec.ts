@@ -52,8 +52,15 @@ function json(route: Route, body: unknown, status = 200) {
 }
 
 async function shot(page: Page, name: string, target?: ReturnType<Page["getByTestId"]>) {
-  fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
-  const file = path.join(ARTIFACT_DIR, name);
+  // A machine without /opt/cursor/artifacts (CI, a NAS) keeps the picture under test-results.
+  let dir = ARTIFACT_DIR;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    dir = path.join(process.cwd(), "test-results", "state-steady");
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const file = path.join(dir, name);
   if (target) {
     await target.screenshot({ path: file });
   } else {
