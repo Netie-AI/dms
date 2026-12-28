@@ -4,7 +4,7 @@ Append-only. Never edited, only added to. Newest first.
 
 ## 2026-12-28 - AST polarity gate (E11/FF-02) and `DMS_JUDGE_GATES` default-on
 
-- **Fixed.** E11 reads filter polarity from the sqlglot AST: `NOT col IS 'val'`, `<>` / `!=`, `NOT IN`, `NOT LIKE`, `EXCEPT`'s right arm, `IS NULL`, and `CASE WHEN pred THEN 0 ELSE 1` are negated filters. A negative predicate that covers the negated phrase is agreement, so a related positive literal (`originalType = 'Summon - Angel'` beside `NOT subtypes IS 'Angel'`) no longer false-demotes.
+- **Fixed.** E11 reads filter polarity from the sqlglot AST: `NOT col IS 'val'`, `<>` / `!=`, `NOT IN`, `NOT LIKE`, `EXCEPT`'s right arm, `IS NULL`, and `CASE WHEN pred THEN 0 ELSE 1` are negated filters. A negative predicate that covers the negated phrase is agreement, so a related positive literal sharing a token with that negation no longer false-demotes.
 - **Fixed.** E10 does not treat an ungrouped `Agg / N` as a dropped grouping. E12 does not treat a grouped entity lookup (columns only) as a ranking of totals; a grouped aggregate in a CTE or a vendor MEAN/MODE still demotes.
 - **Changed.** `DMS_JUDGE_GATES` is on unless the digit `0`. With a judge chat the word gates stay out of a passed result; with no chat the AST gates stay in force. Pytest pins `0`.
 

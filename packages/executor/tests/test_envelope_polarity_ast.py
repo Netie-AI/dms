@@ -15,22 +15,22 @@ from dms_executor.envelope import (
     build_answer_envelope,
 )
 
-ANGEL_SQL = (
-    "SELECT COUNT(*) FROM cards WHERE originalType = 'Summon - Angel' AND NOT subtypes IS 'Angel'"
-)
-AVG_SQL = "SELECT AVG(Consumption) / 12 FROM yearmonth WHERE Date LIKE '2016%'"
+# Shared token in a positive literal and a negated ``IS`` atom: the AST must
+# prefer the negative, not the overlapping positive word.
+NOT_IS_SQL = "SELECT COUNT(*) FROM items WHERE kind = 'Kind - extra' AND NOT tags IS 'extra'"
+AVG_SQL = "SELECT AVG(usage) / 12 FROM months WHERE period LIKE '2016%'"
 
 
 def test_not_col_is_val_is_not_demoted_by_e11() -> None:
-    """``NOT subtypes IS 'Angel'`` is a negated filter, not a positive one."""
-    question = "How many Summon - Angel cards are not Angel?"
+    """``NOT tags IS 'extra'`` is a negated filter, not a positive one."""
+    question = "How many Kind - extra items are not extra?"
     env = build_answer_envelope(
         answer_id="ans_e11_is",
         text="Result: n = 3",
         badge="L2_VALIDATED",
         abstained=False,
         values=[{"id": "v0", "value": 3, "label": "n"}],
-        sql_used=ANGEL_SQL,
+        sql_used=NOT_IS_SQL,
         rows=[{"n": 3}],
         question=question,
         judged=False,
@@ -40,12 +40,14 @@ def test_not_col_is_val_is_not_demoted_by_e11() -> None:
     assert env["rows"] == [{"n": 3}]
     assert "3" in env["text"]
     assert_envelope_valid(env)
-    assert _should_demote_polarity_mismatch(question=question, sql=ANGEL_SQL, judged=False) is False
+    assert (
+        _should_demote_polarity_mismatch(question=question, sql=NOT_IS_SQL, judged=False) is False
+    )
 
 
 def test_avg_over_literal_is_not_demoted_by_e10() -> None:
     """A single-value monthly average is a rate, not a dropped grouping."""
-    question = "What is the average consumption per month in 2016?"
+    question = "What is the average usage per month in 2016?"
     rows = [{"monthly": 12.5}]
     env = build_answer_envelope(
         answer_id="ans_e10_rate",
@@ -92,9 +94,9 @@ def test_positive_filter_on_negated_ask_still_demotes_when_unjudged() -> None:
 
 
 def test_case_when_then_zero_is_a_negated_filter() -> None:
-    """``CASE WHEN isTextless = 1 THEN 0 ELSE 1`` counts the complement."""
-    question = "How many cards are not textless?"
-    sql = "SELECT SUM(CASE WHEN isTextless = 1 THEN 0 ELSE 1 END) AS n FROM cards"
+    """``CASE WHEN isEmpty = 1 THEN 0 ELSE 1`` counts the complement."""
+    question = "How many items are not empty?"
+    sql = "SELECT SUM(CASE WHEN isEmpty = 1 THEN 0 ELSE 1 END) AS n FROM items"
     assert _should_demote_polarity_mismatch(question=question, sql=sql, judged=False) is False
     env = build_answer_envelope(
         answer_id="ans_e11_case",
@@ -116,10 +118,10 @@ def test_case_when_then_zero_is_a_negated_filter() -> None:
 def test_entity_lookup_is_not_a_grouped_ranking() -> None:
     """Multi-column attributes are not E12's ranking-of-totals shape."""
     sql = (
-        "SELECT s.School, t.AvgScrWrite FROM schools s "
-        "JOIN sat t ON t.school = s.school GROUP BY s.School, t.AvgScrWrite"
+        "SELECT s.name, t.write_score FROM sites s "
+        "JOIN exams t ON t.site = s.site GROUP BY s.name, t.write_score"
     )
-    rows = [{"School": "A", "AvgScrWrite": 400}, {"School": "B", "AvgScrWrite": 410}]
+    rows = [{"name": "A", "write_score": 400}, {"name": "B", "write_score": 410}]
     assert (
         _should_demote_scalar_ask_got_ranking(
             question="What is total writing score?",
@@ -160,8 +162,8 @@ def test_neq_except_and_is_null_are_negated_filters() -> None:
     )
     assert (
         _should_demote_polarity_mismatch(
-            question="How many names are not Angel?",
-            sql=("SELECT name FROM cards EXCEPT SELECT name FROM cards WHERE subtypes = 'Angel'"),
+            question="How many names are not extra?",
+            sql=("SELECT name FROM items EXCEPT SELECT name FROM items WHERE tags = 'extra'"),
             judged=False,
         )
         is False

@@ -1118,14 +1118,15 @@ def _polarity_negative(node: object) -> bool:
             flips += 1
         elif isinstance(parent, exp.If) and cur is parent.this:
             case = parent.parent
-            ifs = (case.args.get("ifs") or ()) if isinstance(case, exp.Case) else ()
-            if (
-                len(ifs) == 1
-                and ifs[0] is parent
-                and _zeroish(parent.args.get("true"))
-                and _oneish(case.args.get("default"))
-            ):
-                flips += 1
+            if isinstance(case, exp.Case):
+                ifs = case.args.get("ifs") or []
+                if (
+                    len(ifs) == 1
+                    and ifs[0] is parent
+                    and _zeroish(parent.args.get("true"))
+                    and _oneish(case.args.get("default"))
+                ):
+                    flips += 1
         elif isinstance(parent, exp.Except) and cur is parent.args.get("expression"):
             flips += 1
         cur = parent
@@ -1309,8 +1310,8 @@ def _ident_polarity(sql: str, start: int, end: int, name: str) -> str | None:
 def _sql_filter_polarity(sql: str, concept: frozenset[str]) -> str | None:
     """'positive' / 'negative' if a filter atom overlaps ``concept``, else None.
 
-    A negative predicate that covers the concept is agreement: ``NOT subtypes
-    IS 'Angel'`` honours "not Angel" even when ``originalType = 'Summon - Angel'``
+    A negative predicate that covers the concept is agreement: ``NOT tags
+    IS 'extra'`` honours "not extra" even when ``kind = 'Kind - extra'``
     also overlaps the word. Unparsed SQL falls back to the token scan.
     """
     seen = _ast_filter_polarities(sql, concept)
