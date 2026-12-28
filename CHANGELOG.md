@@ -2,6 +2,17 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-27 - Accuracy demo: four ask-path fixes on one branch
+
+- **Fixed.** `company_rules_unreadable` has a plain sentence and UI copy, so the flag-on reason table does not KeyError.
+- **Fixed.** The API image installs `libgssapi-krb5-2` next to `msodbcsql18` and the build fails if `ldd` reports unresolved driver libraries.
+- **Fixed.** Clause-1 filter probes on a SQLite file use stdlib `sqlite3`. DuckDB serving connections cannot LOAD the sqlite extension.
+- **Changed.** Unnamed "still above or below" questions: the plain prompt uses the most recent period in the granted data and names those dates from the executed rows. Not the #1117 date line.
+
+## 2026-12-27 - A question that needs a query is answered on Gemini 3 too (SIGNED-CALLS-01)
+
+- **Fixed.** Gemini 3 refuses the second step of an answer when the signature that it put beside its tool call does not come back. DMS dropped it, so most questions ended with "I could not reach the AI service just now" or with the fallback text. It is kept and sent back now. A call that another model made gets the word that Google's documentation names for it, and a model that refuses the field is asked once more without it.
+
 ## 2026-12-27 - SQL Server in the API image (`pyodbc` + `msodbcsql18`)
 
 - **Added.** The API Dockerfile installs Microsoft's Linux ODBC Driver 18 (`msodbcsql18`, `ACCEPT_EULA=Y`, founder 2026-12-27) and `unixodbc`, and pip-installs `pyodbc`. The Microsoft apt repo is added from `packages-microsoft-prod.deb` so Debian 13 (`python:3.11-slim`) gets the 2025 signing key. `dms-executor` declares `pyodbc` the same way it already declares `PyMySQL`, so live DMS and the guest trial can connect to external SQL Server next to MySQL and PostgreSQL without an optional extra.

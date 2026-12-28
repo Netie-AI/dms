@@ -83,6 +83,7 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         hint: "The record of what ran, and a check of it",
       },
       { id: "trust", label: "Trust", to: "/trust", hint: "How often answers were right" },
+      { id: "rules", label: "Company rules", to: "/rules", hint: "Rules from your Word and PDF files" },
     ],
   },
   {

@@ -17,6 +17,8 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any
 
@@ -139,6 +141,8 @@ class _Slot:
     def cancel(self) -> None:
         with self.cond:
             if self.done or not self.events:
+                return
+            if self.events[-1]["status"] == "cancelled":
                 return
             stage = self.events[-1]["stage"]
         if isinstance(stage, str) and stage in _PUBLIC:
@@ -305,6 +309,33 @@ def note_stage(stage: str, status: str = "done") -> None:
         _emit(public, status, detail=_step_detail(public, status))
     except Exception:
         return
+
+
+@contextmanager
+def stage_span(stage: str, *, stopped: Callable[[], bool]) -> Iterator[dict[str, bool]]:
+    """``started`` now, then one close when the work ends: done, failed, or cancelled.
+
+    The caller sets ``mark["ok"] = False`` when the work ran but did not succeed.
+    An exception closes the stage ``failed`` and is raised again. ``stopped()``
+    true at the close (the person pressed Stop) makes it ``cancelled``.
+    """
+    mark = {"ok": True}
+
+    def close(status: str) -> None:
+        try:
+            if status != "done" and stopped():
+                status = "cancelled"
+        except Exception:
+            pass
+        note_stage(stage, status)
+
+    note_stage(stage, "started")
+    try:
+        yield mark
+    except BaseException:
+        close("failed")
+        raise
+    close("done" if mark["ok"] else "failed")
 
 
 def note_rungs(attempts: object) -> None:

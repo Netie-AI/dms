@@ -1,3 +1,4 @@
+PREFLIGHT for signed-tool-calls: MISS. Nothing on file about a field that a provider wants back with a tool call.
 PREFLIGHT for oidc-guest-demo: HIT. READY-02 OIDC start/callback, state, nonce, and OpenVault cred_ref were on file. Gaps were PKCE, providers discovery, env secrets, session cookies, and opt-in guest demo isolation.
 PREFLIGHT for sqlserver-odbc-image: PARTIAL. db_connector/Studio/same_meaning already cover sqlserver; gap was the API image drivers and inplace TLS settings.
 PREFLIGHT for unlinked-exists-01: MISS. JOIN-HOLE-01 on file covered CTE self-joins, not unlinked EXISTS. Earlier fix `c634dcb17` never reached main.
@@ -11,6 +12,8 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-27 | accuracy-demo-fixes | company_rules_unreadable, libgssapi-krb5-2, sqlite3 stated_values, DATE-WRITINGS-02, still period, signed-tool-calls, spellings-look | Four open accuracy PRs on one branch. Plain sentence for company_rules_unreadable; ODBC kerberos lib + ldd check; sqlite clause-1 via sqlite3; still-period prompt names dates from rows. Not PASS. | `2026-12-27_accuracy-demo-fixes.md` |
+| 2026-12-27 | signed-tool-calls | thought_signature, extra_content, Gemini 3, HTTP 400, tool_calls, plain_path, ov_chat, SIGNED-CALLS-01 | Gemini 3 refuses a conversation whose tool call comes back without its signature; DMS dropped it, so the second step of most answers failed. Kept and sent back now. Not PASS. | `2026-12-27_signed-tool-calls.md` |
 | 2026-12-27 | oidc-guest-demo | OIDC, PKCE, DMS_SSO, Google, Entra, Okta, guest demo, HttpOnly, trycloudflare | Providers discovery, PKCE S256, env or OpenVault secrets, session cookies, opt-in guest demo pinned to one Space. Not PASS. | `2026-12-27_oidc-guest-demo.md` |
 | 2026-12-27 | studio-onboarding-tour | studio, onboarding, pipeline intro, spotlight tour, localStorage, prefers-reduced-motion | Studio first-run walkthrough preview (connect -> schema -> ask -> export) plus spotlight tour on real anchors. Live Space line only. Replay from Guide. UI only. | `2026-12-27_studio-onboarding-tour.md` |
 | 2026-12-27 | sqlserver-odbc-image | sqlserver, pyodbc, msodbcsql18, ACCEPT_EULA, Dockerfile, inplace TLS, guest trial | API image installs msodbcsql18 + unixodbc + pyodbc; dms-executor pins pyodbc like PyMySQL; live TLS follows settings.tls. Not PASS. | `2026-12-27_sqlserver-odbc-image.md` |

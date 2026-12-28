@@ -25,6 +25,11 @@ def test_flag_off_keeps_the_release_prompt(monkeypatch: pytest.MonkeyPatch) -> N
     on_disk = (root / "prompts/plain/system.md").read_text(encoding="utf-8").strip()
     assert plain_path.system_prompt() == on_disk
     assert "return both figures" not in on_disk
+    # Unnamed "still above/below" uses the latest period in the data, named from rows
+    # (#1117 HOLD: do not invent a date line from JOIN ON, integer years, or the clock).
+    assert "most recent period the granted data actually holds" in on_disk
+    assert "copying those dates from the executed rows" in on_disk
+    assert "server clock" in on_disk
     assert not row_state.enabled()
     monkeypatch.setenv(FLAG, "1")
     assert "return both figures as their own columns" in plain_path.system_prompt()
