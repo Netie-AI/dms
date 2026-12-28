@@ -3,7 +3,8 @@
 T=/mnt/cache/netie-apps/rel-test; M=/mnt/cache/netie-apps/build/mock; Q=/mnt/cache/netie-apps/api-credit; G=http://127.0.0.1:8132
 umask 077; sed "s#^DMS_LLM_DIRECT_HOPS=.*#DMS_LLM_DIRECT_HOPS=$G/$3/$2/v1|claude#" $T/env.list > $Q/env.list
 grep -q 8131 $Q/env.list && { echo "still the bridge"; exit 1; }
-docker ps --format '{{.Names}}' | grep -qx mock-erp || bash $M/scripts/verify/mock_company/up.sh netie-core /mnt/cache/netie-apps/mock 0-3
+# the data stays loaded: start the databases when they exist, load them only once
+docker start mock-erp mock-crm >/dev/null 2>&1 || bash $M/scripts/verify/mock_company/up.sh netie-core /mnt/cache/netie-apps/mock 0-3
 # the first lines of run.sh rebuild env.list from the old container: skip them, use ours
 rm -rf $Q/code; cp -a /mnt/cache/netie-apps/build/${CODE:-rel-test2} $Q/code; chmod -R a+rX $Q/code
 P=; for d in apps/api packages/core packages/cortex_client packages/executor packages/ledger packages/ao_vendor packages/create_docs; do P=$P/code/$d:; done
