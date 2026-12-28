@@ -71,6 +71,60 @@ def extensions() -> dict[str, str]:
     return dict(_EXTENSIONS)
 
 
+def forecast_script() -> dict[str, str]:
+    """The monthly forecast script as it is on disk: its name, text and sha256.
+
+    The chat forecast runs this file and shows this text. It ships with the
+    app; the AI does not write or change it while a person asks. A run keeps
+    the sha256 so a later reader can tell whether the file changed since.
+    """
+    import hashlib
+    from pathlib import Path
+
+    from dms_executor import ml_forecast_script
+
+    path = Path(ml_forecast_script.__file__)
+    raw = path.read_bytes()
+    return {
+        "file": path.name,
+        "author": "netie",
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "source": raw.decode("utf-8"),
+    }
+
+
+def fit_monthly(
+    rows: list[dict[str, Any]],
+    *,
+    month: str,
+    value: str,
+    months_ahead: int,
+    first_day: str | None = None,
+    last_day: str | None = None,
+    log: Any = None,
+    year: str | None = None,
+) -> dict[str, Any]:
+    """One monthly forecast through ``ml_forecast_script.forecast``. Refused when the flag is off.
+
+    The code that fits lives in that one file so the text shown is the text
+    that ran. This wrapper only checks the flag.
+    """
+    if not enabled():
+        return {"status": "refused", "reason": "flag_off", "models": [], "forecast": []}
+    from dms_executor.ml_forecast_script import forecast
+
+    return forecast(
+        rows,
+        month=month,
+        value=value,
+        months_ahead=months_ahead,
+        first_day=first_day,
+        last_day=last_day,
+        log=log,
+        year=year,
+    )
+
+
 def lag_source_indexes(t: int, season: int) -> tuple[int, int]:
     """Indexes of the history a lag row may read. Both are strictly before t."""
     return (t - 1, t - season)

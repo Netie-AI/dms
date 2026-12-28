@@ -1311,12 +1311,21 @@ def _year_in_sql(sql: str, year: str) -> bool:
     return False
 
 
-def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
-    """Year named in the ask but missing from executed SQL (all-time pad)."""
+def _all_time_year_pad(
+    question: str | None, sql: str | None, *, history_ends: int | None = None
+) -> str | None:
+    """Year named in the ask but missing from executed SQL (all-time pad).
+
+    ``history_ends`` is the last year of a declared forecast history (``forecast_ask``,
+    flag pair on). A year after it is the year the forecast looks into, so it is not
+    padded by that history. A year inside it is still checked.
+    """
     if not _executed_query(sql):
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
     asked = asked_calendar_years(question)
+    if history_ends is not None:
+        asked = tuple(year for year in asked if int(year) <= history_ends)
     for year in asked:
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             if _years_in_range(stripped, asked):
@@ -2719,7 +2728,14 @@ def build_answer_envelope(
 
     # Epic bar (2) KEEP_HOLD / GEN-03: a named year with no year in SQL is
     # all-time history wearing that year's question. 2099 is the pinned case.
-    pad_year = None if (abstained or judged) else _all_time_year_pad(question, sql_used)
+    # A declared forecast history (flag pair on) is not a pad of a year after its end.
+    from dms_executor.forecast_ask import history_last_year
+
+    pad_year = (
+        None
+        if (abstained or judged)
+        else _all_time_year_pad(question, sql_used, history_ends=history_last_year(rows_out))
+    )
     if pad_year:
         badge_out = "ABSTAIN"
         abstained = True

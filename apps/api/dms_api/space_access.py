@@ -496,6 +496,7 @@ RULES: dict[str, Rule] = {
     "query_jobs.job_events": SPACE,
     "ml_studio.start_run": SPACE,
     "ml_studio.read_run": SPACE,
+    "ml_studio.start_forecast": SPACE,
     "forecast.run": SPACE,
     "space_bench.list_benchmarks": SPACE,
     "space_bench.create_benchmark": SPACE,

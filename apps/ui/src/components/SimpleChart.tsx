@@ -46,7 +46,7 @@ const FOCUS =
   "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-accent)]";
 
 /** One chart point as the answer's table shows it: same label, same value format. */
-type Point = {
+export type Point = {
   /** Label for the readout and aria: a placeholder when the row has none. */
   name: string;
   /** The label as the row has it ("" when null), which desktop draws as it always did. */
@@ -63,7 +63,7 @@ type Point = {
  * nothing is selected) so selecting never shifts the layout; on desktop it exists only
  * while something is selected.
  */
-function Readout({ point, hint }: { point: Point | null; hint: ReactNode }) {
+export function Readout({ point, hint }: { point: Point | null; hint: ReactNode }) {
   return (
     <div aria-live="polite" className="max-lg:min-h-11">
       {point ? (

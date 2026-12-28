@@ -70,6 +70,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    forecast_ask,
     onto_struct,
     parse_coverage,
     personal_output,
@@ -417,7 +418,11 @@ def run_plain(
                 # The model has not seen what the remembered statement was refused for.
                 state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
-        if state.rows:
+        if forecast_ask.settle(state):
+            # A declared forecast's history is worded by the server, and a refused one
+            # gets one sentence below: the model is not asked to word either.
+            pass
+        elif state.rows:
             can_skip = (
                 skip_compose_enabled(skip_compose)
                 and (state.tool_turns > 0 or skip_compose is True)
@@ -444,7 +449,12 @@ def run_plain(
     else:
         _note_plain_stage("find", "done")
     cost += state.judge_cost
-    env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
+    forecast_env = forecast_refusal_env(state, space_id=space_id, session_id=session_id)
+    if forecast_env is not None:
+        env = _stamp(forecast_env, state)
+    else:
+        env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
+    forecast_ask.stamp(env, state)
     _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -1416,6 +1426,7 @@ def _say_why(env: dict[str, Any], state: _Loop) -> None:
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
+    tools = forecast_ask.with_field(tools)
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1483,6 +1494,9 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
     if name == "run_sql":
+        declined = forecast_ask.on_run_sql(state, args)
+        if declined:
+            return declined
         declined = answer_declared.on_run_sql(state, args)
         if declined:
             return declined
@@ -1973,7 +1987,8 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         "result_id": (result.get("result") or {}).get("id"),
         "truncated": False,
     }
-    if not peek:
+    if not peek and not forecast_ask.serves_history(state):
+        # A declared forecast's history is not judged as an answer to the future.
         refused = answer_check.apply(
             state, statement, result["columns"], preview_rows, len(rows)
         )
@@ -5639,6 +5654,29 @@ def _abstain_env(
         session_id=session_id,
         ask_mode="live",
         route="abstain",
+    )
+
+
+def forecast_refusal_env(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any] | None:
+    """The abstain of a refused forecast ask, for the plain and the connected path alike.
+
+    None when ``forecast_ask.refusal`` refuses nothing (always, with the flags off).
+    No rows and no figure: the sentence is the server's.
+    """
+    refused = forecast_ask.refusal(state)
+    if refused is None:
+        return None
+    reason, text = refused
+    return _abstain_env(
+        state.question,
+        reason,
+        space_id=space_id,
+        session_id=session_id,
+        ask_back=False,
+        sql=state.sql,
+        text=text,
     )
 
 
