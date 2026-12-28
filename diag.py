@@ -38,7 +38,7 @@ One JSON object and nothing else:
         t = ask(prompt); d = json.loads(t[t.index("{"): t.rindex("}") + 1])
     except Exception as e: return {"qid": q, "error": type(e).__name__}
     d.update(qid=q, grades={a: s["grade_final"] for a, s in seen.items()}); p.write_text(json.dumps(d)); return d
-bad = sorted({q for a in arms for q, r in rec[a].items() if r["split"] == "dev" and r["final"] != "correct"})
+bad = sorted({q for a in arms for q, r in rec[a].items() if r["split"] == "dev" and r["final"] != "correct" and r["tag"] != "pii"})
 with F.ThreadPoolExecutor(n) as ex: got = list(ex.map(one, bad))
 ok = [d for d in got if "cause" in d]
 print("looked at", len(bad), "explained", len(ok)); print(collections.Counter(d["cause"] for d in ok).most_common()); print(collections.Counter(d["fix_kind"] for d in ok).most_common())
