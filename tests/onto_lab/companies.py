@@ -485,7 +485,7 @@ def startup(seed: int = 4303) -> Company:
     c = Company("startup", "Pokok Labs (spreadsheets)")
 
     def txt(d: date) -> str:
-        return r.choice([d.isoformat(), d.strftime("%d/%m/%Y"), d.strftime("%-d %b %Y")])
+        return r.choice([d.isoformat(), d.strftime("%d/%m/%Y"), f"{d.day} {d:%b %Y}"])
 
     custs = []
     for i in range(1, 61):

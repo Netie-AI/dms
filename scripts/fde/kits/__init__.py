@@ -19,6 +19,9 @@ class KitSpec:
     run: Runner
     catalogue: tuple[tuple[str, str, str], ...]
     requires_flag: str = ""
+    #: False for a kit that runs once per engagement through its module's ``main``
+    #: (``kit.py <verb>``). ``kit.py run`` and ``--stage all`` leave it out.
+    pipeline: bool = True
 
 
 _order: list[str] = []
@@ -47,9 +50,10 @@ def load() -> None:
         importlib.import_module(f"kits.{path.stem}")
 
 
-def ordered() -> list[KitSpec]:
+def ordered(*, pipeline_only: bool = False) -> list[KitSpec]:
     load()
-    return [_by_name[name] for name in _order]
+    specs = [_by_name[name] for name in _order]
+    return [spec for spec in specs if spec.pipeline] if pipeline_only else specs
 
 
 def get(name: str) -> KitSpec | None:

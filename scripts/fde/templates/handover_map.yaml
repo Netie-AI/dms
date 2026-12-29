@@ -1,0 +1,35 @@
+# Handover mapping: old table and column to new table and column.
+# The kit refuses to run until a person who checked it fills in both fields.
+# See docs/handover-check.md.
+approved_by: ""
+approved_at: ""            # 2026-12-20, or 2026-12-20T10:00:00+08:00
+
+tables:
+  - old: dbo.Invoice       # schema.table, or the bare name when it is unique
+    new: billing.invoice
+    key: [InvoiceNo]       # old column names; [] means no usable key (BLOCKED)
+    columns:
+      InvoiceNo: {new: invoice_no, rules: [leading_zeros]}
+      CustName: {new: customer_name, rules: [trim, {case: ignore}]}
+      Status: {new: status, rules: [{value_map: {"O": "Open", "P": "Paid"}}]}
+      InvDate: {new: invoice_date, rules: [{date_format: {old: "%d/%m/%Y"}}]}
+      Amount: {new: amount, rules: [{scale: 2}], unit: Ccy}
+      Ccy: currency
+    not_moved: {Fax: "no longer collected"}
+    new_only: {created_by: "set by the new system"}
+    filter_old: [{column: Status, op: in, value: ["O"]}]   # only open invoices were moved
+
+# Two old tables into one new table: one entry each, the same new table, and a
+# constant discriminator column on the new side.
+#  - old: Customer
+#    new: party
+#    key: [CustId]
+#    columns: {CustId: party_ref, Name: label}
+#    discriminator: {column: party_type, value: "C"}
+
+not_moved_tables: {dbo.AuditTrail: "kept in the archive"}
+new_only_tables: {billing.session: "new system only"}
+
+# Optional: a link the new system must still honour, in old names.
+links: []
+#  - {child: dbo.InvoiceLine, column: InvoiceNo, parent: dbo.Invoice, parent_column: InvoiceNo}

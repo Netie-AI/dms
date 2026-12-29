@@ -10,6 +10,8 @@ Lane rule: PRs do not edit CHANGELOG.md. Lane D appends batched entries for merg
 
 FDE guide (land a customer with Claude Code and the `/fde-deploy` and `/fde-ontologise` skills): [fde/README.md](fde/README.md). Step reference: [fde/RUNBOOK.md](fde/RUNBOOK.md). Pilot scorecard (the customer's own questions to one Excel file): [fde/SCORECARD.md](fde/SCORECARD.md).
 
+Handover check (prove every record of an old system arrived before it is switched off; `kit.py handover`): [handover-check.md](handover-check.md).
+
 FDE landing playbook (land one customer SQL warehouse, with receipts):
 [NEXT_COMPANY_ONTOLOGY_SCALE.md](NEXT_COMPANY_ONTOLOGY_SCALE.md).
 
