@@ -354,8 +354,10 @@ def revise_note(
     }
 
 
-def list_notes(*, space_id: str, path: Path | None = None) -> list[dict[str, Any]]:
-    """Current notes for one Space. Revoked rows are omitted."""
+def list_notes(
+    *, space_id: str, path: Path | None = None, include_revoked: bool = False
+) -> list[dict[str, Any]]:
+    """Current notes for one Space. Revoked rows are omitted unless asked for."""
     _require_on()
     sid = scope_key(space_id)
     db = path or warehouse_path()
@@ -366,7 +368,7 @@ def list_notes(*, space_id: str, path: Path | None = None) -> list[dict[str, Any
         rows = _rows(con, sid)
     finally:
         con.close()
-    return [row for row in rows if not row["revoked_at"]]
+    return [row for row in rows if include_revoked or not row["revoked_at"]]
 
 
 def _approved(path: Path, sid: str) -> list[dict[str, Any]]:

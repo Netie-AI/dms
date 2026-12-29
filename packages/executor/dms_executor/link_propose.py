@@ -103,7 +103,10 @@ def propose_links(
     rows are what the ontology snapshot shows as unverified.
     """
     from dms_executor.demo_warehouse import connect_file
+    from dms_executor.onto_propose import confirm_required
 
+    if confirm_required():  # dms#541: this body holds sample values nobody confirmed
+        return [], "pack_not_confirmed"
     con = connect_file(Path(warehouse))
     try:
         return _propose(con, catalog, space_id=space_id, actor=actor)
