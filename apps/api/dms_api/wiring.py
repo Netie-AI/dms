@@ -314,6 +314,10 @@ def propose_space_knowledge(
     )
 
 
+def space_knowledge_space(note_id: str) -> str | None:
+    return dms_executor.space_knowledge_note_space(note_id)
+
+
 def approve_space_knowledge(*, note_id: str, actor: str) -> dict[str, Any]:
     return dms_executor.approve_space_knowledge_note(note_id=note_id, actor=actor)
 

@@ -343,6 +343,9 @@ from dms_executor.space_knowledge import (
     list_notes as list_space_knowledge_notes,  # noqa: F401 - re-exported
 )
 from dms_executor.space_knowledge import (
+    note_space as space_knowledge_note_space,  # noqa: F401 - re-exported
+)
+from dms_executor.space_knowledge import (
     propose_note as propose_space_knowledge_note,  # noqa: F401 - re-exported
 )
 from dms_executor.space_knowledge import (

@@ -12,6 +12,7 @@ from typing import Any, Literal
 import anyio
 from cortex_client import CortexClient, compliance_gate
 from cortex_client.ask_clock import attach_timings, ensure_clock, release_clock, span
+from dms_core import ask_context
 from dms_core.ask import AskServiceError, AskServicePort, GroundingRefused
 from dms_core.ask_stream import bind_ask, finish_ask, mark_cancelled, note_stage
 from dms_core.bi_export import export_envelope_bi
@@ -26,7 +27,7 @@ from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep, Spa
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature, guard_text
 from dms_api.settings import Settings
-from dms_api.space_access import note_answer
+from dms_api.space_access import note_answer, person_key
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
@@ -394,7 +395,9 @@ def chat_ask(
     # The clock covers the gate and the answer. A refused lane or an unknown
     # Space never reaches here, so those are not asks.
     clock_token = ensure_clock()
-    stream_token = bind_ask(request.headers.get("x-dms-ask-id"))
+    stream_token = bind_ask(request.headers.get("x-dms-ask-id"), person_key())
+    space = store.get(body.space_id) if body.space_id else None
+    name_token = ask_context.set_space_name(space.name if space else "")
     try:
         asked_at = datetime.now(UTC)
         with span("tasks_choose"):
@@ -477,6 +480,7 @@ def chat_ask(
         note_answer(request, env)
         return env
     finally:
+        ask_context.reset_space_name(name_token)
         finish_ask(stream_token)
         release_clock(clock_token)
 
@@ -864,7 +868,7 @@ def chat_ask_confirm(
             },
         )
     asked_at = datetime.now(UTC)
-    stream_token = bind_ask(request.headers.get("x-dms-ask-id"))
+    stream_token = bind_ask(request.headers.get("x-dms-ask-id"), person_key())
     try:
         try:
             try:

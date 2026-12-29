@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from dms_api.auth_sso import bound_tenant_id
 from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.space_access import require_one_space_reach, steward_actor
 from dms_api.wiring import read_live_ontology
 
 router = APIRouter(prefix="/v1/ontology", tags=["ontology"])
@@ -158,17 +159,18 @@ def approve_ontology_version(
     """
     if os.environ.get("DMS_ONTO_CONFIRM", "").strip() != "1":
         raise HTTPException(status_code=404, detail="onto_confirm_off")
-    _require_steward(settings)
+    actor = steward_actor(settings)
+    require_one_space_reach()
     decision = compliance_gate(
         action="ontology.approve_version",
-        actor=settings.dms_actor_user_id,
+        actor=actor,
         metadata={"task_id": "ontology.approve_version", "version_id": version_id},
         client=cortex,
     )
     enforce(decision)
     _require_durable_approval()
     try:
-        count = ontology_data_store().approve_version(version_id, settings.dms_actor_user_id)
+        count = ontology_data_store().approve_version(version_id, actor)
     except KeyError:
         raise HTTPException(status_code=404, detail="ontology_version_not_found") from None
     return {"version_id": version_id, "approved": count}
@@ -281,16 +283,17 @@ def approve_ontology_item(
     settings: SettingsDep,
     cortex: CortexDep,
 ) -> dict[str, Any]:
-    _require_steward(settings)
+    actor = steward_actor(settings)
+    require_one_space_reach()
     decision = compliance_gate(
         action="ontology.approve",
-        actor=settings.dms_actor_user_id,
+        actor=actor,
         metadata={"task_id": "ontology.approve", "item_id": item_id},
         client=cortex,
     )
     enforce(decision)
     _require_durable_approval()
-    row = ontology_data_store().approve(item_id, actor=settings.dms_actor_user_id)
+    row = ontology_data_store().approve(item_id, actor=actor)
     if row is None:
         raise HTTPException(status_code=404, detail="ontology_item_not_found")
     return _public_item(row)
@@ -302,15 +305,16 @@ def revoke_ontology_item(
     settings: SettingsDep,
     cortex: CortexDep,
 ) -> dict[str, Any]:
-    _require_steward(settings)
+    actor = steward_actor(settings)
+    require_one_space_reach()
     decision = compliance_gate(
         action="ontology.revoke",
-        actor=settings.dms_actor_user_id,
+        actor=actor,
         metadata={"task_id": "ontology.revoke", "item_id": item_id},
         client=cortex,
     )
     enforce(decision)
-    row = ontology_data_store().revoke(item_id, actor=settings.dms_actor_user_id)
+    row = ontology_data_store().revoke(item_id, actor=actor)
     if row is None:
         raise HTTPException(status_code=404, detail="ontology_item_not_found")
     return _public_item(row)

@@ -635,6 +635,15 @@ class OntologyDataStore:
     def get_item(self, item_id: str) -> ItemRow | None:
         return self._items.get(item_id)
 
+    def version_space(self, version_id: str) -> str | None:
+        """The one Space a version belongs to. None for tenant-wide or unknown."""
+        version = self._versions.get(version_id)
+        return None if version is None else _space_key(version.space_id)
+
+    def item_space(self, item_id: str) -> str | None:
+        row = self._items.get(item_id)
+        return None if row is None else self.version_space(row.version_id)
+
     def store_tag(
         self,
         payload: Mapping[str, Any],
@@ -958,6 +967,34 @@ class PostgresOntologyDataStore:
     def space_items(self, space_id: str | None, status: str) -> list[dict[str, Any]]:
         """One Space's items in one status, oldest first. Scoped whatever the flag says."""
         return [_public_item(row) for row in self._scoped(status, space_id)]
+
+    def version_space(self, version_id: str) -> str | None:
+        """The one Space a version belongs to. None for tenant-wide or unknown."""
+        return self._space_of("WHERE v.id = %s::uuid", version_id)
+
+    def item_space(self, item_id: str) -> str | None:
+        return self._space_of(
+            "JOIN dms.ontology_items i ON i.version_id = v.id WHERE i.id = %s::uuid", item_id
+        )
+
+    def _space_of(self, where: str, key: str) -> str | None:
+        wanted = _uuid_text(key)
+        if wanted is None:
+            return None
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, self._tenant(None), role="steward")
+            found = conn.execute(
+                f"SELECT v.space_id::text FROM dms.ontology_versions v {where}",  # noqa: S608
+                (wanted,),
+            ).fetchone()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return None if found is None else found[0]
 
     def approve(
         self, item_id: str, *, actor: str, payload: Mapping[str, Any] | None = None
