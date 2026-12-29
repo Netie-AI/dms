@@ -1,0 +1,43 @@
+{
+  "name": "工勘到移交",
+  "channel": "channels/工勘到移交.jsonl",
+  "steps": [
+    {
+      "agent_name": "TD-工勘助手",
+      "agent": "agents/TD-工勘助手.json",
+      "skill": "SK-001",
+      "reviewer": "TD",
+      "approve": true,
+      "instruction": "根据原始输入写工勘报告初稿，第五章列出待确认事项。"
+    },
+    {
+      "agent_name": "PM-计划助手",
+      "agent": "agents/PM-计划助手.json",
+      "skill": "SK-002",
+      "reviewer": "PM",
+      "approve": true,
+      "instruction": "根据工勘报告，列出交付计划里程碑和风险清单。工勘里的待确认事项全部转成待办。"
+    },
+    {
+      "agent_name": "SPM-维护助手",
+      "agent": "agents/SPM-维护助手.json",
+      "skill": "SK-003",
+      "reviewer": "SPM",
+      "approve": true,
+      "instruction": "根据工勘报告和交付计划，写 Day2 移交清单和 SLA 草案需要确认的问题。"
+    }
+  ],
+  "welink": {
+    "_说明": "命令按团队 WeLink CLI 的实际写法改（待确认）。{group} 换成群 ID，{text} 是消息内容。不需要发群就删掉这一段。",
+    "command": [
+      "welink",
+      "message",
+      "send",
+      "--group",
+      "{group}",
+      "--text",
+      "{text}"
+    ],
+    "group": "待确认-项目群ID"
+  }
+}

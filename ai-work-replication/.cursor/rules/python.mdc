@@ -1,0 +1,12 @@
+---
+description: 改 src 下 Python 代码时的规矩
+globs: src/**/*.py
+alwaysApply: false
+---
+
+- 先读调用链。能复用就不重写，标准库能做就不加依赖。
+- agent_runner / crew_runner / kb_cli / hub / window_logger 只用标准库。
+- 模型返回的内容当不可信输入：解析失败要报错，名字要校验。
+- 网络、文件、子进程失败要写进输出或日志，不能吞掉异常。
+- 中文提示词和用户可见消息保持简短、具体。
+- 改完跑 `bash tests/run_tests.sh`；新功能要加对应测试。

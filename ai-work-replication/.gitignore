@@ -1,0 +1,14 @@
+# Binaries stay out of git. Markdown and source are the reviewable copy.
+*.docx
+*.xlsx
+*.png
+*.mp4
+*.onnx
+*.bz2
+src/agent_platform/outputs/
+src/agent_platform/channels/
+src/agent_platform/kb_sources.json
+src/agent_platform/.env
+src/agent_platform/运行日志.csv
+__pycache__/
+*.pyc

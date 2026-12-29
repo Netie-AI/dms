@@ -1,0 +1,20 @@
+digraph G {
+  graph [rankdir=TB, newrank=true, fontname="Noto Sans CJK SC", fontsize=17, nodesep=0.25, ranksep=0.4, bgcolor="white", pad=0.1, labeljust=l];
+  node  [shape=box, style="rounded,filled", fontname="Noto Sans CJK SC", fontsize=16, color="#BFBFBF", fillcolor="#EEF2F8", fontcolor="#1F3864", margin="0.12,0.06"];
+  edge  [color="#2E75B6", arrowsize=0.7, fontname="Noto Sans CJK SC", fontsize=13, fontcolor="#595959"];
+  human [label="项目成员（人）\n提需求、审核、拍板", fillcolor="#C6EFCE", fontcolor="#006100"];
+  subgraph cluster_ch { label="项目频道（WeLink 群或频道文件，待确认）"; fontcolor="#2E75B6"; color="#2E75B6"; style="rounded,dashed";
+    coord [label="协调员 agent\n拆任务、派给角色 agent", fillcolor="#DAE9F7"];
+    td [label="TD-工勘助手", fillcolor="#1F3864", fontcolor="white"];
+    pm [label="PM-计划助手", fillcolor="#1F3864", fontcolor="white"];
+    spm [label="SPM-维护助手", fillcolor="#1F3864", fontcolor="white"];
+    kb [label="知识助手\n检索 3MS / 资料投放"]; }
+  log [label="频道记录 + 运行日志\n每次交接都留痕", fillcolor="#FFEB9C", fontcolor="#9C5700"];
+  human -> coord [label=" 任务"]; coord -> td;
+  td -> pm [label=" 交接卡①"]; pm -> spm [label=" 交接卡②"];
+  {rank=same; td; pm; spm}
+  kb -> {td pm spm} [style=dashed, arrowhead=none];
+  td -> human [label=" 人审", style=dotted, constraint=false];
+  spm -> human [label=" 结果", style=dotted, constraint=false];
+  {td pm spm} -> log [style=dashed];
+}
