@@ -149,6 +149,33 @@ jobs:
             exit 1
           fi
 
+  # Recurring-mistake gates (pstack). Stdlib + ruff + pytest only. No Cortex
+  # wheel. Runs next to the shards; lint-type-test stays the single named gate.
+  pstack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install ruff and pytest
+        run: python -m pip install --upgrade pip && pip install ruff pytest
+
+      - name: BUGS.md form, pstack lint, shrink-only ruff
+        run: |
+          set -euo pipefail
+          python scripts/bug_log.py check
+          python scripts/pstack_lint.py check
+          python scripts/pstack_lint.py prove
+          python scripts/ruff_gate.py
+          python -m pytest tests/test_pstack_lint.py tests/test_bug_log_01.py -q --tb=short -p no:cacheprovider --noconftest
+
   # F-TBD-42. pytest is 96 to 97 percent of what used to be one job (22.0 to
   # 26.6 min on four PR heads, 2026-11-13, against the 30 minute cap). The suite
   # now runs as shards, each on its own runner with the same cap. Nothing
@@ -893,11 +920,11 @@ jobs:
     # and this job takes about a minute. The cap is not raised.
     timeout-minutes: 30
     # This job keeps its name and stays the single gate: it is red unless the
-    # two gates, every pytest shard, the live-pages smoke, connect-v2,
+    # two gates, pstack, every pytest shard, the live-pages smoke, connect-v2,
     # connect-03 and the generality offline slice are green. `!cancelled()` is needed so a failed shard makes this job FAIL.
     # Without it the job would be skipped, and a skipped required check counts
     # as passing.
-    needs: [protected-paths, contract-pin, pytest, live-pages-smoke, connect-v2, connect-03, generality-offline]
+    needs: [protected-paths, contract-pin, pstack, pytest, live-pages-smoke, connect-v2, connect-03, generality-offline]
     if: ${{ !cancelled() }}
     env:
       PYTHONUTF8: "1"
@@ -906,8 +933,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "protected-paths=${{ needs.protected-paths.result }} contract-pin=${{ needs.contract-pin.result }} pytest=${{ needs.pytest.result }} live-pages-smoke=${{ needs.live-pages-smoke.result }} connect-v2=${{ needs.connect-v2.result }} connect-03=${{ needs.connect-03.result }} generality-offline=${{ needs.generality-offline.result }}"
-          if [ "${{ needs.protected-paths.result }}" != "success" ] || [ "${{ needs.contract-pin.result }}" != "success" ] || [ "${{ needs.pytest.result }}" != "success" ] || [ "${{ needs.live-pages-smoke.result }}" != "success" ] || [ "${{ needs.connect-v2.result }}" != "success" ] || [ "${{ needs.connect-03.result }}" != "success" ] || [ "${{ needs.generality-offline.result }}" != "success" ]; then
+          echo "protected-paths=${{ needs.protected-paths.result }} contract-pin=${{ needs.contract-pin.result }} pstack=${{ needs.pstack.result }} pytest=${{ needs.pytest.result }} live-pages-smoke=${{ needs.live-pages-smoke.result }} connect-v2=${{ needs.connect-v2.result }} connect-03=${{ needs.connect-03.result }} generality-offline=${{ needs.generality-offline.result }}"
+          if [ "${{ needs.protected-paths.result }}" != "success" ] || [ "${{ needs.contract-pin.result }}" != "success" ] || [ "${{ needs.pstack.result }}" != "success" ] || [ "${{ needs.pytest.result }}" != "success" ] || [ "${{ needs.live-pages-smoke.result }}" != "success" ] || [ "${{ needs.connect-v2.result }}" != "success" ] || [ "${{ needs.connect-03.result }}" != "success" ] || [ "${{ needs.generality-offline.result }}" != "success" ]; then
             echo "::error::a required job is not green (see the line above)"
             exit 1
           fi

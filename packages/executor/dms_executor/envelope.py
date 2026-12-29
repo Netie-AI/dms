@@ -24,7 +24,12 @@ from dms_executor.bronze import (
     stamp_contributing_source_watermarks,
     unicode_ident_enabled,
 )
-from dms_executor.demo_warehouse import DEMO_TABLES, RESERVED_PARAM_AS_OF, clear_engine_clock
+from dms_executor.demo_warehouse import (
+    DEMO_TABLES,
+    RESERVED_PARAM_AS_OF,
+    clear_engine_clock,
+    warehouse_path,
+)
 from dms_executor.plain_reasons import EMPTY_RESULT, plain_text
 
 ALLOWED_BADGES = frozenset(
@@ -265,7 +270,7 @@ def _landing_files(labels: Any) -> dict[str, str]:
     try:
         from dms_executor.bronze import lookup_ingest_watermarks
 
-        marks = lookup_ingest_watermarks()
+        marks = lookup_ingest_watermarks(path=warehouse_path())
     except (ServingDeadlineExceeded, ServingWaitCancelled):
         raise
     except Exception:  # noqa: BLE001 - no registry: name shape decides
@@ -1389,8 +1394,8 @@ def _year_in_bronze(sql: str, year: str) -> bool:
         return False
     if not bronze_names:
         return False
-    _members, groups = grouped_member_map()
-    marks = lookup_ingest_watermarks()
+    _members, groups = grouped_member_map(path=warehouse_path())
+    marks = lookup_ingest_watermarks(path=warehouse_path())
     for bname in bronze_names:
         files = groups.get(bname)
         if files and all(_year_in_filename(f, year) for f in files):
@@ -2289,7 +2294,7 @@ def _landings_read(sql: str | None) -> list[dict[str, Any]]:
         return []
     from dms_executor.bronze import lookup_ingest_watermarks
 
-    marks = lookup_ingest_watermarks()
+    marks = lookup_ingest_watermarks(path=warehouse_path())
     out: list[dict[str, Any]] = []
     for name in names:
         rec = marks.get(f"bronze.{name}")
@@ -2420,7 +2425,7 @@ def build_answer_envelope(
         contributing_sources,
         space_id=space_id,
     )
-    sources = stamp_contributing_source_watermarks(sources)
+    sources = stamp_contributing_source_watermarks(sources, path=warehouse_path())
     outside_demo = False
     if not abstained and _demo_sources_outside_space(sources, space_id):
         # A confident badge over demo-warehouse sources in a customer Space

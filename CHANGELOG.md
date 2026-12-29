@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-29 - pstack anti-slop: recurring agent mistakes fail CI
+
+- **Added.** `scripts/pstack_lint.py` (check / prove / dump-baseline) plus a shrink-only `scripts/pstack_baseline.json`. New hits fail. A gone hit fails until it is dropped from the baseline. `scripts/ruff_gate.py` is the same shrink-only idea for ruff (CI ruff is still zero-tolerance). `scripts/bug_log.py check` is the BUGS.md form checker from #1146.
+- **Architecture.** `lookup_ingest_watermarks`, `stamp_contributing_source_watermarks` and `grouped_member_map` require `path=` (pass `warehouse_path()`). `python-pptx` is a required dep of `dms-executor` and `dms-core`, not only the root `[dev]` extra.
+- **Rules.** Watermarks without `path=`; pptx caught as optional; SQLite SQL in a DuckDB serving module; a total that adds a figure to itself; `len(rows) or 1` / `sum(... or 0)`; unconditional `pytest.skip`; `abstained=True` with a green badge. Each finding names the fix. Prove fixtures under `scripts/lint_past/`.
+- **CI.** Fast job `pstack` (no Cortex wheel). `lint-type-test` waits on it. Existing gates are unchanged. Pre-push calls `bug_log.py check`.
+
 ## 2026-12-27 - SQL Server in the API image (`pyodbc` + `msodbcsql18`)
 
 - **Added.** The API Dockerfile installs Microsoft's Linux ODBC Driver 18 (`msodbcsql18`, `ACCEPT_EULA=Y`, founder 2026-12-27) and `unixodbc`, and pip-installs `pyodbc`. The Microsoft apt repo is added from `packages-microsoft-prod.deb` so Debian 13 (`python:3.11-slim`) gets the 2025 signing key. `dms-executor` declares `pyodbc` the same way it already declares `PyMySQL`, so live DMS and the guest trial can connect to external SQL Server next to MySQL and PostgreSQL without an optional extra.

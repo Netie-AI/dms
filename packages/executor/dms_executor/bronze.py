@@ -528,8 +528,13 @@ def record_pull_in(
     return fingerprint
 
 
-def lookup_ingest_watermarks(*, path: Path | None = None) -> dict[str, dict[str, Any]]:
-    """One read-only pass over the registry. Does not seed a warehouse (P-DMS-34)."""
+def lookup_ingest_watermarks(*, path: Path | None) -> dict[str, dict[str, Any]]:
+    """One read-only pass over the registry. Does not seed a warehouse (P-DMS-34).
+
+    ``path`` is required (pass ``warehouse_path()`` when the default lake is
+    the one you mean). Omitting it used to read the process default file and
+    miss the Space warehouse under test.
+    """
     db = path or warehouse_path()
     if not Path(db).is_file():
         return {}
@@ -584,7 +589,7 @@ def lookup_ingest_watermarks(*, path: Path | None = None) -> dict[str, dict[str,
 def stamp_contributing_source_watermarks(
     sources: list[dict[str, Any]],
     *,
-    path: Path | None = None,
+    path: Path | None,
 ) -> list[dict[str, Any]]:
     """Attach extracted_at / source_kind after Cortex normalisation. Unknown -> null."""
     marks = lookup_ingest_watermarks(path=path)
@@ -2297,7 +2302,7 @@ def refresh_upload_groups(
 
 
 def grouped_member_map(
-    *, path: Path | None = None, space_id: str | None = None
+    *, path: Path | None, space_id: str | None = None
 ) -> tuple[set[str], dict[str, list[str]]]:
     """Return ``(member_tables_lower, {group_table_lower: [source_files]})``."""
     db = Path(path or warehouse_path())
