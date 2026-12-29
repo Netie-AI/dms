@@ -54,4 +54,6 @@ def read_features() -> dict[str, bool]:
         "skill_runner": skill_runner_enabled(),
         "estate_catalog": catalog.enabled(),
         "slides": slides_enabled(),
+        # FILM-20: the chat waiting view and its figure. Exact digit 1.
+        "wait_view": os.environ.get("DMS_WAIT_VIEW", "0") == "1",
     }

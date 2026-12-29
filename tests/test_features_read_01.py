@@ -18,6 +18,7 @@ _FLAGS = (
     "DMS_ESTATE_CATALOG",
     "DMS_SLIDES",
     "DMS_CREATE_DECK_ENGINE",
+    "DMS_WAIT_VIEW",
 )
 
 
@@ -55,6 +56,7 @@ def test_features_default_off(monkeypatch) -> None:
         "skill_runner": False,
         "estate_catalog": False,
         "slides": False,
+        "wait_view": False,
     }
 
 
@@ -73,6 +75,7 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_SKILLS="true",
         DMS_SKILL_RUNNER="true",
         DMS_ESTATE_CATALOG="true",
+        DMS_WAIT_VIEW="true",
     ) == {
         "ready_guide": False,
         "sign": False,
@@ -90,6 +93,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "skill_runner": False,
         "estate_catalog": False,
         "slides": False,
+        "wait_view": False,
     }
 
 
@@ -117,6 +121,7 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_SKILLS="1",
         DMS_SKILL_RUNNER="1",
         DMS_ESTATE_CATALOG="1",
+        DMS_WAIT_VIEW="1",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -134,4 +139,13 @@ def test_features_digit_one(monkeypatch) -> None:
         "skill_runner": True,
         "estate_catalog": True,
         "slides": False,
+        "wait_view": True,
     }
+
+
+def test_features_wait_view_exact_digit(monkeypatch) -> None:
+    """FILM-20: the waiting view and figure are on only for the exact digit 1."""
+    assert _body(monkeypatch)["wait_view"] is False
+    assert _body(monkeypatch, DMS_WAIT_VIEW="1")["wait_view"] is True
+    for value in (" 1", "1 ", "01", "true", "yes", "0", ""):
+        assert _body(monkeypatch, DMS_WAIT_VIEW=value)["wait_view"] is False
