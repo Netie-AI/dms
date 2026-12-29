@@ -4875,6 +4875,7 @@ def _tool_calls(reply: Mapping[str, Any]) -> list[dict[str, Any]]:
                         "id": str(call.get("id") or f"call_{len(found)}"),
                         "name": str(fn.get("name") or ""),
                         "args": args,
+                        "beside": call.get("extra_content"),
                     }
                 )
     return [call for call in found if call["name"]]
@@ -4943,6 +4944,8 @@ def _assistant_message(reply: Mapping[str, Any], calls: list[dict[str, Any]]) ->
                     "name": call["name"],
                     "arguments": json.dumps(call["args"], default=str),
                 },
+                # What the provider sent beside the call and wants back with it (SIGNED-CALLS-01).
+                **({"extra_content": call["beside"]} if call.get("beside") else {}),
             }
             for call in calls
         ],
