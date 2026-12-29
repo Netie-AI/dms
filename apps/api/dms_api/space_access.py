@@ -506,6 +506,8 @@ RULES: dict[str, Rule] = {
     "space_bench.get_run": SPACE,
     "space_bench.cancel_run": SPACE,
     "space_bench.review_result": SPACE,
+    # SPACE-CLEAN-01: the Space is in the path; the route checks the table is its own.
+    "space_clean.*": SPACE,
     "studio_adjust.adjust_run": SPACE,
     "studio_adjust.adjust_save": SPACE,
     "studio_knowledge.list_knowledge": SPACE,

@@ -54,4 +54,6 @@ def read_features() -> dict[str, bool]:
         "skill_runner": skill_runner_enabled(),
         "estate_catalog": catalog.enabled(),
         "slides": slides_enabled(),
+        # SPACE-CLEAN-01: the cleaning panel on a Space's sources.
+        "space_clean": os.environ.get("DMS_SPACE_CLEAN", "0") == "1",
     }

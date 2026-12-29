@@ -74,6 +74,7 @@ from dms_api.routes import (
     slides,
     sources,
     space_bench,
+    space_clean,
     space_members,
     space_ops,
     space_period,
@@ -447,6 +448,8 @@ def create_app() -> FastAPI:
         app.include_router(slides.router)
     if query_jobs.enabled():
         app.include_router(query_jobs.router)
+    if space_clean.enabled():
+        app.include_router(space_clean.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)

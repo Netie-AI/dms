@@ -18,6 +18,7 @@ _FLAGS = (
     "DMS_ESTATE_CATALOG",
     "DMS_SLIDES",
     "DMS_CREATE_DECK_ENGINE",
+    "DMS_SPACE_CLEAN",
 )
 
 
@@ -55,6 +56,7 @@ def test_features_default_off(monkeypatch) -> None:
         "skill_runner": False,
         "estate_catalog": False,
         "slides": False,
+        "space_clean": False,
     }
 
 
@@ -73,6 +75,7 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_SKILLS="true",
         DMS_SKILL_RUNNER="true",
         DMS_ESTATE_CATALOG="true",
+        DMS_SPACE_CLEAN="true",
     ) == {
         "ready_guide": False,
         "sign": False,
@@ -90,6 +93,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "skill_runner": False,
         "estate_catalog": False,
         "slides": False,
+        "space_clean": False,
     }
 
 
@@ -117,6 +121,7 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_SKILLS="1",
         DMS_SKILL_RUNNER="1",
         DMS_ESTATE_CATALOG="1",
+        DMS_SPACE_CLEAN="1",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -134,4 +139,5 @@ def test_features_digit_one(monkeypatch) -> None:
         "skill_runner": True,
         "estate_catalog": True,
         "slides": False,
+        "space_clean": True,
     }

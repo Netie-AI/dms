@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
 import { SourcesPanel } from "@/components/studio/SourcesPanel";
+import { SpaceCleanPanel } from "@/components/studio/SpaceCleanPanel";
 import { useFeature } from "@/lib/features";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { ForecastActionPanel } from "@/components/studio/ForecastActionPanel";
@@ -566,6 +567,7 @@ export function StudioPage() {
             ) : (
               <SqlSourcePanel spaceId={activeSpaceId} onExtracted={loadTree} />
             )}
+            <SpaceCleanPanel spaceId={activeSpaceId} />
           </div>
         </div>
 
