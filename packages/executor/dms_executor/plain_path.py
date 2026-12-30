@@ -5104,12 +5104,19 @@ def ungranted_text(table: str) -> str:
 
 def _unlinked_text(reason: str, mapped: Mapping[str, Any]) -> str:
     """Name the two tables of an ``unverified_join:no_plausible_key:a x b`` refusal."""
+    from dms_executor.join_measured import _shown
+
     info = mapped.get("tables") if isinstance(mapped, Mapping) else None
     names = []
     for key in reason.split(":", 2)[-1].split(" x ", 1):
         entry = info.get(key) if isinstance(info, Mapping) else None
         names.append(str(entry["name"]) if isinstance(entry, Mapping) else key)
     wanted = {n.lower() for n in names}
+    # A person knows "shippers", not the stored "bronze.shippers_7061394f". Two uploads of
+    # one file read the same, so those keep the stored name.
+    plain = [_shown(n) for n in names]
+    if len(set(plain)) == len(plain):
+        names = plain
     notes = [
         str(lk["note"])
         for lk in mapped.get("composite_links") or ()
