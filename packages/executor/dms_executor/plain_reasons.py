@@ -121,6 +121,7 @@ _group(
         "query_sql_empty": _NO_QUERY,
         "insights_no_sql_no_ranking": _NO_QUERY,
         "model_asks": f"I need one more detail before I can answer, {_NO_FIGURE}",
+        "playbook_ask_back": f"I need one more detail before I can answer, {_NO_FIGURE}",
         "model_cannot": (
             f"The data this Space can read does not answer this question, {_NO_FIGURE}"
         ),
@@ -442,6 +443,7 @@ _group(
         "ontology_store_unavailable": (
             f"The approved definitions for this Space could not be loaded, {_NO_FIGURE}"
         ),
+        "company_rules_unreadable": (f"The company rules cannot be read right now, {_NO_FIGURE}"),
         "cube_serve_rejected": (
             f"The approved measure query could not be run and checked, {_NO_FIGURE}"
         ),

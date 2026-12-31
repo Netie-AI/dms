@@ -1,0 +1,36 @@
+format: playbook/1
+company: Millbrook Components
+space: millbrook
+rules:
+  - id: R1
+    text: Net sales exclude orders whose status is cancelled.
+  - id: R2
+    text: A shipped order is one whose status is shipped.
+definitions:
+  - name: net sales
+    text: Sum of line_amount on orders whose status is not cancelled.
+columns:
+  - table: orders
+    column: status
+    text: Order state. Stored values are open, shipped, and cancelled.
+  - table: staff
+    column: email
+    text: Work email. Personal. Count staff; do not list emails unless asked, and then mask.
+value_examples:
+  - table: orders
+    column: status
+    values: [open, shipped, cancelled]
+joins:
+  - left: orders.customer_id
+    right: customers.customer_id
+    text: Each order belongs to one customer.
+  - left: order_lines.order_id
+    right: orders.order_id
+    text: Each line belongs to one order.
+date_formats:
+  - table: orders
+    column: ordered_on
+    format: YYYY-MM-DD
+examples:
+  - question: How many orders have shipped?
+    sql: SELECT COUNT(*) AS n FROM orders WHERE status = 'shipped'

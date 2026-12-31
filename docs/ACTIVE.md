@@ -19,4 +19,6 @@ Connected sources (what DMS reads, proven against what and when; the only table 
 Dataset matrix runner (flag `DMS_BENCH_MATRIX`, default off, not a score):
 [BENCH_MATRIX.md](BENCH_MATRIX.md).
 
+Company playbook (flag `DMS_PLAYBOOK_AGENT`, default off): [PLAYBOOK.md](PLAYBOOK.md).
+
 The per-ticket file walk that lived here is retired. It is not current.

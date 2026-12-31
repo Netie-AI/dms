@@ -50,11 +50,31 @@ def extract_text(
             if fh is not None:
                 fh.close()
         return "\n".join(parts)
+    if lower.endswith((".pdf", ".docx")):
+        from dms_executor.company_rules import enabled as rules_enabled
+
+        if rules_enabled():
+            # DMS_COMPANY_RULES=1: PDF and Word bytes are read as documents,
+            # never decoded as UTF-8 (that gave garbage). Off: unchanged below.
+            return _document_text(filename, data, file_path)
     if file_path is not None:
         with file_path.open("rb") as handle:
             raw = handle.read(_MAX_UNSTRUCTURED_TEXT_BYTES)
         return raw.decode("utf-8", errors="replace")
     return (data or b"").decode("utf-8", errors="replace")
+
+
+def _document_text(filename: str, data: bytes | None, file_path: Path | None) -> str:
+    """Paragraphs of a PDF or DOCX, blank-line separated. ``ValueError`` names why not."""
+    from dms_core.skills.documents import read_passages
+    from dms_core.skills.errors import SkillError
+
+    raw = file_path.read_bytes() if file_path is not None else (data or b"")
+    try:
+        passages, _pages = read_passages(filename, raw)
+    except SkillError as exc:
+        raise ValueError(exc.code) from exc
+    return "\n\n".join(passage.text for passage in passages)
 
 
 def chunk_text(text: str, *, max_chars: int = 800) -> list[str]:

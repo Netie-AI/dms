@@ -1708,6 +1708,25 @@ class Executor:
         if allow_gen and granted:
             from dms_core.people_map import current_caller
 
+            from dms_executor.playbook_agent import take_playbook
+
+            playbook_env = take_playbook(
+                question,
+                warehouse=ask_lake(self._warehouse),
+                grantable=set(granted),
+                dialect=self.dialect or SERVING_DIALECT,
+                space_id=space_id,
+                session_id=session_id,
+            )
+            if playbook_env is not None:
+                if playbook_env.get("sql_used") and not playbook_env.get("abstained"):
+                    executed_trace.record(
+                        str(playbook_env["sql_used"]),
+                        len(playbook_env.get("rows") or []),
+                    )
+                self._store_turn(session_id, space_id, playbook_env)
+                return playbook_env
+
             from dms_executor.inplace_ask import take_inplace_ask
 
             # A picked plain reading goes straight back to the path that offered it.
