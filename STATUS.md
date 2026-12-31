@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-28, SQLite STRFTIME arg order + all-NULL computed-column repair
+**Tip:** Serving DuckDB rewrites `STRFTIME('%Y', date)` to `STRFTIME(date, '%Y')` before execute (`run_readonly`, plain `run_sql`). Native DuckDB date-first calls stay as written. A computed expression column that is NULL on every row gets one sql_loop repair turn instead of serving `None`. Live BIRD unmeasured. Not PASS.
 **Last updated:** 2026-12-27, OIDC PKCE + opt-in guest demo login
 **Tip:** `DMS_SSO=1` login lists configured Google / Entra / Okta (`GET /v1/auth/providers`, missing env names only). PKCE S256, state cookie required on callback, nonce, same-origin callback unless `DMS_OIDC_REDIRECT_URIS` (plain `http://` is loopback only), HttpOnly cookies (Secure on HTTPS; `X-Forwarded-Proto: http` cannot strip it). `DMS_GUEST_DEMO_ENABLED=1` plus `DMS_GUEST_DEMO_SPACE_ID` is off by default; on, each click is its own 30-minute viewer, pinned to that Space, no admin/audit/export/feedback/runs/connect/other Spaces. Live IdP unmeasured. Not PASS.
 **Last updated:** 2026-12-27, SQL Server driver in the API image
