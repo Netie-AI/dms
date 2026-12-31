@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-31, company rules send every approved rule up to 24k chars
+**Tip:** Under `DMS_COMPANY_RULES=1`, every live approved rule goes in `<company_rules>` up to 24,000 characters. Ranking (stemmed BM25) only past that budget; the prompt says how many were left out. A Chinese question still sees the financial-year rule when 163 short rules fit. Flag still off unless digit `1`. Live accuracy unmeasured. Not PASS.
 **Last updated:** 2026-12-31, company rules behind `DMS_COMPANY_RULES` (off)
 **Tip:** `DMS_COMPANY_RULES` is off unless the exact digit `1`. On, a steward uploads PDF/DOCX, approves whole passages, and an ask sends those live rules in `<company_rules>`. Off, prompt, tools and envelope are unchanged. SQLite warehouses use stdlib sqlite3 for the clause-1 value probe. Live accuracy unmeasured. Not PASS.
 **Last updated:** 2026-12-27, OIDC PKCE + opt-in guest demo login

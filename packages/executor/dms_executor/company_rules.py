@@ -21,8 +21,10 @@ On:
   something else, approving asks which one counts and from when
   the same file name, or a file the steward says it replaces, is a newer
   version; the same bytes under another name are known as the same file
-  an ask sends the Space's live rules inside one ``<company_rules>`` block,
-  escaped, as data. If the rules cannot be read, no figure is given
+  an ask sends the Space's live approved rules inside one ``<company_rules>``
+  block, escaped, as data, up to a character budget. Ranking is used only when
+  they would exceed it, and the prompt says how many were left out. If the
+  rules cannot be read, no figure is given
   after the query ran, one separate check is asked which sent rule the executed
   SQL applies and which part of the SQL does it; DMS keeps only a part that is
   really in that SQL. Only those rules are cited. A rule the answer claims and
@@ -55,8 +57,8 @@ from typing import Any
 FLAG = "DMS_COMPANY_RULES"
 #: OpenVault role for picking rule passages and checking two rules (one of its ROUTE_ROLES).
 ROLE = "summarize"
-#: At most this many approved rules go to the model on one ask. More are ranked.
-SEND_MAX = 12
+#: Character budget for the ``<company_rules>`` block. Ranking only past this.
+SEND_CHARS = 24_000
 #: A rule is one whole passage. A passage longer than this is not offered as one rule.
 QUOTE_MAX = 3000
 _BATCH = 60
@@ -1253,6 +1255,8 @@ class AskRules:
     check_failed: bool = False
     available: int = 0
     unreadable: bool = False
+    #: How many live approved rules did not fit the character budget.
+    left_out: int = 0
 
 
 def approved_rules(space_id: str | None, *, path: Path | None = None) -> list[dict[str, Any]]:
@@ -1281,6 +1285,64 @@ def approved_rules(space_id: str | None, *, path: Path | None = None) -> list[di
     return [_public(row) for row in raw]
 
 
+_WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def _canon(tok: str) -> str:
+    """Lower-case English plural folding for ranking only. No word list."""
+    t = tok.casefold()
+    if len(t) > 4 and t.endswith("ies"):
+        return t[:-3] + "y"
+    if len(t) > 3 and t.endswith("s") and not t.endswith("ss"):
+        return t[:-1]
+    return t
+
+
+def _stemmed(text: str) -> str:
+    return " ".join(_canon(t) for t in _WORD.findall(text or ""))
+
+
+def _block_len(sent: Sequence[Mapping[str, Any]], left_out: int) -> int:
+    dummy = AskRules(
+        sent={f"R{n}": dict(rule) for n, rule in enumerate(sent, 1)},
+        left_out=left_out,
+    )
+    return len(block(dummy))
+
+
+def _send_order(
+    question: str,
+    rules: list[dict[str, Any]],
+    embedder: Callable[[list[str]], Any] | None,
+) -> list[dict[str, Any]]:
+    """Best first. Embeddings when the client has them, else stemmed BM25."""
+    from dms_executor.verified_queries import rank_texts
+
+    quotes = [str(r["quote"]) for r in rules]
+    ranked: list[tuple[float, int]] = []
+    if embedder is not None:
+        ranked = rank_texts(question, quotes, embedder, limit=len(quotes), floor=float("-inf"))
+    if not ranked:
+        ranked = rank_texts(
+            _stemmed(question),
+            [_stemmed(q) for q in quotes],
+            None,
+            limit=len(quotes),
+            floor=float("-inf"),
+        )
+    return [rules[index] for _score, index in ranked]
+
+
+def _pack(ordered: list[dict[str, Any]], *, available: int) -> tuple[list[dict[str, Any]], int]:
+    packed: list[dict[str, Any]] = []
+    for rule in ordered:
+        trial = packed + [rule]
+        left = available - len(trial)
+        if _block_len(trial, left) <= SEND_CHARS:
+            packed = trial
+    return packed, available - len(packed)
+
+
 def begin(
     question: str,
     *,
@@ -1306,14 +1368,18 @@ def begin(
             )
         }
         rules = [r for r in rules if r["rule_id"] in kept_ids]
-    if len(rules) > SEND_MAX:
-        from dms_executor.verified_queries import rank_texts
-
-        ranked = rank_texts(
-            question, [r["quote"] for r in rules], embedder, limit=SEND_MAX, floor=0.0
-        )
-        rules = [rules[index] for _score, index in ranked]
-    return AskRules(sent={f"R{n}": rule for n, rule in enumerate(rules, 1)}, available=available)
+    left_out = 0
+    if rules:
+        if _block_len(rules, 0) <= SEND_CHARS:
+            chosen = rules
+        else:
+            chosen, left_out = _pack(_send_order(question, rules, embedder), available=len(rules))
+        rules = chosen
+    return AskRules(
+        sent={f"R{n}": rule for n, rule in enumerate(rules, 1)},
+        available=available,
+        left_out=left_out,
+    )
 
 
 def unreadable_envelope(
@@ -1390,6 +1456,11 @@ def block(rules: AskRules | None) -> str:
     ]
     for short, rule in rules.sent.items():
         lines.append(_rule_tag(short, rule))
+    if rules.left_out:
+        n = rules.left_out
+        bit = _count(n, "approved rule")
+        verb = "was" if n == 1 else "were"
+        lines.append(f"{bit} {verb} not sent (over the length budget).")
     lines.append("</company_rules>")
     lines.append(
         "When the answer applies a rule, list its id in rules_used in return_answer. "

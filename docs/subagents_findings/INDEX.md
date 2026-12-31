@@ -1,3 +1,4 @@
+PREFLIGHT for company-rules-send-01: HIT. Job 2 finding on file. Gap was SEND_MAX=12 exact-word rank.
 PREFLIGHT for company-rules-01: PARTIAL. BIRD/harness findings on file. No prior company-rules retrieval fix. `e2f5b84a` is the rules head inside #1148; `SEND_MAX=12` exact-word rank is job 3.
 PREFLIGHT for oidc-guest-demo: HIT. READY-02 OIDC start/callback, state, nonce, and OpenVault cred_ref were on file. Gaps were PKCE, providers discovery, env secrets, session cookies, and opt-in guest demo isolation.
 PREFLIGHT for sqlserver-odbc-image: PARTIAL. db_connector/Studio/same_meaning already cover sqlserver; gap was the API image drivers and inplace TLS settings.
@@ -12,6 +13,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-31 | company-rules-send-01 | SEND_CHARS, Chinese, revenues, fiscal year, left_out | Send every approved rule up to 24k chars. Rank only past the budget. Stemmed BM25 for English plurals. Prompt names how many were left out. Not PASS. | `2026-12-31_company-rules-send-01.md` |
 | 2026-12-31 | company-rules-01 | DMS_COMPANY_RULES, e2f5b84a, sqlite3, clause-1, SEND_MAX | Land company rules from e2f5b84a onto current main plus SQLite probe. Flag digit 1 only. SEND_MAX=12 still ranks by exact English words. Not PASS. | `2026-12-31_company-rules-01.md` |
 | 2026-12-27 | oidc-guest-demo | OIDC, PKCE, DMS_SSO, Google, Entra, Okta, guest demo, HttpOnly, trycloudflare | Providers discovery, PKCE S256, env or OpenVault secrets, session cookies, opt-in guest demo pinned to one Space. Not PASS. | `2026-12-27_oidc-guest-demo.md` |
 | 2026-12-27 | studio-onboarding-tour | studio, onboarding, pipeline intro, spotlight tour, localStorage, prefers-reduced-motion | Studio first-run walkthrough preview (connect -> schema -> ask -> export) plus spotlight tour on real anchors. Live Space line only. Replay from Guide. UI only. | `2026-12-27_studio-onboarding-tour.md` |
