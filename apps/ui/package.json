@@ -27,7 +27,13 @@
     "@vitejs/plugin-react": "^4.5.0",
     "tailwindcss": "^4.1.0",
     "typescript": "~5.8.0",
-    "vite": "^6.3.0",
+    "vite": "^6.4.6",
     "vitest": "^3.2.4"
+  },
+  "overrides": {
+    "vite": "$vite",
+    "tinypool": "2.1.2",
+    "nanoid": "3.3.20",
+    "source-map-js": "1.2.4"
   }
 }

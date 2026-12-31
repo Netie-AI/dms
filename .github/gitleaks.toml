@@ -1,0 +1,20 @@
+# Used only by .github/workflows/supply-chain.yml (`gitleaks detect --config`).
+# Extends the default rule set. The range scan in gitleaks.yml loads no config
+# and has no allowlist.
+
+title = "dms"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Published Azurite emulator key, vendored scanner rules, and in-repo test fixtures"
+paths = [
+  '''(^|/)tests/''',
+  '''(^|/)packages/core/dms_core/governance/gitleaks_rules\.json$''',
+  '''(^|/)packages/executor/dms_executor/manifest\.py$''',
+]
+regexes = [
+  '''Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==''',
+  '''76ecf0a7405d1368942588172e70fab3c396c269ae48e90bab33851e226eef08''',
+]

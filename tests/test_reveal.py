@@ -13,6 +13,40 @@ from dms_executor.reveal import is_filesystem_uri, reveal_path
 from fastapi.testclient import TestClient
 
 
+def test_windows_reveal_passes_an_argv_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wh = tmp_path / "reveal.duckdb"
+    wh.write_bytes(b"x")
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(wh))
+    inside = tmp_path / "notes.xlsx"
+    inside.write_text("hello", encoding="utf-8")
+
+    class _NtOs:
+        name = "nt"
+        environ = os.environ
+
+    monkeypatch.setattr("dms_executor.reveal.os", _NtOs)
+    seen: list[tuple[object, bool]] = []
+
+    def _fake_popen(cmd, *a, **k):
+        seen.append((cmd, bool(k.get("shell", False))))
+        return None
+
+    monkeypatch.setattr("dms_executor.reveal.subprocess.Popen", _fake_popen)
+    got = reveal_path(str(inside), open_explorer=True)
+    assert got["ok"] is True
+    assert got["action"] == "explorer_select"
+    assert seen, "explorer should have been invoked"
+    cmd, shell = seen[0]
+    assert shell is False
+    assert isinstance(cmd, list)
+    assert cmd[0] == "explorer"
+    assert cmd[1] == "/select,"
+    assert cmd[2] == str(inside.resolve())
+    assert all(isinstance(part, str) for part in cmd)
+
+
 def test_is_filesystem_uri() -> None:
     assert is_filesystem_uri(r"D:\DMS\data\notes.xlsx")
     assert is_filesystem_uri("/tmp/notes.xlsx")

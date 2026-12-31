@@ -91,11 +91,12 @@ docker compose up -d --build
 - **Bank CA or internal CA:** `DMS_TLS_MODE=files`, `DMS_TLS_DIR` pointing at the directory, `DMS_TLS_HOST` set to the name in the certificate's SAN. Rotation is replacing the two files and `docker compose restart ui`.
 - **Sandbox pilot:** `DMS_TLS_MODE=internal` (the default). Caddy's own CA signs the certificate. Clients get a trust warning until they trust Caddy's root: `docker compose cp ui:/data/caddy/pki/authorities/local/root.crt ./dms-root.crt`. The root lives in the `caddy_data` volume and survives container re-creates; `down -v` deletes it. Not for a bank install.
 - HTTP/3 is off (`servers { protocols h1 h2 }`): the appliance opens no UDP port and sends no `Alt-Svc`.
-- Developer overlays: `docker-compose.hostdb.yml` (Postgres on `127.0.0.1:5432`) and the `dev` profile's `api_dev` (`127.0.0.1:8090`) are loopback-only and need `DMS_DB_PASSWORD` too. `Start-DMSStack.ps1` reads it the way compose reads `.env` (last duplicate wins, inline ` # comment` stripped, quotes honoured) from the shell or `deploy\compose\.env`, and never supplies one; `scripts/windows/Test-GetDmsDbPassword.ps1` pins that.
+- Developer overlays: `docker-compose.hostdb.yml` (Postgres on `127.0.0.1:5432`) and the `dev` profile's `api_dev` (`127.0.0.1:8090`) are loopback-only and need `DMS_DB_PASSWORD` too. `api_dev` turns the image's sign-in boot check off because that port is this machine only. `Start-DMSStack.ps1` reads it the way compose reads `.env` (last duplicate wins, inline ` # comment` stripped, quotes honoured) from the shell or `deploy\compose\.env`, and never supplies one; `scripts/windows/Test-GetDmsDbPassword.ps1` pins that.
+- The API process runs as uid 1000. New named volumes at `/app/data` and `/app/lake` inherit that. An existing host bind or volume that is not writable by uid 1000 needs `chown -R 1000:1000` on those paths before `up`.
 
 Checked by `scripts/compose_tls_smoke.sh` (CI job `compose-tls-smoke`; needs Docker): compose refuses to start without the password; HTTPS answers `/health`, Studio and `/v1/*`; plain HTTP serves none of them; the only published mapping is one TCP port, `8080`; the container has no `:80`, `:443` or UDP listener and sends no `Alt-Svc`; `files` mode serves the supplied certificate; an empty certificate directory, an unknown mode, and the glob `*` all fail closed. The smoke is hermetic: inert `CORTEX_URL`/`OPENVAULT_URL`, `-f docker-compose.yml` explicit, the port bound to `127.0.0.1`, and `down -v --rmi local` afterwards. `tests/test_bank04_tls_appliance.py` guards the same properties from the config files where Docker is unavailable. CI is the build proof for `apps/api/Dockerfile`.
 
-Not done here: HSTS, client certificates, rate limiting, per-user authentication (DR-0004: the deployment is the actor), and a live prove on a clean Linux install (bank bar item 5).
+Not done here: HSTS, client certificates, rate limiting, and a live prove on a clean Linux install (bank bar item 5). Sign-in is on for the appliance and the host launcher (DR-0004 still names the network as the trust boundary for a loopback-only or VPN-only process that is not that install).
 
 
 ### Who sees which Space
@@ -396,6 +397,8 @@ DMS_DEMO_FALLBACK=0
 DMS_ONTO_PG=1          # approvals are saved in Postgres; unset, every approval is refused 409
 DMS_HARNESS_SEC=1
 DMS_CONNECT_AUTH=1     # required on any host reachable from outside; DMS_HARNESS_SEC=1 implies it
+DMS_SSO=1
+DMS_SSO_BOOTSTRAP_FILE=/etc/netie/sso_users.txt
 DMS_INSIGHTS_TIMEOUT_S=60
 CORS_ORIGINS=https://studio.example.com     # your Studio DNS name
 # DMS_PLAIN_PATH is on by default; its model call takes the ov_ key from OPENVAULT_API_KEY,
@@ -439,7 +442,7 @@ What persists: people do, because they are read from the file at start. Sessions
 
 Known gaps with SSO on: the Studio ask-stage stream (an EventSource) and the Gov "spend.csv" link cannot send a header, so they get 401. The stage stream turns itself off and the ask still answers.
 
-It has no `DATABASE_URL` line: the launcher builds it from `db.env`. The launcher sources this file, so every line must be valid bash. A `<placeholder>` left in a value is read as a redirect and stops the launcher under `set -e` *(run: `from: No such file or directory`, exit 1)*. Check the file before the first start: `sudo python3 scripts/ops/lint_dms_env.py --env-file /etc/netie/dms.env`. It refuses (exit 1) a placeholder, a line bash would not assign, `DMS_DEMO_FALLBACK` other than `0`, `DMS_AUTH_DISABLED` or `CORTEX_DEV_MODE`, a `DATABASE_URL` line, any `*_API_KEY`, and a file where neither `DMS_CONNECT_AUTH` nor `DMS_HARNESS_SEC` is exactly `1`. It warns when a `DMS_` flag is a word such as `true` or a padded `1`, which most flags read as off. It prints key names and line numbers, never values. The launcher does not run it.
+It has no `DATABASE_URL` line: the launcher builds it from `db.env`. The launcher sources this file, so every line must be valid bash. A `<placeholder>` left in a value is read as a redirect and stops the launcher under `set -e` *(run: `from: No such file or directory`, exit 1)*. Check the file before the first start: `sudo python3 scripts/ops/lint_dms_env.py --env-file /etc/netie/dms.env`. It refuses (exit 1) a placeholder, a line bash would not assign, `DMS_DEMO_FALLBACK` other than `0`, `DMS_AUTH_DISABLED` or `CORTEX_DEV_MODE`, a `DATABASE_URL` line, any `*_API_KEY`, a file where `DMS_SSO` is not exactly `1` or `DMS_SSO_BOOTSTRAP_FILE` is missing, and a file where neither `DMS_CONNECT_AUTH` nor `DMS_HARNESS_SEC` is exactly `1`. It warns when a `DMS_` flag is a word such as `true` or a padded `1`, which most flags read as off. It prints key names and line numbers, never values. The launcher does not run it.
 
 **Steward identity (required).** With the shipped `DMS_ACTOR_USER_ID` default (`bbbbbbbb-...`), every insight confirm, replay and revoke is refused with `steward_identity_unset`, and a value that is not a UUID with `steward_identity_invalid` (`apps/api/dms_api/routes/insight_proof.py`). That identity is the name on the ledger entry (DR-0004: the deployment is the actor), so choose it once per customer, record it in the tenant sheet, and do not reuse another customer's:
 

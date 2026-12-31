@@ -215,6 +215,9 @@ services:
       # Approvals are saved in Postgres. Without it every approval is refused 409.
       DMS_ONTO_PG: ${DMS_ONTO_PG:-1}
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000
+      # Image default is sign-in on. This profile is the developer machine
+      # only (loopback 8090); the appliance api service keeps sign-in on.
+      DMS_REQUIRE_SIGNIN: "0"
     ports:
       - "127.0.0.1:8090:8080"
     depends_on:

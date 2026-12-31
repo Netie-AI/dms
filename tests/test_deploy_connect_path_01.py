@@ -1,8 +1,9 @@
 """DEPLOY-CONNECT-PATH-01: the documented host-install settings can land a customer database.
 
 ``docs/DEPLOY.md`` step 5 writes ``dms.env`` with ``DMS_CONNECT_AUTH=1`` and
-``DMS_HARNESS_SEC=1``, and sets neither ``DMS_SSO`` nor ``DMS_CONNECT_API``.
-Under those settings the only route that lands a SQL source is
+``DMS_HARNESS_SEC=1``. This file still covers the service-bearer connect path
+with ``DMS_SSO`` unset (pytest and a loopback process), which is not the
+appliance or host-launcher install. The only route that lands a SQL source is
 ``POST /v1/studio/sources/sql`` called with the OpenVault service bearer that
 ``DMS_OV_SERVICE_TOKEN_FILE`` names (``docs/fde/RUNBOOK.md`` section 1). This
 file proves that path end to end, on public routes, with no live stack:

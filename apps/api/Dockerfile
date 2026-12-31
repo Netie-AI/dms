@@ -88,7 +88,18 @@ RUN set -eu; \
     rm -f /tmp/cortex-contract.pin
 
 ENV PYTHONPATH=/app/apps/api:/app/packages/core:/app/packages/cortex_client:/app/packages/executor:/app/packages/ledger:/app/packages/ao_vendor:/app/packages/create_docs
+# Appliance image listens on every interface inside the network. Sign-in is
+# required unless a loopback-only compose profile turns this off.
+ENV DMS_REQUIRE_SIGNIN=1
+ENV PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8080
+# uid 1000: named volumes at /app/data and /app/lake copy this ownership on
+# first create. Existing host binds need the same uid (docs/DEPLOY.md).
+RUN groupadd --gid 1000 dms \
+    && useradd --uid 1000 --gid dms --home-dir /app --no-create-home --shell /usr/sbin/nologin dms \
+    && mkdir -p /app/data /app/lake \
+    && chown -R dms:dms /app/data /app/lake
+USER dms
 # Entrypoint runs alembic upgrade head (idempotent) before uvicorn so a
 # fresh postgres volume has dms.spaces without a manual migrate.
 ENTRYPOINT ["/app/apps/api/entrypoint.sh"]

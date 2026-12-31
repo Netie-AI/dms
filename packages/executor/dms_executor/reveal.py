@@ -104,8 +104,8 @@ def reveal_path(path: str, *, open_explorer: bool = True) -> dict[str, Any]:
 
     if os.name == "nt":
         try:
-            # shell=True + quoted /select, — list argv form often opens wrong folders
-            subprocess.Popen(f'explorer /select,"{target}"', shell=True)
+            # argv list: /select, is one switch, the path is the next argument.
+            subprocess.Popen(["explorer", "/select,", target])
             return {"ok": True, "path": target, "opened": target, "action": "explorer_select"}
         except OSError as exc:
             return {"ok": False, "error": str(exc)[:200], "path": target}
