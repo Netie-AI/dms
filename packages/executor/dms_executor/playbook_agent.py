@@ -28,6 +28,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.playbook import enabled, load, lookup_example, lookup_rule, render
 
 logger = logging.getLogger(__name__)
@@ -394,7 +395,7 @@ def _mapped_for_space(
                 return {
                     "tables": tables,
                     "plausible_links": list(catalog.get("plausible_links") or []),
-                    "dialect": "duckdb",
+                    "dialect": SERVING_DIALECT,
                     "path": warehouse,
                     "onto_text": _ontology_text(space_id, names, ontology_items),
                     "catalog": catalog,
@@ -419,22 +420,22 @@ def engine_name(mapped: Mapping[str, Any], dialect: str | None) -> str:
         plan = catalog.get("mysql_dialect")
         if isinstance(plan, Mapping) and str(plan.get("read") or "") == "mysql":
             return "mysql"
-        return "duckdb"
-    raw = str(dialect or mapped.get("dialect") or "duckdb").strip().lower()
+        return SERVING_DIALECT
+    raw = str(dialect or mapped.get("dialect") or SERVING_DIALECT).strip().lower()
     if raw == "postgres":
         return "postgresql"
-    return raw or "duckdb"
+    return raw or SERVING_DIALECT
 
 
 def dialect_block(engine: str) -> str:
     """Engine, regex, and date notes. Same text for every Space on that engine."""
-    name = (engine or "duckdb").strip().lower() or "duckdb"
-    notes = _DIALECT_NOTES.get(name) or _DIALECT_NOTES["duckdb"]
+    name = (engine or SERVING_DIALECT).strip().lower() or SERVING_DIALECT
+    notes = _DIALECT_NOTES.get(name) or _DIALECT_NOTES[SERVING_DIALECT]
     return f'<sql_dialect engine="{name}">\n{notes}\n</sql_dialect>'
 
 
 _DIALECT_NOTES = {
-    "duckdb": (
+    SERVING_DIALECT: (
         "Write DuckDB SQL. The operator ~ is a full-string match: "
         "col ~ '^[0-9]{5}' keeps only values that are exactly five digits. "
         "A prefix or a partial match uses regexp_matches(col, '^[0-9]{5}'). "
@@ -510,7 +511,7 @@ def _filter_share(
         from sqlglot import exp
     except ImportError:
         return None
-    read = dialect or "duckdb"
+    read = dialect or SERVING_DIALECT
     try:
         tree = sqlglot.parse_one(sql, read=read)
     except Exception:
