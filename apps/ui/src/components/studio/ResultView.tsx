@@ -17,6 +17,7 @@ import {
   type ModelChartSpec,
 } from "./chartSpec";
 import { AdjustSqlPanel } from "./AdjustSqlPanel";
+import { RuleCitation } from "./RuleCitation";
 import { StampsPanel } from "./StampsPanel";
 
 /** Fields this view reads. Stamp keys stay optional and are not defaulted. */
@@ -237,6 +238,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
           ) : null}
         </div>
       ) : null}
+      {!reconfirm ? <RuleCitation envelope={shown as Record<string, unknown>} spaceId={spaceId} /> : null}
 
       <div className="mt-4">
         <div className="flex items-center justify-between gap-2">

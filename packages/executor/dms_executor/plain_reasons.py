@@ -106,6 +106,7 @@ _group(
     {
         "call_count_unwritable": f"This server cannot write to its disk, {_NO_FIGURE}",
         "vault_locked": f"The vault is locked, {_NO_FIGURE}",
+        "company_rules_unreadable": f"The company rules cannot be read right now, {_NO_FIGURE}",
     },
 )
 _group(TOMORROW, {"tenant_budget_denied": f"The daily limit of AI calls is used up, {_NO_FIGURE}"})

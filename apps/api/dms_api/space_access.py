@@ -257,6 +257,13 @@ def _by_review(request: Request, _body: dict[str, Any]) -> str | None:
     return feedback_review_space(_path(request, "review_id"))
 
 
+def _by_rule(request: Request, _body: dict[str, Any]) -> str | None:
+    """DMS_COMPANY_RULES: the Space a company rule was uploaded into."""
+    from dms_api.wiring import company_rule_space
+
+    return company_rule_space(_path(request, "rule_id"))
+
+
 def _by_decision(request: Request, _body: dict[str, Any]) -> str | None:
     from dms_api.routes.actions import _peek_decision
     from dms_api.settings import get_settings
@@ -316,6 +323,10 @@ _DOCUMENT, _DOCUMENT_CHANGE = _draft(_by_document("document_id"), "document_unkn
 _ENVELOPE, _ENVELOPE_CHANGE = _draft(_by_document("envelope_id"), "envelope_unknown")
 _SHARED, _SHARED_CHANGE = _draft(_by_document("disclosure_id"), "disclosure_unknown")
 _PIN = _found(_by_pin, {"code": "pin_not_found"})
+_RULE = _found(
+    _by_rule,
+    {"code": "rule_not_found", "message": "That rule no longer exists. Reload the rules list."},
+)
 _BRAND = _open("the company's brand guide: a steward's change, no Space data")
 _UNSCOPED = _closed("reads or changes every Space's records at once")
 
@@ -512,6 +523,14 @@ RULES: dict[str, Rule] = {
     "studio_knowledge.propose_knowledge": SPACE,
     "studio_knowledge.approve_knowledge": _NO_SPACE_ON_ID,
     "studio_knowledge.revise_knowledge": _NO_SPACE_ON_ID,
+    "studio_rules.upload_rule_document": SPACE,
+    "studio_rules.list_rules": SPACE,
+    "studio_rules.rule_document_passages": SPACE,
+    "studio_rules.rule_document_file": SPACE,
+    # The route itself lets only a steward change a rule (studio_rules._steward).
+    "studio_rules.approve_rule": _RULE,
+    "studio_rules.withdraw_rule": _RULE,
+    "studio_rules.revise_rule": _RULE,
     "insight_proof.insight_proof_run": SPACE,
     "insight_proof.insight_proof_pins": SPACE,
     "insight_proof.insight_proof_pin_preview": SPACE,

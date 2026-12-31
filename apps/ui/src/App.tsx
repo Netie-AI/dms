@@ -13,6 +13,7 @@ import { ContextPage } from "@/pages/ContextPage";
 import { InsightsPage } from "@/pages/InsightsPage";
 import { LibraryPage } from "@/pages/LibraryPage";
 import { OntologyPage } from "@/pages/OntologyPage";
+import { RulesPage } from "@/pages/RulesPage";
 import { RunsPage } from "@/pages/RunsPage";
 import { SpacesPage } from "@/pages/SpacesPage";
 import { StudioPage } from "@/pages/StudioPage";
@@ -76,6 +77,14 @@ export default function App() {
               <Route path="trust" element={<TrustPage />} />
               <Route path="runs" element={<RunsPage />} />
               <Route path="admin" element={<AdminRoute />} />
+              <Route
+                path="rules"
+                element={
+                  <FeatureRoute feature="company_rules">
+                    <RulesPage />
+                  </FeatureRoute>
+                }
+              />
               <Route
                 path="insights"
                 element={

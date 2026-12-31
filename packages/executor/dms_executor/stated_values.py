@@ -40,12 +40,14 @@ folded; an all-lowercase function-word value ("status in") is not probed.
 from __future__ import annotations
 
 import re
+import sqlite3
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import sqlglot
 from cortex_client.qualifiers import KIND_NAMED_FILTER, qualifier_reason
@@ -92,6 +94,7 @@ _RANK_WORDS = frozenset(
 _TIME_UNITS = frozenset(
     "day days week weeks month months quarter quarters year years hour hours minute minutes".split()
 )
+_SQLITE_SUFFIXES = {".sqlite", ".db", ".sqlite3"}
 
 
 def _norm_sql(expr: str) -> str:
@@ -669,10 +672,20 @@ def _collisions(con: Any, warehouse: Path, rel: str, ident: str) -> dict[str, tu
     if hit is not None:
         return hit
     text = f"CAST({ident} AS VARCHAR)"
-    rows = con.execute(
-        f"SELECT DISTINCT {text}, TRY_CAST({text} AS BOOLEAN) FROM {rel} "
-        f"WHERE {ident} IS NOT NULL LIMIT {_SPELLINGS_INDEXED + 1}"
-    ).fetchall()
+    if isinstance(con, sqlite3.Connection):
+        values = [
+            value
+            for (value,) in con.execute(
+                f"SELECT DISTINCT {text} FROM {rel} "
+                f"WHERE {ident} IS NOT NULL LIMIT {_SPELLINGS_INDEXED + 1}"
+            ).fetchall()
+        ]
+        rows = _bool_casts(values)
+    else:
+        rows = con.execute(
+            f"SELECT DISTINCT {text}, TRY_CAST({text} AS BOOLEAN) FROM {rel} "
+            f"WHERE {ident} IS NOT NULL LIMIT {_SPELLINGS_INDEXED + 1}"
+        ).fetchall()
     classes: dict[str, set[str]] = {}
     if len(rows) <= _SPELLINGS_INDEXED:
         flags = _flag_classes(rows)
@@ -686,6 +699,29 @@ def _collisions(con: Any, warehouse: Path, rel: str, ident: str) -> dict[str, tu
         _COLLISIONS.clear()
     _COLLISIONS[key] = out
     return out
+
+
+def _bool_casts(values: Sequence[Any]) -> list[tuple[Any, Any]]:
+    """``(value, TRY_CAST AS BOOLEAN)`` from in-memory DuckDB, same as the lake path.
+
+    SQLite ``CAST AS BOOLEAN`` is a different function; using it here would let a
+    flag column pass on sqlite and split on DuckDB (F-TBD-120).
+    """
+    import duckdb
+
+    texts = [None if v is None else str(v) for v in values]
+    if not texts:
+        return []
+    duck = duckdb.connect(":memory:")
+    try:
+        return list(
+            duck.execute(
+                "SELECT v, TRY_CAST(v AS BOOLEAN) FROM (SELECT unnest(?::VARCHAR[]) AS v)",
+                [texts],
+            ).fetchall()
+        )
+    finally:
+        duck.close()
 
 
 def _quoted(values: Iterable[str]) -> str:
@@ -1083,14 +1119,57 @@ def _base_column(col: exp.Column, scope: Scope, depth: int = 0) -> tuple[exp.Tab
     return None
 
 
+def _sqlite_warehouse(warehouse: Path, dialect: str | None) -> bool:
+    """True when the file is a SQLite database, not a DuckDB lake."""
+    if (dialect or "").lower() == "sqlite":
+        return True
+    return warehouse.suffix.lower() in _SQLITE_SUFFIXES
+
+
+def _open_value_con(warehouse: Path, dialect: str | None) -> Any:
+    """Read-only handle for clause-1 probes. SQLite files use stdlib sqlite3.
+
+    DuckDB serving connections lock ``enable_external_access=false``, so they
+    cannot LOAD sqlite or ATTACH a ``.sqlite`` file. The API image also cannot
+    write ``/.duckdb`` for INSTALL. Both gaps end in ``I could not check``.
+    """
+    if _sqlite_warehouse(warehouse, dialect):
+        con = sqlite3.connect(f"file:{quote(str(warehouse))}?mode=ro", uri=True)
+        con.execute("PRAGMA query_only = ON")
+        return con
+    return connect_serving(warehouse)
+
+
+def _sql_dialect(con: Any) -> str:
+    return "sqlite" if isinstance(con, sqlite3.Connection) else SERVING_DIALECT
+
+
 def _lake_relations(con: Any) -> dict[tuple[str, str], tuple[str, str]]:
-    rows = con.execute(
-        "SELECT schema_name, table_name FROM duckdb_tables() "
-        "WHERE database_name = current_database() "
-        "UNION SELECT schema_name, view_name FROM duckdb_views() "
-        "WHERE database_name = current_database() AND NOT internal"
-    ).fetchall()
+    if isinstance(con, sqlite3.Connection):
+        rows = con.execute(
+            "SELECT 'main', name FROM sqlite_master "
+            "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+    else:
+        rows = con.execute(
+            "SELECT schema_name, table_name FROM duckdb_tables() "
+            "WHERE database_name = current_database() "
+            "UNION SELECT schema_name, view_name FROM duckdb_views() "
+            "WHERE database_name = current_database() AND NOT internal"
+        ).fetchall()
     return {(str(s).lower(), str(n).lower()): (str(s), str(n)) for s, n in rows}
+
+
+def _column_types(con: Any, schema: str, name: str) -> dict[str, tuple[str, str]]:
+    """Column name -> (stored name, upper type) for a lake relation."""
+    if isinstance(con, sqlite3.Connection):
+        described = con.execute(f"PRAGMA table_info({quote_ident(name)})").fetchall()
+        pairs = [(str(r[1]), str(r[2] or "TEXT").upper()) for r in described]
+    else:
+        rel = f"{quote_ident(schema)}.{quote_ident(name)}"
+        described = con.execute(f"DESCRIBE {rel}").fetchall()
+        pairs = [(str(r[0]), str(r[1]).upper()) for r in described]
+    return {n.lower(): (n, t) for n, t in pairs}
 
 
 def _resolve(
@@ -1436,7 +1515,7 @@ def _split(
     return None
 
 
-def _on_base(expr: exp.Expression, column: str) -> str:
+def _on_base(expr: exp.Expression, column: str, *, dialect: str = SERVING_DIALECT) -> str:
     """``expr`` with every column renamed to ``column`` unqualified, as SQL."""
     out = expr.copy()
     for c in out.find_all(exp.Column):
@@ -1444,7 +1523,10 @@ def _on_base(expr: exp.Expression, column: str) -> str:
         c.set("table", None)
         c.set("db", None)
         c.set("catalog", None)
-    return out.sql(dialect=SERVING_DIALECT)
+    if dialect == "sqlite":
+        for node in list(out.find_all(exp.ILike)):
+            node.replace(exp.Like(this=node.this, expression=node.expression))
+    return out.sql(dialect=dialect)
 
 
 def _probe_miss(
@@ -1460,7 +1542,7 @@ def _probe_miss(
 ) -> tuple[FilterMiss, list[str], bool] | None:
     """Run one condition alone on its relation; the miss (and the stored values read for
     its sentence, with whether there were more) when no row matches."""
-    cond = _on_base(positive, column)
+    cond = _on_base(positive, column, dialect=_sql_dialect(con))
     key = (rel, column, polarity, cond)
     if key in seen:
         return None
@@ -1572,7 +1654,7 @@ def _scan(
     misses: list[_Missed] = []
     seen: set[tuple[str, str, str, str]] = set()
     try:
-        con = connect_serving(Path(warehouse))
+        con = _open_value_con(Path(warehouse), dialect)
     except Exception:  # noqa: BLE001 - a lake we cannot open cannot vouch for a filter
         return None
     try:
@@ -1587,10 +1669,7 @@ def _scan(
             if resolved is None or not _granted(*resolved, grantable):
                 continue
             rel = f"{quote_ident(resolved[0])}.{quote_ident(resolved[1])}"
-            types = {
-                str(r[0]).lower(): (str(r[0]), str(r[1]).upper())
-                for r in con.execute(f"DESCRIBE {rel}").fetchall()
-            }
+            types = _column_types(con, resolved[0], resolved[1])
             named = types.get(base_name.lower())
             if named is None or not any(t in named[1] for t in _STRING_TYPES):
                 continue
@@ -1654,7 +1733,7 @@ def _scan(
             # F-TBD-116: every value is stored; does the whole condition select some
             # spellings of one stored value but not the others? A list is one selection.
             ident = quote_ident(named[0])
-            whole = _on_base(node, named[0])
+            whole = _on_base(node, named[0], dialect=_sql_dialect(con))
             if (rel, ident, whole) in split_seen:
                 continue
             split_seen.add((rel, ident, whole))
@@ -2007,13 +2086,16 @@ def _resolve_miss(con: Any, warehouse: Path, m: _Missed) -> tuple[ValueRead, Any
     ident = quote_ident(miss.column)
     if _collisions(con, warehouse, m.rel, ident):
         return None
-    side_sql = _on_base(m.side, miss.column)
+    side_sql = _on_base(m.side, miss.column, dialect=_sql_dialect(con))
     like = _like_node(m.origin, m.raw)
     if like is not None:
         shape = _LIKE_SHAPE.fullmatch(m.raw)
         if shape is None or sum(ch.isalpha() for ch in shape.group(2)) < 3:
             return None
-        hits = _distinct(con, m.rel, ident, f"{side_sql} ILIKE {exp.Literal.string(m.raw).sql()}")
+        like_op = "LIKE" if isinstance(con, sqlite3.Connection) else "ILIKE"
+        hits = _distinct(
+            con, m.rel, ident, f"{side_sql} {like_op} {exp.Literal.string(m.raw).sql()}"
+        )
         if len(hits) != 1 or hits[0] not in miss.shown or _WORDY.fullmatch(hits[0]) is None:
             return None
         up = like.parent
@@ -2140,7 +2222,7 @@ def normalise_filter_values(
     if warehouse is None:
         return Normalised(sql, refusal=first)
     try:
-        con = connect_serving(Path(warehouse))
+        con = _open_value_con(Path(warehouse), dialect)
     except Exception:  # noqa: BLE001
         return Normalised(sql, refusal=first)
     edits: list[Any] = []

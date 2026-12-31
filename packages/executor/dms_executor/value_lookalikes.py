@@ -31,6 +31,7 @@ from dms_executor.stated_values import (
     _lake_relations,
     _on_base,
     _resolve,
+    _sql_dialect,
     _string_conjunct,
     column_classed_personal,
     fold_key,
@@ -156,7 +157,9 @@ def left_out(
                     # Filters on one column of one SELECT are read together: an OR over
                     # three spellings is one choice, not three partial ones.
                     slot = seen.setdefault((*found, based[1]), ([], []))
-                    slot[shaped[2] == "neg"].append(_on_base(shaped[0], based[1]))
+                    slot[shaped[2] == "neg"].append(
+                        _on_base(shaped[0], based[1], dialect=_sql_dialect(con))
+                    )
         for (schema, table, column), picks in seen.items():
             rel, ident = f"{quote_ident(schema)}.{quote_ident(table)}", quote_ident(column)
             kinds = {str(r[0]).lower(): str(r[1]).upper() for r in _describe(con, rel)}
