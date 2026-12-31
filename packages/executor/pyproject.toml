@@ -41,6 +41,9 @@ dependencies = [
   "numpy>=1.26,<3",
   # Charts on the results card. Swap: another PNG writer.
   "pillow>=13,<14",
+  # Create slides (create_files). Required, not an extra: a missing import
+  # used to skip the deck the customer asked for. Swap: another PPTX writer.
+  "python-pptx>=0.6.23",
 ]
 
 [tool.setuptools.packages.find]

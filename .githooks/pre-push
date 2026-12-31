@@ -18,7 +18,6 @@ if [ -n "$code" ]; then
   lint-imports >/dev/null || { lint-imports | tail -20; fail "an import crosses a boundary"; }
   [ -n "$tests" ] || echo "pre-push: product code changed and no test did. Add one that fails without the change."
 fi
-bad=$(grep -nE '^- ' BUGS.md | grep -vE '^[0-9]+:- \[(open|#[0-9]+|fixed: [^]]+)\] ')
-[ -z "$bad" ] || { echo "$bad" | cut -c1-120; fail "BUGS.md lines start with [open], [#123] or [fixed: test]"; }
+python scripts/bug_log.py check || fail "BUGS.md is not the form scripts/bug_log.py check names"
 # shellcheck disable=SC2086
 [ -z "$tests" ] || python -m pytest -q -x -p no:cacheprovider $tests || fail "a test you touched fails"

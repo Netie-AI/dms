@@ -1,0 +1,10 @@
+{
+  "watermarks-no-path": [],
+  "pptx-optional-import": [],
+  "pptx-not-required": false,
+  "sqlite-on-duckdb": [],
+  "double-count-total": [],
+  "empty-count": [],
+  "skip-true": [],
+  "abstain-green-badge": []
+}
