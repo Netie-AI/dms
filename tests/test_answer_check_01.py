@@ -1,8 +1,9 @@
 """ANSWER-CHECK-01: DMS_JUDGE_GATES replaces the word-reading shape gates.
 
-With the flag on, one model-judged check reads the question, the SQL and the
-returned rows. A refusal is fed back for one retry; a second one abstains. A
-check that cannot be read leaves the old gates in force. Flag off: no call.
+On unless the digit ``0``. One model-judged check reads the question, the SQL
+and the returned rows. A refusal is fed back for one retry; a second one
+abstains. A check that cannot be read leaves the AST E10/E11/E12 gates in
+force. Pytest pins ``0`` (no model). Kill-switch ``0``: no call.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ class Script:
 @pytest.fixture
 def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("DMS_PLAIN_PATH", raising=False)
-    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv(FLAG, "0")
     reset_cache()
     path = tmp_path / "bins.duckdb"
     con = duckdb.connect(str(path))
@@ -91,6 +92,18 @@ def test_flag_off_makes_no_judge_call_and_keeps_the_gate(db: Path) -> None:
     env = _ask(db, script)
     assert script.judged == []
     assert env["abstained"] is True and env["rows"] == []
+
+
+def test_unset_flag_runs_the_judge_when_a_chat_exists(
+    db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(FLAG, raising=False)
+    script = Script([TOP3], [{"answers": True, "why": ""}], 90)
+    env = _ask(db, script)
+    assert script.judged, "default-on calls the judge when a chat exists"
+    assert env["abstained"] is False
+    assert env["rows"] == [{"total": 90}]
+    assert "90" in env["text"]
 
 
 def test_yes_serves_what_the_word_gate_withheld(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:

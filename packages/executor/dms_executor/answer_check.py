@@ -1,10 +1,12 @@
 """One model-judged check of a result against its question (``DMS_JUDGE_GATES``).
 
-Off unless the variable is exactly ``1``. On, the envelope gates that read the
-question's words for its shape or its filter (grouped or ranked, single figure,
-negated, named year) are not run on a result this check passed. Every SQL gate
-and the figure check still run. A check that cannot be read passes nothing, so
-those gates stay in force.
+On unless the variable is the digit ``0`` (kill-switch). On, and when a judge
+chat exists, the envelope gates that read the question's words for its shape or
+its filter (grouped or ranked, single figure, negated, named year) are not run
+on a result this check passed. Every SQL gate and the figure check still run.
+A check that cannot be read passes nothing, so the AST E10/E11/E12 gates stay
+in force. Offline or judgeless (no chat) never calls the model: those AST
+gates are the fallback.
 
 ``refused`` asks the check only when one of those gates is about to withhold a
 result, so an ordinary answer costs no extra call. "Due before 23 December 2026,
@@ -29,8 +31,20 @@ log = logging.getLogger(__name__)
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
+    """On unless the digit ``0``. Unset is on; ``apply`` still needs a judge chat.
+
+    ``refused`` is the on-refusal mode, not this switch.
+    """
     bag = os.environ if env is None else env
-    return bag.get(FLAG) == "1"
+    raw = bag.get(FLAG)
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return True
+    text = str(raw).strip()
+    if text.lower() == "refused":
+        return False
+    return text != "0"
 
 
 def on_refusal(env: Mapping[str, str] | None = None) -> bool:

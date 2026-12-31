@@ -91,11 +91,11 @@ def test_an_ordinary_answer_costs_no_check(
     assert asked == 0
 
 
-def test_off_by_default(
+def test_kill_switch_zero_keeps_the_word_gate(
     space: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv(answer_check.FLAG, raising=False)
+    monkeypatch.setenv(answer_check.FLAG, "0")
     env, asked = _ask(space, NAMES_A_YEAR, {"answers": True, "why": ""})
     assert env["abstained"] is True
     assert asked == 0

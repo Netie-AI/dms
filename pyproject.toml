@@ -111,7 +111,7 @@ dms_executor = ["ontology_spine.yaml"]
 dms_core = ["governance/gitleaks_rules.json"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "packages/executor/tests"]
 markers = [
   "mysql: needs a live MySQL or MariaDB server (DMS_TEST_MYSQL_HOST); skipped when none is reachable",
 ]
