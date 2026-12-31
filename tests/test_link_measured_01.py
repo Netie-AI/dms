@@ -150,7 +150,7 @@ def test_a_short_list_of_names_links_when_all_are_found(space: Any) -> None:
 
 
 def test_off_the_flag_the_join_stays_refused(space: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(join_measured.FLAG)
+    monkeypatch.setenv(join_measured.FLAG, "0")
     with pytest.raises(InplaceQueryError, match="unverified_join"):
         _run(space, BY_REGION.format(col="erp_ref", key="cust_code"))
 

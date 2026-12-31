@@ -1,7 +1,8 @@
 """JOIN-MEASURED-01: on a connected database the rows decide a join, not its shape.
 
-``DMS_JOIN_MEASURED`` is off by default. Every refused case below would serve a
-wrong figure or a misleading list if it ran; the figures are worked by hand.
+``DMS_JOIN_MEASURED`` is on unless ``0`` or ``false``. Every refused case below
+would serve a wrong figure or a misleading list if it ran; the figures are
+worked by hand.
 """
 
 from __future__ import annotations
@@ -208,15 +209,38 @@ def test_a_statement_that_would_mislead_stays_refused(space: Any, name: str) -> 
         _run(space, WRONG[name])
 
 
-def test_off_by_default_and_only_the_digit_one(space: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    sql, _rows = RIGHT["customer_of_the_largest_order"]
-    for value in (None, "0", "true", "on", ""):
-        if value is None:
-            monkeypatch.delenv(join_measured.FLAG)
-        else:
-            monkeypatch.setenv(join_measured.FLAG, value)
+def test_enabled_default_on() -> None:
+    assert join_measured.enabled({}) is True
+    assert join_measured.enabled({join_measured.FLAG: "0"}) is False
+    assert join_measured.enabled({join_measured.FLAG: "false"}) is False
+
+
+def test_is_shape_grouped_join_not_on_key() -> None:
+    assert join_measured.is_shape("unverified_join: grouped_join_not_on_key") is True
+    assert join_measured.is_shape("unverified_join: no declared link") is False
+
+
+def test_kill_switch_zero_and_false(space: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    sql, rows = RIGHT["customer_of_the_largest_order"]
+    monkeypatch.delenv(join_measured.FLAG, raising=False)
+    assert _run(space, sql) == rows
+    for value in ("0", "false"):
+        monkeypatch.setenv(join_measured.FLAG, value)
         with pytest.raises(InplaceQueryError, match="unverified_join"):
             _run(space, sql)
+
+
+def test_unique_parent_passes_when_flag_unset(space: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(join_measured.FLAG, raising=False)
+    assert _run(space, ONE_BADGE_EACH) == [(600,)]
+
+
+def test_duplicated_parent_measure_still_refuses_fan_trap(
+    space: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(join_measured.FLAG, raising=False)
+    with pytest.raises(InplaceQueryError, match="fan_trap"):
+        _run(space, WRONG["parent_total_over_children"])
 
 
 def _ask(space: Any, sql: str, answer: dict[str, Any]) -> dict[str, Any]:

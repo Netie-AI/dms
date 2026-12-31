@@ -1,4 +1,4 @@
-"""Rows decide a join on a connected database (``DMS_JOIN_MEASURED``, off unless ``1``).
+"""Rows decide a join on a connected database (``DMS_JOIN_MEASURED``, on unless ``0``).
 
 Two faults on the connected-database path, both refusing correct SQL:
 
@@ -51,6 +51,9 @@ _SHAPES = (
     # itself is still checked, so a comparison in place of a key stays refused.
     "non_link_predicate",
     "set_operation",
+    # A grouped subquery joined on columns that are not its grouping keys. The
+    # parent is still measured unique, and a fan-out still refuses.
+    "grouped_join_not_on_key",
 )
 
 log = logging.getLogger(__name__)
@@ -61,7 +64,9 @@ Counts = Callable[[exp.Expression], "tuple[int, int] | None"]
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
-    return (os.environ if env is None else env).get(FLAG) == "1"
+    """On when unset. ``0`` or ``false`` is the kill-switch."""
+    raw = (os.environ if env is None else env).get(FLAG)
+    return raw is None or str(raw).strip().lower() not in {"0", "false"}
 
 
 def is_shape(why: str) -> bool:
