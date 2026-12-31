@@ -3028,9 +3028,15 @@ def _find_local_duck_relation(select_node: exp.Select, target_alias: str) -> str
 def execute_space_sql(
     sql: str,
     catalog: Mapping[str, Any],
+    *,
+    keep_rows: bool = True,
 ) -> InplaceExecutionResult:
-    """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
-    return _run_validated(validate_space_sql(sql, catalog), catalog)
+    """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage.
+
+    ``keep_rows=False`` for a question DMS asks itself: its rows, read before any masking, are
+    kept nowhere and there is no drill-through token.
+    """
+    return _run_validated(validate_space_sql(sql, catalog), catalog, keep_rows=keep_rows)
 
 
 def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecutionResult:
@@ -3051,7 +3057,7 @@ def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecution
 
 
 def _run_validated(
-    qualified_tree: exp.Expression, catalog: Mapping[str, Any]
+    qualified_tree: exp.Expression, catalog: Mapping[str, Any], *, keep_rows: bool = True
 ) -> InplaceExecutionResult:
     normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
@@ -3138,6 +3144,7 @@ def _run_validated(
                 )
             )
             return _finalize_result(
+                keep_rows=keep_rows,
                 space_id=space_id,
                 sql_used=normalized_sql,
                 columns=cols,
@@ -3166,6 +3173,7 @@ def _run_validated(
             con.close()
         rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
         return _finalize_result(
+            keep_rows=keep_rows,
             space_id=space_id,
             sql_used=normalized_sql,
             columns=cols,
@@ -3452,6 +3460,7 @@ def _run_validated(
         for pq in pushed_queries
     ]
     return _finalize_result(
+        keep_rows=keep_rows,
         space_id=space_id,
         sql_used=normalized_sql,
         columns=cols,
@@ -3473,6 +3482,7 @@ def _finalize_result(
     pushed_queries: list[PushedQueryRecord],
     dialect: dict[str, Any] | None = None,
     computed_here: str = "",
+    keep_rows: bool = True,
 ) -> InplaceExecutionResult:
     store = space_map_store()
     sources_by_id: dict[str, dict[str, Any]] = {}
@@ -3528,7 +3538,7 @@ def _finalize_result(
             sources_touched=sources_touched,
             space_id=space_id,
         )
-        if rows and contributing
+        if keep_rows and rows and contributing
         else None
     )
     return InplaceExecutionResult(

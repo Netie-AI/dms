@@ -212,6 +212,9 @@ _group(
             f"Your ranking uses a term I cannot apply to this data, {_NO_FIGURE}"
         ),
         "repeated_input": f"The query could count the same value more than once, {_NO_FIGURE}",
+        "none_counted": (
+            f"The query counted a record that has nothing to count as one, {_NO_FIGURE}"
+        ),
         "fanout_refused": f"That link would count the same records more than once, {_NO_FIGURE}",
         "answer_check": (
             "I ran a query, but a check found that its result does not answer your "
