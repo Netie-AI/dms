@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-18, generic action connectors behind `DMS_ACTION_CONNECTORS=1` (default off)
+**Tip:** Studio panel probes `/v1/studio/action-connectors/status` and stays hidden while the flag is off. On: JSON manifests from `DMS_ACTION_CONNECTORS_DIR`, pure-AI payload draft via `ov_chat`, standalone policy/spend gate, four-eyes manager confirm, durable JSONL/SQLite audit (`AUD-` + SHA-256). Live HTTP only with `DMS_ACTION_CONNECTORS_LIVE_DISPATCH=1`, OpenVault secret_ref, and HTTPS/loopback. Not PASS.
 **Last updated:** 2026-12-27, OIDC PKCE + opt-in guest demo login
 **Tip:** `DMS_SSO=1` login lists configured Google / Entra / Okta (`GET /v1/auth/providers`, missing env names only). PKCE S256, state cookie required on callback, nonce, same-origin callback unless `DMS_OIDC_REDIRECT_URIS` (plain `http://` is loopback only), HttpOnly cookies (Secure on HTTPS; `X-Forwarded-Proto: http` cannot strip it). `DMS_GUEST_DEMO_ENABLED=1` plus `DMS_GUEST_DEMO_SPACE_ID` is off by default; on, each click is its own 30-minute viewer, pinned to that Space, no admin/audit/export/feedback/runs/connect/other Spaces. Live IdP unmeasured. Not PASS.
 **Last updated:** 2026-12-27, SQL Server driver in the API image
