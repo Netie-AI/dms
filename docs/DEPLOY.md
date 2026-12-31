@@ -55,6 +55,7 @@ Install-time configuration, in `deploy/compose/.env` (gitignored; template `depl
 | `DMS_TLS_DIR` | `files` mode: host directory holding `tls.crt` (leaf plus chain, PEM) and `tls.key` (PEM). Mounted read-only at `/etc/caddy/tls`. A missing or unreadable pair makes Caddy refuse to load. Keep it outside the repository; `.gitignore` also ignores `.p12 .pfx .jks .cer .cert` under `deploy/`, and everything in `deploy/compose/tls/`. |
 | `DMS_TLS_HOST` | The DNS name or IPv4 address clients use (default `localhost`). The certificate must carry it. Letters, digits, hyphens and dots only; any other value stops the `ui` service before Caddy starts. |
 | `DMS_BIND_ADDR` | Host address the one published port binds to. Default `127.0.0.1` (this machine only). To serve other computers set `0.0.0.0` or one NIC's address, with `DMS_TLS_HOST` set. |
+| `DMS_BUSY_WAIT_S` | Seconds a question waits in line while the AI is busy (default `90`, `0` turns the line off). Swap: a vault with its own queue. |
 | `DMS_USERS_FILE` | **Required.** The sign-in users file (see "Studio sign-in"). Compose refuses to start without it and the API refuses a file with no `user` line. Make it: `printf 'tenant aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <company>\n' > users.txt; chmod 600 users.txt`, then hash each password with `docker compose run --rm --no-deps -T --entrypoint python api scripts/ops/hash_sso_password.py` and append `user <email> <role> aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <hash>`, with role `admin` for the first person (who lets others into Spaces) and `steward` or `analyst` after that. Sign-in needs Cortex to be up. |
 
 Why each key exists (hard rule 6: a new key needs a stated swap scenario). None is one of the five ports.
@@ -702,6 +703,7 @@ Compose: `rm -f deploy/wheelhouse/*.whl`, rebuild the wheel and `apps/ui/dist`, 
 | OpenVault | `curl -fsS http://127.0.0.1:5080/api/healthz` | 200 |
 | Vault sealed? | `GET /api/vault/status` with the admin header | `"sealed": false` |
 | Cortex | `curl -fsS http://127.0.0.1:8010/health` | 200 |
+| DMS process | `curl -fsS http://127.0.0.1:8090/live` | 200. Asks nobody, so use this one for a container or restart check |
 | DMS | `curl -fsS http://127.0.0.1:8090/health` | 200, `"backend":"postgres"`, `"database_configured":true`, `build.sha` is the deployed commit |
 | Through nginx | `https://<STUDIO_HOST>/health` | 200 |
 

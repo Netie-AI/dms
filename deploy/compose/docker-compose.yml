@@ -99,8 +99,13 @@ services:
       DMS_ONTO_LINK_PROPOSE: ${DMS_ONTO_LINK_PROPOSE:-0}
       DMS_ONTO_PROPOSE_AI: ${DMS_ONTO_PROPOSE_AI:-0}
       DMS_ONTO_PROPOSE_HINTS: ${DMS_ONTO_PROPOSE_HINTS:-0}
-      DMS_SERVING_DEADLINE_S: ${DMS_SERVING_DEADLINE_S:-}
-      DMS_PLAIN_FIRST_CALL_S: ${DMS_PLAIN_FIRST_CALL_S:-}
+      # TEAM-WAITS-01: the waits of the server install (scripts/install/server.py), so
+      # several people asking at once stand in line instead of reading "busy".
+      # DMS_BUSY_WAIT_S=0 turns the line off.
+      DMS_BUSY_WAIT_S: ${DMS_BUSY_WAIT_S:-90}
+      DMS_SERVING_DEADLINE_S: ${DMS_SERVING_DEADLINE_S:-120}
+      DMS_PLAIN_FIRST_CALL_S: ${DMS_PLAIN_FIRST_CALL_S:-30}
+      DMS_LAKE_SERVING_LEASE_QUEUE_MAX: ${DMS_LAKE_SERVING_LEASE_QUEUE_MAX:-60}
       OPENVAULT_API_KEY: ${OPENVAULT_API_KEY:-}
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1,http://localhost
     # The landed tables live here. Without it, `up -d --build` loses them.
@@ -110,6 +115,13 @@ services:
       - ${DMS_LAKE_DIR:-dms_lake}:${DMS_LAKE_DIR:-/app/lake}
       - dms_data:/app/data
       - ${DMS_USERS_FILE:?DMS_USERS_FILE is required - a sign-in users file, see docs/DEPLOY.md}:/run/netie/sso_users.txt:ro
+    # /live asks nobody, so a slow Cortex or vault never gets a working API restarted.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/live', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 90s
     # Not published on host when Caddy is used — internal only
     expose:
       - "8080"
