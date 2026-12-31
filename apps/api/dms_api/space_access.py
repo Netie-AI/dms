@@ -324,6 +324,7 @@ _UNSCOPED = _closed("reads or changes every Space's records at once")
 RULES: dict[str, Rule] = {
     # no Space data
     "health.health": _STATUS,
+    "health.live": _STATUS,
     "features.read_features": _STATUS,
     "ping.skeleton_ping": _STATUS,
     "auth_sso.auth_login": _LOGIN,
