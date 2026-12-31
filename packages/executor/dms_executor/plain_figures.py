@@ -17,7 +17,7 @@ A failure logs the rejected figure, sets ``figure_not_in_rows``, and gets one
 repair turn in ``_compose``. After that, or when the check cannot run
 (``figure_check_unavailable``) or the model returns a placeholder, DMS builds
 a deterministic row-backed sentence for the result shape (1x1, 1xN, <=5 rows,
-or many rows with count, top items, and totals). ``_TABLE_SENTENCE`` never
+or many rows with count, top items, and ranges). ``_TABLE_SENTENCE`` never
 reaches the user while rows exist. No model text survives a failed check.
 When the check could not run, its cause is logged (class and message) and
 the served text opens with the ``figure_check_unavailable`` sentence (#996).
@@ -31,8 +31,12 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from dms_executor.join_adds import AddsOnce
 
 log = logging.getLogger(__name__)
 
@@ -140,8 +144,9 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         state.failed = "mask_token_leak"
         return False, 0.0
     question = str(getattr(state, "question", "") or "")
+    shape = _result_shape(state)
     bad_lit = first_unbacked_literal(
-        full_text, rows, question=question, masked_rows=masked_rows
+        full_text, rows, question=question, masked_rows=masked_rows, **shape
     )
     if bad_lit is not None:
         log.warning(
@@ -157,7 +162,7 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         state.failed = PLACEHOLDER_ANSWER
         return False, 0.0
     backed = row_figures(rows)
-    derived = derived_row_figures(rows)
+    derived = derived_row_figures(rows, **shape)
     stat_figs = summary_stat_figures(rows)
     pct_figs = derived_percent_figures(rows)
     allowed = sorted(backed + derived + question_literals(question))
@@ -185,7 +190,13 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         state.failed = CHECK_UNAVAILABLE
         return False, cost
     value = unbacked_quantity(
-        stated, text, rows, masked_rows=masked_rows, question=question, declared=figures
+        stated,
+        text,
+        rows,
+        masked_rows=masked_rows,
+        question=question,
+        declared=figures,
+        **shape,
     )
     if value is not None:
         log.warning(
@@ -201,6 +212,14 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     return True, cost
 
 
+def _result_shape(state: Any) -> dict[str, Any]:
+    """What ``addable_columns`` needs to know about where the rows came from."""
+    return {
+        "sql": str(getattr(state, "sql", "") or ""),
+        "adds_once": getattr(state, "adds_once", None),
+    }
+
+
 def unbacked_quantity(
     stated: Sequence[Decimal],
     text: str,
@@ -209,6 +228,8 @@ def unbacked_quantity(
     masked_rows: Sequence[Mapping[str, Any]],
     question: str = "",
     declared: Sequence[Decimal] = (),
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
 ) -> Decimal | None:
     """First quantity ``list_quantities`` read in ``text`` that the rows do not back."""
     backed = row_figures(rows)
@@ -223,7 +244,12 @@ def unbacked_quantity(
     has_num_cols = bool(backed)
     embedded_lits = _embedded_literals_in_text(text, [*rows, *masked_rows])
     date_years = _date_cell_years([*rows, *masked_rows])
-    backed_plus_derived = sorted(backed + derived_row_figures(rows))
+    backed_plus_derived = sorted(
+        backed
+        + derived_row_figures(
+            rows, sql=sql, adds_once=adds_once
+        )
+    )
     for value in stated:
         if figure_supported(value, asked):
             continue
@@ -336,23 +362,209 @@ def _is_additive_column(name: str) -> bool:
     return not any(folded == suf or folded.endswith(suf) for suf in _NON_ADDITIVE_SUFFIXES)
 
 
-def derived_row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
-    """Same-row differences and complete additive column sums."""
+def addable_columns(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
+) -> set[str]:
+    """The result columns whose cells may be added up (REPEAT-TOTAL-01).
+
+    The one rule for the statistics the model reads and for the figure check. A
+    column is addable only when ``sql`` shows it is an amount (see
+    ``_amount_columns``): with no statement, or one that cannot be read, nothing
+    is. A column is also refused when a cell is missing or is not a number, when
+    every row holds the same figure, when it holds one figure for each value of a
+    label that repeats, and when the existing name list refuses it.
+    """
+    if len(rows) < 2 or not all(isinstance(r, Mapping) for r in rows):
+        return set()
+    cols = list(dict.fromkeys(str(key) for row in rows for key in row))
+    cells = {col: [row.get(col) for row in rows] for col in cols}
+    labels = [
+        values
+        for values in cells.values()
+        if any(v is not None and _number(v) is None for v in values)
+    ]
+    numbers: dict[str, list[Any]] = {}
+    for col in cols:
+        nums = [_number(v) for v in cells[col]]
+        if _is_additive_column(col) and None not in nums and len(set(nums)) > 1:
+            numbers[col] = nums
+
+    def proved(statement: str, col: str) -> bool:
+        # The proof reads the tables, so it is asked only for a column of numbers.
+        return adds_once is not None and col in numbers and adds_once(statement, col)
+
+    amounts = _amount_columns(sql, cols, proved)
+    out: set[str] = set()
+    for col, nums in numbers.items():
+        if col not in amounts:
+            continue
+        if not any(_one_figure_per_label(nums, label) for label in labels):
+            out.add(col)
+    return out
+
+
+def _one_figure_per_label(nums: Sequence[Any], label: Sequence[Any]) -> bool:
+    """True when ``label`` repeats and each of its values stands beside one figure.
+
+    A month's revenue beside each of several machines: adding the column counts it
+    once for every machine.
+    """
+    groups: dict[str, set[Any]] = {}
+    for name, number in zip(label, nums, strict=True):
+        groups.setdefault(str(name), set()).add(number)
+    return len(groups) < len(nums) and all(len(held) == 1 for held in groups.values())
+
+
+def _amount_columns(
+    sql: str, cols: Sequence[str], adds_once: AddsOnce | None = None
+) -> set[str]:
+    """The columns of ``cols`` that the statement shows may be added up.
+
+    Its last step must total the column itself (GROUP BY with SUM or COUNT), or the
+    whole statement must read one single source. After a join without a total a
+    column is added up only when ``adds_once`` proves that the join repeats none of
+    its figures (``join_adds``), and never when its expression holds a sub-query.
+    When rows of different kinds are stacked (UNION, ROLLUP, CUBE, GROUPING SETS)
+    nothing is added up. Nor is an average, a lowest or highest value, a median or
+    spread, a window figure or a division by something read from the data.
+    """
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
+    try:
+        tree = sqlglot.parse_one(sql, read="duckdb")
+    except SqlglotError:
+        return set()
+    stacked = (exp.Union, exp.Intersect, exp.Except, exp.Rollup, exp.Cube, exp.GroupingSets)
+    if not isinstance(tree, exp.Select) or tree.find(*stacked):
+        return set()
+    not_amounts = (
+        exp.Window,
+        exp.Avg,
+        exp.Min,
+        exp.Max,
+        exp.Median,
+        exp.Quantile,
+        exp.PercentileCont,
+        exp.PercentileDisc,
+        exp.Stddev,
+        exp.StddevPop,
+        exp.StddevSamp,
+        exp.Variance,
+        exp.VariancePop,
+    )
+    named: dict[str, list[exp.Expression]] = {}
+    for alias in tree.find_all(exp.Alias):
+        named.setdefault(alias.alias.casefold(), []).append(alias.this)
+    for given in tree.find_all(exp.TableAlias):
+        if not given.columns:
+            continue
+        # WITH s(client, total) AS (...): the names stand outside the step that made them.
+        step = given.parent.this if given.parent is not None else None
+        made = step.selects if isinstance(step, exp.Select) else []
+        if len(made) != len(given.columns) or any(item.is_star for item in made):
+            return set()
+        for column, item in zip(given.columns, made, strict=True):
+            named.setdefault(column.name.casefold(), []).append(item.unalias())
+
+    def refuses(node: exp.Expression, seen: set[str]) -> bool:
+        if isinstance(node, (exp.Sum, exp.Count)):
+            return node.find(exp.Distinct) is not None
+        if isinstance(node, not_amounts):
+            return True
+        if isinstance(node, exp.Div) and node.expression.find(
+            exp.Column, exp.AggFunc, exp.Subquery
+        ):
+            return True
+        if isinstance(node, exp.Column):
+            name = node.name.casefold()
+            if name in seen:
+                return False
+            return any(refuses(inner, seen | {name}) for inner in named.get(name, []))
+        return any(refuses(child, seen) for child in node.iter_expressions())
+
+    def totals(node: exp.Expression) -> bool:
+        """Every column ``node`` reads is inside a SUM or a COUNT of its own."""
+        if not node.find(exp.Sum, exp.Count):
+            return False
+        return all(column.find_ancestor(exp.Sum, exp.Count) for column in node.find_all(exp.Column))
+
+    def holds_query(node: exp.Expression, seen: set[str]) -> bool:
+        """A sub-query in the expression, here or in the step that made the column."""
+        if node.find(exp.Query) is not None:
+            return True
+        for column in node.find_all(exp.Column):
+            name = column.name.casefold()
+            if name not in seen:
+                if any(holds_query(inner, seen | {name}) for inner in named.get(name, [])):
+                    return True
+        return False
+
+    shown = tree.selects
+    grouped = tree.args.get("group") is not None
+    single = _reads_one_source(tree)
+    # An unnamed expression is served under the database's own name for it, so it is
+    # matched by its place when the select list has no star.
+    by_place = len(shown) == len(cols) and not any(item.is_star for item in shown)
+    out: set[str] = set()
+    for place, col in enumerate(cols):
+        if by_place:
+            last = [shown[place].unalias()]
+        else:
+            last = [
+                item.unalias()
+                for item in shown
+                if item.alias_or_name.casefold() == col.casefold()
+            ]
+        found = [*named.get(col.casefold(), []), *last]
+        if any(refuses(item, {col.casefold()}) for item in found):
+            continue
+        if single or (grouped and last and all(totals(item) for item in last)):
+            out.add(col)
+        elif adds_once is not None and not any(holds_query(i, {col.casefold()}) for i in found):
+            if adds_once(sql, col):
+                out.add(col)
+    return out
+
+
+def _reads_one_source(tree: Any) -> bool:
+    """True when the statement reads one table once, with no join of any kind."""
+    from sqlglot import exp
+
+    if tree.find(exp.Join, exp.Lateral, exp.Unnest):
+        return False
+    steps = {cte.alias_or_name.casefold() for cte in tree.find_all(exp.CTE)}
+    read: Counter[str] = Counter()
+    tables = 0
+    for table in tree.find_all(exp.Table):
+        name = table.name.casefold()
+        if name in steps and not table.db:
+            read[name] += 1
+        else:
+            tables += 1
+    return tables == 1 and all(times == 1 for times in read.values())
+
+
+def derived_row_figures(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
+) -> list[Decimal]:
+    """Same-row differences, and the sums of the columns ``addable_columns`` allows."""
     if not rows:
         return []
     out: list[Decimal] = []
     seen: set[Decimal] = set()
-    cols: list[str] = []
-    seen_cols: set[str] = set()
     for row in rows:
         if not isinstance(row, Mapping):
             continue
         row_nums: list[Decimal] = []
-        for key, val in row.items():
-            cname = str(key)
-            if cname not in seen_cols:
-                seen_cols.add(cname)
-                cols.append(cname)
+        for val in row.values():
             if isinstance(val, bool):
                 continue
             dec = _number(val)
@@ -364,30 +576,13 @@ def derived_row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
                     if cand not in seen:
                         seen.add(cand)
                         out.append(cand)
-    if len(rows) >= 2:
-        for col in cols:
-            if not _is_additive_column(col):
-                continue
-            col_vals: list[Decimal] = []
-            complete = True
-            for row in rows:
-                if not isinstance(row, Mapping):
-                    complete = False
-                    break
-                raw = row.get(col)
-                if isinstance(raw, bool) or raw is None:
-                    complete = False
-                    break
-                dec = _number(raw)
-                if dec is None:
-                    complete = False
-                    break
-                col_vals.append(dec)
-            if complete and col_vals:
-                total = sum(col_vals, Decimal(0))
-                if total not in seen:
-                    seen.add(total)
-                    out.append(total)
+    for col in addable_columns(
+        rows, sql=sql, adds_once=adds_once
+    ):
+        total = sum((_number(row.get(col)) or Decimal(0) for row in rows), Decimal(0))
+        if total not in seen:
+            seen.add(total)
+            out.append(total)
     out.sort()
     return out
 
@@ -1310,7 +1505,12 @@ def _embedded_literals_in_text(text: str, rows: Sequence[Mapping[str, Any]]) -> 
     return found
 
 
-def build_summary_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def build_summary_stats(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
+) -> dict[str, Any]:
     """Summary statistics computed over the full result set."""
     if not rows:
         return {"row_count": 0, "columns": []}
@@ -1333,20 +1533,20 @@ def build_summary_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         if isinstance(sample, str) and _number(sample) is None:
             label_col = col
             break
+    addable = addable_columns(
+        rows, sql=sql, adds_once=adds_once
+    )
     numeric_stats: dict[str, dict[str, Any]] = {}
     categorical_stats: dict[str, dict[str, Any]] = {}
     for col in cols:
         nums: list[tuple[Decimal, str]] = []
         non_num = False
-        null_seen = False
         counts: Counter[str] = Counter()
         for row in rows:
             if not isinstance(row, Mapping):
-                null_seen = True
                 continue
             val = row.get(col)
             if val is None or val == "":
-                null_seen = True
                 continue
             if isinstance(val, bool):
                 non_num = True
@@ -1366,7 +1566,7 @@ def build_summary_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 "min": _display(min_pair[0]),
                 "max": _display(max_pair[0]),
             }
-            if len(rows) >= 2 and not null_seen and _is_additive_column(col):
+            if col in addable:
                 total = sum((item[0] for item in nums), Decimal(0))
                 entry["sum"] = _display(total)
             if min_pair[1]:
@@ -1418,6 +1618,8 @@ def first_unbacked_literal(
     question: str = "",
     *,
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
 ) -> str | None:
     """First numeric literal in ``text`` not supported by rows, stats, or question."""
     from dms_core.pii import NUMBER_LITERAL
@@ -1425,7 +1627,10 @@ def first_unbacked_literal(
     string_source = [*rows, *(masked_rows or ())]
     stat_figs = summary_stat_figures(rows)
     pct_figs = derived_percent_figures(rows)
-    figures = sorted(row_figures(rows) + derived_row_figures(rows) + question_literals(question))
+    derived = derived_row_figures(
+        rows, sql=sql, adds_once=adds_once
+    )
+    figures = sorted(row_figures(rows) + derived + question_literals(question))
     date_years = _date_cell_years(string_source)
     stripped = _strip_cell_strings(text or "", string_source)
     scanned = _space_currency(stripped, string_source)
@@ -1478,16 +1683,42 @@ def numbers_backed(
     question: str = "",
     *,
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
 ) -> bool:
     """True when every numeric literal in ``text`` is supported by rows or the question."""
-    return (
-        first_unbacked_literal(text, rows, question=question, masked_rows=masked_rows)
-        is None
+    bad = first_unbacked_literal(
+        text,
+        rows,
+        question=question,
+        masked_rows=masked_rows,
+        sql=sql,
+        adds_once=adds_once,
     )
+    return bad is None
 
 
-def recover(state: Any) -> bool:
+def only_the_count(state: Any) -> None:
+    """Leave the rows and one line that holds no figure of theirs."""
+    _own_line(state, _counted(state.rows))
+
+
+def _own_line(state: Any, text: str) -> None:
+    state.answer_src = text
+    state.answer = text
+    for src, shown, _tag in _FIELDS:
+        if src == "answer_src":
+            continue
+        setattr(state, src, "")
+        setattr(state, shown, "")
+    state.failed = ""
+
+
+def recover(state: Any, *, count_only: bool = True) -> bool:
     """Replace the model text with a deterministic row-backed sentence for any shape.
+
+    DMS's own sentence never takes the rows away: when the check refuses it, the text says how
+    many rows there are. Without ``count_only`` the caller has another way to word the answer.
 
     When the figure check could not run, the served text opens with the
     ``figure_check_unavailable`` sentence, so the degradation shows (#996).
@@ -1506,35 +1737,82 @@ def recover(state: Any) -> bool:
     asked = str(getattr(state, "question", "") or "")
     unchecked = str(getattr(state, "failed", "") or "") == CHECK_UNAVAILABLE
     text = str(getattr(state, "kept_answer", "") or "").strip()
+    shape = _result_shape(state)
     if (
         not text
         or "DMSMASK_" in text
         or PLACEHOLDER.search(text)
         or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *cover]))
-        or not numbers_backed(text, rows, question=asked, masked_rows=cover)
+        or not numbers_backed(text, rows, question=asked, masked_rows=cover, **shape)
     ):
         text = _declared_sentence(state, rows, cover) or narrative_from_rows(rows, cover)
-    if (
-        not text
-        or "DMSMASK_" in text
-        or PLACEHOLDER.search(text)
-        or not numbers_backed(text, rows, question=asked, masked_rows=cover)
-    ):
+    if not text or "DMSMASK_" in text or PLACEHOLDER.search(text):
         return False
-    state.answer_src = text
-    state.answer = text
-    for src, shown, _tag in _FIELDS:
-        if src == "answer_src":
-            continue
-        setattr(state, src, "")
-        setattr(state, shown, "")
-    state.failed = ""
-    _polish(state, rows, asked, masked_rows=cover)
+    # The dates as this sentence writes them are cells too. The model's own words had their
+    # check above, without them.
+    cells = [*cover, *_with_dates(cover)]
+    if not numbers_backed(text, rows, question=asked, masked_rows=cells, **shape):
+        if not count_only:
+            return False
+        text = _counted(rows)
+    _own_line(state, text)
+    _polish(state, rows, asked, masked_rows=cells)
     if unchecked:
         lead = f"{refusal_text(CHECK_UNAVAILABLE)} Straight from the query instead:"
         state.answer_src = f"{lead} {state.answer_src}".strip()
         state.answer = f"{lead} {state.answer}".strip()
     return True
+
+
+def _counted(rows: Sequence[Mapping[str, Any]]) -> str:
+    """The line with no figure of the result in it."""
+    if len(rows) == 1:
+        return "I found 1 result; the table shows it."
+    return f"I found {len(rows)} results; the table lists all of them."
+
+
+#: A date as SQLite and a connected database hand it over.
+_ISO_DAY = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]00:00(?::00(?:\.0+)?)?)?")
+
+
+def _midnight(value: Any) -> date | None:
+    """The day of a DATE, or of a TIMESTAMP that holds no time of day."""
+    if isinstance(value, str) and _ISO_DAY.fullmatch(value):
+        try:
+            return date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+    if isinstance(value, datetime):
+        return value.date() if value.time() == time() else None
+    return value if isinstance(value, date) else None
+
+
+def _with_dates(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The rows with each date written as DMS writes dates elsewhere.
+
+    ``1 May 2026``. A column of several first days, not only of quarters, holds months:
+    ``May 2026``.
+    """
+    from dms_executor.period_end import _spoken
+
+    held: dict[str, list[date]] = {}
+    for row in rows:
+        for key, value in row.items():
+            if day := _midnight(value):
+                held.setdefault(key, []).append(day)
+    months = {
+        key for key, days in held.items()
+        if all(d.day == 1 for d in days) and any(d.month % 3 != 1 for d in days)
+        and len(set(days)) > 1
+    }
+
+    def written(key: str, value: Any) -> Any:
+        day = _midnight(value)
+        if day is None:
+            return value
+        return f"{day:%B %Y}" if key in months else _spoken(day)
+
+    return [{key: written(key, value) for key, value in row.items()} for row in rows]
 
 
 def _fmt_cell(raw_val: Any, shown_val: Any) -> str:
@@ -1589,13 +1867,14 @@ def narrative_from_rows(
 
     - 1x1 numeric cell: the figure, named by its own column.
     - 1xN row: states every labelled value from that row.
-    - 2 rows or more: the count and the first row; past 5 rows also full-result
-      totals/ranges from ``build_summary_stats``. The table shows the rows.
+    - 2 rows or more: the count and the first row; past 5 rows also the
+      ranges from ``build_summary_stats``, never a total. The table shows the rows.
     Never returns ``_TABLE_SENTENCE`` while rows exist.
     """
     if not rows:
         return ""
-    cover_rows = masked if masked is not None and len(masked) == len(rows) else rows
+    cover_rows = _with_dates(masked if masked is not None and len(masked) == len(rows) else rows)
+    rows = _with_dates(rows)
     cols: list[str] = []
     seen_cols: set[str] = set()
     for row in rows:
@@ -1648,7 +1927,7 @@ def narrative_from_rows(
         [_label(c) for c in cols],
         max_cols=4,
     )
-    text = f"I found {len(rows)} results; the table lists all of them."
+    text = _counted(rows)
     if first:
         text += f" The first is {first}."
     if len(rows) <= 5:
@@ -1656,13 +1935,8 @@ def narrative_from_rows(
     stats = build_summary_stats(rows)
     num_cols = stats.get("numeric_columns")
     if isinstance(num_cols, Mapping):
-        sums = [
-            f"{_label(col)} {info['sum']}"
-            for col, info in num_cols.items()
-            if isinstance(info, Mapping) and "sum" in info
-        ]
-        if sums:
-            return f"{text} Across all of them, totals are {', '.join(sums[:3])}."
+        # Never a total here: no query worked it out, and a price, a month-end stock or a
+        # figure that repeats beside several rows must not be added up.
         ranges = [
             f"{_label(col)} from {info['min']} to {info['max']}"
             for col, info in num_cols.items()
@@ -1985,15 +2259,18 @@ def format_figures(
     question: str = "",
     *,
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
 ) -> str:
     """Rewrite row-backed literals as grouped money. Years, padded codes, and counts stay."""
     from dms_core.pii import NUMBER_LITERAL
 
     all_rows = [*rows, *(masked_rows or ())]
     spaced = _space_currency(text or "", all_rows)
-    figures = sorted(
-        row_figures(rows) + derived_row_figures(rows) + question_literals(question)
+    derived = derived_row_figures(
+        rows, sql=sql, adds_once=adds_once
     )
+    figures = sorted(row_figures(rows) + derived + question_literals(question))
     asked = question_literals(question)
     amounts = _whole_amounts(rows) if any(
         value != value.to_integral_value() for value, _raw in _text_literals(spaced)
@@ -2022,11 +2299,12 @@ def _polish(
     masked_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> None:
     masker = state.mapped["masker"]
+    shape = _result_shape(state)
     for src, shown, _tag in _FIELDS:
         if src == "chart_src":
             continue
         text = format_figures(
-            str(getattr(state, src) or ""), rows, question, masked_rows=masked_rows
+            str(getattr(state, src) or ""), rows, question, masked_rows=masked_rows, **shape
         )
         setattr(state, src, text)
         setattr(state, shown, masker.unmask(text))

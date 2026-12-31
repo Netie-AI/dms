@@ -76,6 +76,7 @@ from dms_executor import (
     row_state,
 )
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.join_adds import AddsOnce, proof
 from dms_executor.lake_registry import serving_deadline_missed
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.parse_coverage import Finding, lake_finding
@@ -1287,6 +1288,8 @@ class _Loop:
         self.owners: dict[str, frozenset[str]] = {}
         self.result: dict[str, Any] | None = None
         self.sql: str | None = None
+        # After a join, a column is added up only when this proves that nothing repeats.
+        self.adds_once: AddsOnce | None = proof(self)
         self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
         self.ask_back = False
@@ -1703,10 +1706,12 @@ def join_fanout_reason(
     dialect: str,
     tables: Mapping[str, Any] | None = None,
     measure: Callable[[Mapping[str, Any], frozenset[str]], bool] | None = None,
+    held: dict[Any, bool] | None = None,
 ) -> str | None:
     """Why a total over a join can count one row twice, or None (``join_grain``).
 
     ``measure`` asks the database that holds the table, for one that is not in ``warehouse``.
+    ``held`` keeps what was measured, for a caller that asks about one statement again.
 
     Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
     map: the 2x class.
@@ -1756,7 +1761,12 @@ def join_fanout_reason(
                 return True
             if measure is not None and isinstance(info, Mapping) and info.get("in_place"):
                 return measure(info, keys)
-            return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys))
+            seen = {} if held is None else held
+            if (base, keys) not in seen:
+                seen[base, keys] = _unique_among_keys(
+                    Path(warehouse), dialect, base, sorted(keys)
+                )
+            return seen[base, keys]
 
         return base, columns, unique
 
@@ -2139,7 +2149,7 @@ def _try_deterministic_compose(state: _Loop) -> bool:
     if not answer_declared.scalar_sentence(state, number):
         # Nothing says in words what this figure is, so the model words it next.
         return False
-    return recover(state)
+    return recover(state, count_only=False)
 
 
 def _compose(state: _Loop, chat: Chat) -> float:
@@ -2151,7 +2161,11 @@ def _compose(state: _Loop, chat: Chat) -> float:
 
     masked = state.rows_masked if state.rows_masked is not None else []
     preview = _compose_rows_preview(masked)
-    stats = build_summary_stats(masked)
+    stats = build_summary_stats(
+        masked,
+        sql=state.sql or "",
+        adds_once=state.adds_once,
+    )
     # A preview is display-only and says so: the stored result keeps every row.
     count_tag = (
         f"\n<row_count>{len(masked)}</row_count>\n"
@@ -2258,7 +2272,13 @@ def _answer_ok(state: _Loop) -> bool:
     if "DMSMASK_" in text:
         state.failed = "mask_token_leak"
         return False
-    if not _numbers_in_rows(text, state.rows or [], question=state.question):
+    if not _numbers_in_rows(
+        text,
+        state.rows or [],
+        question=state.question,
+        sql=state.sql or "",
+        adds_once=state.adds_once,
+    ):
         state.failed = "figure_not_in_rows"
         return False
     return True
@@ -5045,12 +5065,13 @@ def _retry_e4_from_rows(
     lead: str,
     chart: Any,
     trace_assumptions: list[str],
+    counted: bool = False,
 ) -> dict[str, Any]:
     """One recover-from-rows hop when E4 withheld a prose figure. WRONG gates stay."""
     from dms_core.ids import mint_id
 
     from dms_executor.envelope import build_answer_envelope
-    from dms_executor.plain_figures import recover
+    from dms_executor.plain_figures import only_the_count, recover
 
     notes = " ".join(str(a) for a in (env.get("assumptions") or []))
     if "prose figure" not in notes:
@@ -5059,6 +5080,8 @@ def _retry_e4_from_rows(
         return env
     if not recover(state):
         return env
+    if counted:
+        only_the_count(state)
     text = f"{lead}\n{_served_text(state).strip()}".strip()
     text = personal_output.say_withheld(state, text)
     rows = _served_rows(state)
@@ -5078,7 +5101,7 @@ def _retry_e4_from_rows(
         route="sql",
         judged=state.judged,
     )
-    return _stamp(
+    served = _stamp(
         _restore(
             rebuilt,
             text=text,
@@ -5087,6 +5110,19 @@ def _retry_e4_from_rows(
             sql_used=state.sql if UNMASK_ALL in state.unmask_columns else None,
         ),
         state,
+    )
+    if counted or served.get("abstained") is not True:
+        return served
+    # DMS's own sentence never takes the rows away: once more, with only how many there are.
+    return _retry_e4_from_rows(
+        state,
+        served,
+        space_id=space_id,
+        session_id=session_id,
+        lead=lead,
+        chart=chart,
+        trace_assumptions=trace_assumptions,
+        counted=True,
     )
 
 
@@ -5739,11 +5775,22 @@ def _joined_answer(state: _Loop) -> str:
 
 
 def _numbers_in_rows(
-    text: str, rows: Sequence[Mapping[str, Any]], question: str = ""
+    text: str,
+    rows: Sequence[Mapping[str, Any]],
+    question: str = "",
+    *,
+    sql: str = "",
+    adds_once: AddsOnce | None = None,
 ) -> bool:
     from dms_executor.plain_figures import numbers_backed
 
-    return numbers_backed(text, rows, question=question)
+    return numbers_backed(
+        text,
+        rows,
+        question=question,
+        sql=sql,
+        adds_once=adds_once,
+    )
 
 
 def _learned_examples(question: str, *, space_id: str | None, asker: str | None) -> str:
