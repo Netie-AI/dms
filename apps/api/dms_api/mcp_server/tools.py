@@ -265,12 +265,12 @@ async def _maybe_elicit(ctx: Context, env: dict[str, Any]) -> str | None:
     clarify_id = block.get("clarify_id")
     if not isinstance(clarify_id, str) or not clarify_id:
         return None
-    _settings, _store, cortex, ask, _audit, _binding = _handles()
+    settings, _store, cortex, ask, _audit, _binding = _handles()
     body = ClarifyPickBody(clarify_id=clarify_id, reading_id=chosen)
     return await anyio.to_thread.run_sync(
         lambda: _call_handler(
             lambda: chat_clarify_pick(
-                body, cortex, ask, _stub_request(_fastapi(), secrets.token_hex(8))
+                body, cortex, ask, _stub_request(_fastapi(), secrets.token_hex(8)), settings
             )
         )
     )
@@ -345,7 +345,7 @@ def register(server: Any) -> None:
         structured_output=False,
     )
     async def answer_clarify(clarify_id: str, reading_id: str) -> str:
-        _settings, _store, cortex, ask_svc, _audit, _binding = _handles()
+        settings, _store, cortex, ask_svc, _audit, _binding = _handles()
         decision = compliance_gate(
             action="mcp.call",
             actor=current_mcp_actor(),
@@ -360,7 +360,11 @@ def register(server: Any) -> None:
         return await anyio.to_thread.run_sync(
             lambda: _call_handler(
                 lambda: chat_clarify_pick(
-                    body, cortex, ask_svc, _stub_request(_fastapi(), secrets.token_hex(8))
+                    body,
+                    cortex,
+                    ask_svc,
+                    _stub_request(_fastapi(), secrets.token_hex(8)),
+                    settings,
                 )
             )
         )

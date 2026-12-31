@@ -6,6 +6,8 @@ import asyncio
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -172,6 +174,9 @@ class AskBody(BaseModel):
     #: Steward text for this ask only. Passed to the model when
     #: DMS_SPACE_KNOWLEDGE is on. Qualifier and PII gates keep ``question``.
     context: str | None = Field(default=None, max_length=4000)
+    #: DMS_COMPANY_RULES: approved rules the person named for this ask; they are sent
+    #: with the question whatever the ranking says. Ignored while the flag is off.
+    rule_ids: list[str] | None = Field(default=None, max_length=12)
 
 
 #: The ask_path values only a measurement origin may run (GEN-03).
@@ -421,16 +426,17 @@ def chat_ask(
         # Asks that never reach the gate (the lane refusal, an unknown Space) are
         # rejected requests, not asks, and are not recorded.
         try:
-            env = _answer_ask(
-                body,
-                decision,
-                settings=settings,
-                store=store,
-                cortex=cortex,
-                ask=ask,
-                request=request,
-                caller_actor=resolved_caller,
-            )
+            with _naming_rules(body.rule_ids):
+                env = _answer_ask(
+                    body,
+                    decision,
+                    settings=settings,
+                    store=store,
+                    cortex=cortex,
+                    ask=ask,
+                    request=request,
+                    caller_actor=resolved_caller,
+                )
             with span("reconfirm_build"):
                 note_stage("reconfirm_build", "started")
                 try:
@@ -753,12 +759,39 @@ def _answer_ask(
                 end(watch[0])
 
 
+@contextmanager
+def _naming_rules(rule_ids: list[str] | None) -> Iterator[None]:
+    """DMS_COMPANY_RULES: the rules the person named go with this ask. Off: nothing."""
+    if not rule_ids:
+        yield
+        return
+    from dms_api.wiring import naming_company_rules
+
+    with naming_company_rules(rule_ids):
+        yield
+
+
+def _rules_pick_caller(request: Request, settings: Settings, space_id: str | None) -> Any:
+    """DMS_COMPANY_RULES: a picked rule may run on a connected database, so the pick
+    names the person as the ask does (``resolve_space_caller``). Off: nothing is bound."""
+    from dms_api.wiring import company_rules_enabled
+
+    if not company_rules_enabled():
+        return None
+    from dms_core.people_map import bind_caller
+
+    from dms_api.persona_actor import resolve_space_caller
+
+    return bind_caller(resolve_space_caller(request, settings, space_id=space_id))
+
+
 @router.post("/clarify/pick")
 def chat_clarify_pick(
     body: ClarifyPickBody,
     cortex: CortexDep,
     ask: AskServiceDep,
     request: Request,
+    settings: SettingsDep,
 ) -> dict[str, Any]:
     """Run the chosen reading. The preview SQL is not the answer."""
     # Free text is a new question: the gate sees the text that will run.
@@ -790,6 +823,7 @@ def chat_clarify_pick(
         fallback = choice_owner(body.space_id, body.session_id)
         if fallback is not None:
             owned = bind_owner(fallback)
+    caller = _rules_pick_caller(request, settings, body.space_id)
     try:
         try:
             env = pick(body.clarify_id, reading_id=body.reading_id, text=body.text)
@@ -804,6 +838,10 @@ def chat_clarify_pick(
                 detail={"code": "clarify_pick", "message": str(exc)},
             ) from exc
     finally:
+        if caller is not None:
+            from dms_core.people_map import reset_caller
+
+            reset_caller(caller)
         if owned is not None:
             reset_owner(owned)
     if not isinstance(env, dict):

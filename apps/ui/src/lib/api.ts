@@ -189,6 +189,8 @@ export type AskPayload = {
   /** Set only when the user picked a clarify reading. Omitted otherwise. */
   clarify_id?: string | null;
   reading_id?: string | null;
+  /** DMS_COMPANY_RULES: approved rules the person named for this ask. Omitted otherwise. */
+  rule_ids?: string[] | null;
 };
 
 /** Ask JSON. clarify_id and reading_id are omitted unless both were picked,
@@ -206,6 +208,8 @@ export function askRequestBody(payload: AskPayload): Record<string, unknown> {
     body.clarify_id = clarifyId;
     body.reading_id = readingId;
   }
+  const named = (payload.rule_ids ?? []).filter((id) => typeof id === "string" && id.trim());
+  if (named.length > 0) body.rule_ids = named.slice(0, 12);
   return body;
 }
 

@@ -10,6 +10,7 @@ const OPTIONAL_PATHS: Record<string, string> = {
   "/insights": "insight_proof",
   "/business": "business_view",
   "/context": "context_lens",
+  "/rules": "company_rules",
 };
 
 type Listener = () => void;

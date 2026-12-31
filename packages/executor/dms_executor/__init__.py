@@ -23,6 +23,7 @@ from dms_core.ports import ServingEnginePort
 
 from dms_executor import action_keys as action_keys
 from dms_executor import business_view as business_view  # BUSINESS-VIEW-01, for wiring
+from dms_executor import company_rules as company_rules  # DMS_COMPANY_RULES, for wiring
 from dms_executor import context_lens as context_lens  # CONTEXT-LENS-01, for wiring
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import (
@@ -1703,7 +1704,7 @@ class Executor:
         if ungrantable:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
-        from dms_executor.plain_path import picked
+        from dms_executor.plain_path import picked, picked_rule
 
         if allow_gen and granted:
             from dms_core.people_map import current_caller
@@ -1711,7 +1712,8 @@ class Executor:
             from dms_executor.inplace_ask import take_inplace_ask
 
             # A picked plain reading goes straight back to the path that offered it.
-            inplace_env = None if picked() else take_inplace_ask(
+            # DMS_COMPANY_RULES: a picked company rule runs on a connected database too.
+            inplace_env = None if picked() and not picked_rule() else take_inplace_ask(
                 question,
                 warehouse=ask_lake(self._warehouse),
                 grantable=set(granted),

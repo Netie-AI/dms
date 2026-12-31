@@ -70,6 +70,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    company_rules,
     onto_struct,
     parse_coverage,
     personal_output,
@@ -257,27 +258,54 @@ def take_plain(
 _PICKED: ContextVar[tuple[str, str] | None] = ContextVar("plain_picked", default=None)
 #: The card this reading came from named the cells its figure leaves out (dms#947).
 _LEAVES_OUT: ContextVar[bool] = ContextVar("plain_leaves_out", default=False)
+#: DMS_COMPANY_RULES: the company rule the picked reading names. Empty otherwise.
+_PICKED_RULE: ContextVar[str] = ContextVar("plain_picked_rule", default="")
 
 
 @contextmanager
-def picked_reading(reading: str, sql: str, leaves_out: bool = False) -> Iterator[None]:
+def picked_reading(
+    reading: str, sql: str, leaves_out: bool = False, rule_id: str = ""
+) -> Iterator[None]:
     """Ask the question again as the picked reading, running its statement first.
 
     The question keeps its own words, so no check reads the reading's text as a
     new question. The statement goes through every run_sql check like any other.
     ``leaves_out``: the person was told which cells it leaves out and chose that.
+    ``rule_id`` (DMS_COMPANY_RULES): the company rule this reading names.
     """
     token = _PICKED.set((reading, sql))
     told = _LEAVES_OUT.set(leaves_out)
+    rule = _PICKED_RULE.set(rule_id)
     try:
         yield
     finally:
+        _PICKED_RULE.reset(rule)
         _LEAVES_OUT.reset(told)
         _PICKED.reset(token)
 
 
 def picked() -> tuple[str, str] | None:
     return _PICKED.get()
+
+
+def picked_rule() -> str:
+    """DMS_COMPANY_RULES: the id of the company rule the person picked, or empty."""
+    return _PICKED_RULE.get()
+
+
+def picked_block(content: str, rules: company_rules.AskRules | None) -> str:
+    """``content`` with the reading the person picked. A picked rule goes by its id."""
+    chosen = _PICKED.get()
+    if not chosen:
+        return content
+    said = company_rules.picked_text(rules, _PICKED_RULE.get())
+    if said is None:
+        said = _xml(chosen[0])
+    return (
+        f"{content}\n<picked_reading>\n{said}\n</picked_reading>\n"
+        "The person was asked which reading they meant and picked this one. "
+        "Answer that reading and do not ask which reading again."
+    )
 
 
 def run_plain(
@@ -362,13 +390,14 @@ def run_plain(
         mapped=mapped,
     )
     content = _with_earlier(content, question, grants, session_id, space_id)
+    # DMS_COMPANY_RULES=1: approved rules of this Space, as data. Off: None, unchanged.
+    rules = company_rules.begin(question, space_id=space_id)
+    if rules is not None and rules.unreadable:
+        env = company_rules.unreadable_envelope(question, space_id=space_id, session_id=session_id)
+        return _finish(env, started=started, cost=0.0)
+    content = company_rules.with_block(content, rules)
     chosen = _PICKED.get()
-    if chosen:
-        content = (
-            f"{content}\n<picked_reading>\n{_xml(chosen[0])}\n</picked_reading>\n"
-            "The person was asked which reading they meant and picked this one. "
-            "Answer that reading and do not ask which reading again."
-        )
+    content = picked_block(content, rules)
     messages: list[dict[str, Any]] = [
         _system_message(prefix),
         {"role": "user", "content": content},
@@ -384,6 +413,9 @@ def run_plain(
     state.judge_chat = caller
     state.picked = chosen[0] if chosen else ""
     state.may_leave_out = bool(chosen) and _LEAVES_OUT.get()
+    state.rules = rules
+    sending = company_rules.sending(rules)
+    sending.__enter__()
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -418,13 +450,27 @@ def run_plain(
                 state.unread = state.unread_told = None
             cost = _tool_loop(state, caller)
         if state.rows:
-            can_skip = (
-                skip_compose_enabled(skip_compose)
-                and (state.tool_turns > 0 or skip_compose is True)
-                and _try_deterministic_compose(state)
+            # DMS_COMPANY_RULES: which sent rule the executed SQL applies. Off: no call.
+            cost += company_rules.check_and_tell(
+                rules,
+                state.sql,
+                caller,
+                state.messages,
+                timeout=model_call_s(),
+                run=_proof_runner(state),
+                dialect=str(state.mapped.get("dialect") or ""),
             )
-            if not can_skip:
-                cost += _compose(state, caller)
+            with _stage("check") as checked:
+                can_skip = (
+                    skip_compose_enabled(skip_compose)
+                    and (state.tool_turns > 0 or skip_compose is True)
+                    and _try_deterministic_compose(state)
+                )
+                if not can_skip:
+                    cost += _compose(state, caller)
+                checked["ok"] = not state.failed
+            # A claimed rule the SQL does not apply: the figure is said plainly instead.
+            company_rules.plain_when_claimed(state)
         elif state.ungranted:
             state.ask_back = True
         elif not state.about:
@@ -443,8 +489,14 @@ def run_plain(
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
+    finally:
+        sending.__exit__(None, None, None)
     cost += state.judge_cost
     env = say_model_pin(_envelope(state, space_id=space_id, session_id=session_id), state)
+    company_rules.stamp(env, rules)
+    env = company_rules.disputed(
+        env, rules, question=question, space_id=space_id, session_id=session_id
+    )
     _say_why(env, state)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -520,10 +572,10 @@ def ov_chat(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    egress = Egress(
-        role=ROLE,
-        sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
-    )
+    sends = {Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}
+    if company_rules.docs_sent():
+        sends.add(Sends.DOCS)
+    egress = Egress(role=ROLE, sends=frozenset(sends))
     if deadline is None and default_wait_s is None:
         reply = post_chat(body, egress=egress, upstream_s=timeout)
     else:
@@ -738,6 +790,30 @@ def _note_plain_stage(stage: str, status: str) -> None:
     from dms_core.ask_stream import note_stage
 
     note_stage(stage, status)
+
+
+#: DMS_PLAIN_STAGES=1 (digit 1 only, default off): the plain path emits ``write``
+#: around each model turn, ``run`` around each database run, and ``check`` around
+#: the answer check. Off, the events are as before.
+STAGES_FLAG = "DMS_PLAIN_STAGES"
+
+
+def stages_enabled() -> bool:
+    return os.environ.get(STAGES_FLAG, "").strip() == "1"
+
+
+@contextmanager
+def _stage(name: str) -> Iterator[dict[str, bool]]:
+    """One real stage: started when the work starts, closed when it ends, also on Stop."""
+    if not stages_enabled():
+        yield {"ok": True}
+        return
+    from dms_core.ask_stream import stage_span
+
+    from dms_executor.lake_registry import ask_disconnected
+
+    with stage_span(name, stopped=ask_disconnected) as mark:
+        yield mark
 
 
 def _fall_through(started: float, miss: str) -> dict[str, Any]:
@@ -1356,6 +1432,8 @@ class _Loop:
         self.repeated = ""
         self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
+        #: DMS_COMPANY_RULES: the rules sent on this ask and the ones cited. None when off.
+        self.rules: company_rules.AskRules | None = None
         if personal_output.enabled():
             # DMS_PII_BY_DATA: the prompt's sample tokens are never turned back into values.
             # ``withhold`` gives back the ones in an output this asker may see.
@@ -1416,8 +1494,10 @@ def _say_why(env: dict[str, Any], state: _Loop) -> None:
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = [*answer_declared.run_sql_tool(_tool_defs()), _about_tool(), _spellings_tool()]
+    tools += company_rules.loop_tools(state.rules)
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=model_call_s())
+        with _stage("write"):
+            reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
@@ -1516,6 +1596,8 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
         return json.dumps({"ok": True}), False, True
     if name == "list_spellings":
         return _list_spellings(state, args)
+    if name == "rules_disagree" and state.rules is not None:
+        return company_rules.dispatch_disagree(state, args)
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -1778,6 +1860,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     key = " ".join(statement.split()).casefold()
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
+    if state.rules is not None:
+        # DMS_COMPANY_RULES: a rule's mask token in the query is never run,
+        # also when the same query comes back.
+        token = company_rules.masked_sql(state, statement)
+        if token:
+            return token
     if key in state.seen_sql:
         # What the first run was refused for is the reason. That it was sent twice is not.
         state.repeated = state.failed
@@ -1894,18 +1982,20 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         )
         if told:
             return told, True, False
-    try:
-        # A peek's rows are never served, so nothing could ever fetch a stored copy.
-        result, err = _execute(
-            state.mapped["path"],
-            state.mapped["dialect"],
-            statement,
-            # DMS_PII_BY_DATA stores the rows after the personal outputs are withheld.
-            store=not peek and not by_data,
-        )
-    except Exception as exc:  # noqa: BLE001
-        err = database_error(exc, statement, state.mapped["dialect"])
-        result = None
+    with _stage("run") as ran:
+        try:
+            # A peek's rows are never served, so nothing could ever fetch a stored copy.
+            result, err = _execute(
+                state.mapped["path"],
+                state.mapped["dialect"],
+                statement,
+                # DMS_PII_BY_DATA stores the rows after the personal outputs are withheld.
+                store=not peek and not by_data,
+            )
+        except Exception as exc:  # noqa: BLE001
+            err = database_error(exc, statement, state.mapped["dialect"])
+            result = None
+        ran["ok"] = not err and result is not None
     state.executes += 1
     if err or result is None:
         state.sql_failures += 1
@@ -2191,7 +2281,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
             ),
         }
     )
-    reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+    reply = chat(state.messages, tools=_answer_tools(state), timeout=model_call_s())
     _note_model(state, reply)
     if answer_declared.on_answer(state, reply):
         return _cost(reply)
@@ -2216,7 +2306,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
         }
     )
     try:
-        repair = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+        repair = chat(state.messages, tools=_answer_tools(state), timeout=model_call_s())
     except Exception:  # noqa: BLE001 - keep first_fail so recover sees what failed
         state.failed = first_fail
         return _cost(reply) + spent
@@ -2248,6 +2338,29 @@ def _apply_answer(state: _Loop, reply: Mapping[str, Any]) -> None:
     state.explanation = masker.unmask(state.explanation_src)
     state.chart_hint = masker.unmask(state.chart_src)
     state.caveats = masker.unmask(state.caveats_src)
+    rules = getattr(state, "rules", None)
+    if rules is not None:
+        for call in _tool_calls(reply):
+            if call["name"] == "return_answer":
+                company_rules.note_answer(rules, call["args"])
+                break
+
+
+def _proof_runner(state: _Loop) -> Callable[[str], list[dict[str, Any]]]:
+    """DMS_COMPANY_RULES: one read-only count on the asked data, never stored or shown."""
+
+    def run(sql: str) -> list[dict[str, Any]]:
+        result, err = _execute(state.mapped["path"], state.mapped["dialect"], sql, store=False)
+        if err or result is None:
+            raise RuntimeError(err or "no_result")
+        return list(result.get("rows") or [])
+
+    return run
+
+
+def _answer_tools(state: _Loop) -> list[dict[str, Any]]:
+    """``return_answer``, with ``rules_used`` only when company rules were sent."""
+    return company_rules.answer_tools(_answer_tool(), getattr(state, "rules", None))
 
 
 def _answer_ok(state: _Loop) -> bool:
@@ -5266,6 +5379,9 @@ def _asked_envelope(
             }
             for n, (text, sql) in enumerate(zip(texts, statements, strict=True), 1)
         ]
+        # DMS_COMPANY_RULES: a rule reading names its rule, so a pick sends the id, not words.
+        for reading, rule_id in zip(readings, asked.get("rule_ids") or [], strict=False):
+            reading["rule_id"] = rule_id
         attach_clarify_block(
             env, question=state.question, readings=readings, clarify_id=clarify_id
         )
@@ -5367,6 +5483,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         said = state.repeated if state.failed == "identical_sql" else ""
         text = plain_text(reason_code(said or state.failed or "no_sql"), fallback)
+        # DMS_COMPANY_RULES: a rule refusal has its own sentence. Off, no such code.
+        text = company_rules.refusal_text(said or state.failed) or text
         env = build_abstain(
             reason=state.failed or "no_sql",
             question=state.question,
@@ -5632,6 +5750,8 @@ def _abstain_env(
         text = "That join would count the same records more than once."
     elif reason == "answer_check":
         text = ANSWER_CHECK_TEXT
+    # DMS_COMPANY_RULES: a rule refusal has its own sentence. Off, no such code.
+    stated = stated or company_rules.refusal_text(reason) or ""
     return build_abstain(
         reason=reason,
         question=question,

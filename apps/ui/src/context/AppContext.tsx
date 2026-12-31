@@ -97,7 +97,8 @@ type AppState = {
   groundedTables: string[];
   groundedLabels: string[];
   setGrounded: (tables: string[], labels?: string[]) => void;
-  ask: (question: string) => Promise<void>;
+  /** ``ruleIds`` (DMS_COMPANY_RULES): approved rules the person named for this ask. */
+  ask: (question: string, opts?: { ruleIds?: string[] }) => Promise<void>;
   clearThread: () => void;
   focusedSourceId: string | null;
   setFocusedSourceId: (id: string | null) => void;
@@ -200,6 +201,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const queueRef = useRef<string[]>([]);
   const drainingRef = useRef(false);
   const groundedTablesRef = useRef(groundedTables);
+  // DMS_COMPANY_RULES: rules named for the next ask only; read once, then cleared.
+  const namedRulesRef = useRef<string[] | null>(null);
+  const takeNamedRules = (): string[] | null => {
+    const named = namedRulesRef.current;
+    namedRulesRef.current = null;
+    return named;
+  };
   const activeSpaceIdRef = useRef(activeSpaceId);
   const sessionIdRef = useRef(sessionId);
   groundedTablesRef.current = groundedTables;
@@ -431,6 +439,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           space_id: activeSpaceIdRef.current,
           session_id: sessionIdRef.current,
           grounded_tables: groundedTablesRef.current,
+          rule_ids: takeNamedRules(),
         },
         ctrl.signal,
         askId,
@@ -482,7 +491,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [runAsk]);
 
   const ask = useCallback(
-    async (question: string) => {
+    async (question: string, opts?: { ruleIds?: string[] }) => {
       const trimmed = question.trim();
       if (!trimmed) return;
       if (asking || drainingRef.current) {
@@ -494,6 +503,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         return;
       }
+      namedRulesRef.current = opts?.ruleIds?.length ? opts.ruleIds : null;
       await runAsk(trimmed);
       await drainQueue();
     },

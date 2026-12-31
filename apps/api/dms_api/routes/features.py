@@ -54,4 +54,5 @@ def read_features() -> dict[str, bool]:
         "skill_runner": skill_runner_enabled(),
         "estate_catalog": catalog.enabled(),
         "slides": slides_enabled(),
+        "company_rules": _digit("DMS_COMPANY_RULES"),
     }

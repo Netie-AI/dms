@@ -323,6 +323,16 @@ _group(
 _group(
     STEWARD,
     {
+        # DMS_COMPANY_RULES: two approved rules for this question disagree; a steward chooses.
+        "company_rules_disputed": (
+            "Two approved company rules for this question say different things and a "
+            f"steward has been asked to choose one, {_NO_FIGURE}"
+        ),
+        # DMS_COMPANY_RULES: the query kept a rule value that is hidden as personal data.
+        "company_rule_masked": (
+            "A company rule this answer needs holds a value that is hidden as personal "
+            f"data, {_NO_FIGURE}"
+        ),
         "unknown_measure": (
             f"This Space has no approved definition for what you asked to measure, {_NO_FIGURE}"
         ),
@@ -434,6 +444,8 @@ _group(
             "I could not check the figures in that answer, so I did not give it."
         ),
         "ask_failed": f"The answer service did not return a result, {_NO_FIGURE}",
+        # DMS_COMPANY_RULES: the approved rules could not be read, or one was held back.
+        "company_rules_unreadable": f"The company rules cannot be read right now, {_NO_FIGURE}",
         "model_unreachable": f"I could not reach the AI service just now, {_NO_FIGURE}",
         "insights_ai_error": f"The analysis service returned an error, {_NO_FIGURE}",
         "insights_refused": f"The analysis service turned this request down, {_NO_FIGURE}",

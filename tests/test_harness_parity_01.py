@@ -189,4 +189,41 @@ def test_a_reading_card_is_stored_so_a_pick_finds_it(tmp_path: Path) -> None:
     )
     # The question keeps its own words; the reading goes beside it, not into it.
     assert pick.question == "Which airport is doing best?"
-    assert pick.picked == ("Delay", "", False)
+    # Text, statement, cells left out told, and the company rule it names (none here).
+    assert pick.picked == ("Delay", "", False, "")
+
+
+def test_a_card_stored_before_rule_ids_can_still_be_picked() -> None:
+    """A card stored in the older three-part shape, with no ``rule_id``, stays pickable.
+
+    ``resolve_pick`` is the one reader of the stored reading; its only caller unpacks
+    ``Pick.picked`` into ``picked_reading``. A missing rule id is an empty one, so the
+    pick re-asks with the reading's own text and names no company rule.
+    """
+    from dms_executor.clarify import resolve_pick, save_question_readings
+    from dms_executor.plain_path import picked, picked_block, picked_reading, picked_rule
+
+    save_question_readings(
+        "clr_before_rules",
+        question="Which airport is doing best?",
+        readings=[
+            {"id": "r1", "text": "Delay", "sql_preview": "", "plain": True, "sql": ""},
+            {"id": "r2", "text": "Flights", "sql_preview": "", "plain": True, "sql": ""},
+        ],
+        space_id=None,
+        session_id=None,
+        tables=None,
+    )
+    pick = resolve_pick(
+        "clr_before_rules", reading_id="r2", text=None, grantable=set(), dialect="duckdb"
+    )
+    assert pick.question == "Which airport is doing best?"
+    assert pick.picked == ("Flights", "", False, "")
+    assert pick.picked is not None
+    with picked_reading(*pick.picked):
+        assert picked() == ("Flights", "")
+        assert picked_rule() == ""
+        block = picked_block("Question: Which airport is doing best?", None)
+    assert "<picked_reading>\nFlights\n</picked_reading>" in block
+    assert "company rule" not in block
+    assert picked() is None

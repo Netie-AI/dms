@@ -25,6 +25,7 @@ export const REASON_COPY: Record<string, string> = {
   checker: "A result check did not pass, so no figure was given.",
   clarify_ambiguous: "More than one reading fits, so no figure was given until you choose.",
   clarify_neither: "You chose neither reading, so nothing ran. Ask it again in your own words.",
+  company_rules_unreadable: "The company rules could not be read just now, so no figure was given.",
   column_class_unsure: "A column's sensitivity could not be decided, so no figure was given.",
   compile_without_ai: "There is no checked model query to agree with, so no figure was given.",
   compute_unsure: "The calculation could not be checked, so no figure was given.",
