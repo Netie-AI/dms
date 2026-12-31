@@ -84,8 +84,13 @@ RUN set -eu; \
         -e ./packages/create_docs \
         "fastapi>=0.110" "opentelemetry-api<1.46" "uvicorn[standard]>=0.27" "httpx>=0.27" "pydantic-settings>=2.2" \
         "duckdb>=1.0,<2" "psycopg[binary]>=3.1" "sqlalchemy>=2.0" "alembic>=1.13" "python-multipart>=0.0.9" \
-        "pyarrow>=14" "PyMySQL>=1.1" "pyodbc>=5.1"; \
+        "pyarrow>=14" "PyMySQL>=1.1" "pyodbc>=5.1" "pypdf>=7.2,<8"; \
     rm -f /tmp/cortex-contract.pin
+
+# pypdf: company rules (DMS_COMPANY_RULES) read PDF files with it; without it every
+# PDF upload says "This server cannot read PDF files". Same pin as pyproject.toml.
+# The build stops here unless the image itself can open a PDF.
+RUN python -c "import io, pypdf; w = pypdf.PdfWriter(); w.add_blank_page(612, 792); b = io.BytesIO(); w.write(b); assert len(pypdf.PdfReader(io.BytesIO(b.getvalue())).pages) == 1; print('pypdf', pypdf.__version__)"
 
 ENV PYTHONPATH=/app/apps/api:/app/packages/core:/app/packages/cortex_client:/app/packages/executor:/app/packages/ledger:/app/packages/ao_vendor:/app/packages/create_docs
 EXPOSE 8080

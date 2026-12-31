@@ -23,6 +23,7 @@ from dms_core.request_owner import sign_in_on
 from dms_executor import (
     answer_check,
     answer_declared,
+    company_rules,
     join_measured,
     parse_coverage,
     personal_output,
@@ -489,6 +490,12 @@ def run_inplace_ask(
         session_id,
         space_id,
     )
+    # DMS_COMPANY_RULES=1: the Space's approved rules, as on the plain path. Off: None.
+    rules = company_rules.begin(question, space_id=space_id)
+    if rules is not None and rules.unreadable:
+        env = company_rules.unreadable_envelope(question, space_id=space_id, session_id=session_id)
+        return _pack_result(env, started=started, cost=0.0, turns=0)
+    content = company_rules.with_block(content, rules)
     messages: list[dict[str, Any]] = [
         _system_message(mapped["prefix"]),
         {"role": "user", "content": content},
@@ -503,11 +510,17 @@ def run_inplace_ask(
         base_unmask=_column_grant(unmask_columns),
     )
     state.judge_chat = caller
+    state.rules = rules
 
     cost = 0.0
+    sending = company_rules.sending(rules)
+    sending.__enter__()
     try:
         cost = _run_loop(state, caller)
         if state.rows and state.denied_source is None:
+            cost += company_rules.check_and_tell(
+                rules, state.sql, caller, state.messages, timeout=model_call_s()
+            )
             can_skip = (
                 skip_compose_enabled()
                 and state.tool_turns > 0
@@ -529,9 +542,12 @@ def run_inplace_ask(
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
+    finally:
+        sending.__exit__(None, None, None)
 
     cost += state.judge_cost
     env = say_model_pin(_build_envelope(state, session_id=session_id), state)
+    company_rules.stamp(env, rules)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
     )
@@ -548,6 +564,7 @@ def run_inplace_ask(
 def _run_loop(state: _InplaceState, chat: Chat) -> float:
     cost = 0.0
     tools = answer_declared.run_sql_tool(_inplace_tools())
+    tools += company_rules.loop_tools(state.rules)
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(
             state.messages,
@@ -631,6 +648,8 @@ def _dispatch_tool(state: _InplaceState, call: Mapping[str, Any]) -> tuple[str, 
         return _handle_run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _handle_peek_sql(state, str(args.get("sql") or ""))
+    if name == "rules_disagree" and state.rules is not None:
+        return company_rules.dispatch_disagree(state, args)
     if name == "ask_person":
         if args.get("why") != "not_in_data":
             # A picked reading cannot be run on this path, so no card is offered.
@@ -1013,7 +1032,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         }
     )
     reply = chat(
-        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+        state.messages,
+        tools=company_rules.answer_tools(_answer_tool(), state.rules),
+        timeout=max(STATEMENT_TIMEOUT_S, model_call_s()),
     )
     _note_model(state, reply)
     if answer_declared.on_answer(state, reply):
@@ -1032,7 +1053,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
         }
     )
     repair = chat(
-        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+        state.messages,
+        tools=company_rules.answer_tools(_answer_tool(), state.rules),
+        timeout=max(STATEMENT_TIMEOUT_S, model_call_s()),
     )
     _note_model(state, repair)
     if answer_declared.on_answer(state, repair):
