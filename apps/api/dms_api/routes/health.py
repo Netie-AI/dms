@@ -232,6 +232,13 @@ def _database_reachable(url: str) -> bool:
 _HEALTH_THREADS = CapacityLimiter(4)
 
 
+@router.get("/live")
+async def live() -> dict[str, str]:
+    """LIVE-01: is this process answering? It asks nobody, so a container check that
+    reads it does not call a working API dead while Cortex or the vault is slow."""
+    return {"status": "ok"}
+
+
 @router.get("/health")
 async def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     return await to_thread.run_sync(health_report, settings, binding, limiter=_HEALTH_THREADS)
