@@ -1,0 +1,6 @@
+# Unconditional pytest.mark.skip and xfail without strict=True.
+# This file may only shrink. A listed site gone from the code is a warning,
+# not a fail. skipif(env) and pytest.skip(reason) are not listed.
+# Identity is path + qualname + kind + snippet. A file move is allowed only
+# when the old path is gone. A copied site is a new site.
+# Columns: path, qualname, kind, snippet.
