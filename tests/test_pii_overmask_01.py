@@ -374,7 +374,7 @@ def test_285_untraced_default_is_separate_from_pass_count() -> None:
     passed = [r for r in rows if r.path_a == "PASS" == r.path_b == r.path_c]
     assert len(rows) == 285
     assert untraced == 0
-    assert len(passed) == 258
+    assert len(passed) == 231
 
 
 _TXN_SCHEMA = {

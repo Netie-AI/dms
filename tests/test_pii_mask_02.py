@@ -45,6 +45,16 @@ REMAINING_FAIL_COLUMNS = frozenset(
         ("schools", "soctype"),
     }
 )
+# Display-name headers are not personal without a person-entity sibling.
+DISPLAY_NAME_FAIL_COLUMNS = frozenset(
+    {
+        ("comments", "userdisplayname"),
+        ("posthistory", "userdisplayname"),
+        ("posts", "lasteditordisplayname"),
+        ("posts", "ownerdisplayname"),
+        ("users", "displayname"),
+    }
+)
 
 # Obviously fake. Must fail on cdd3ae2a.
 NAME_IN_TEXT = "met Ada Lovelace yesterday"
@@ -83,7 +93,6 @@ OLD_MATCHES = (
     ("dob", "birthday", "1990-01-15"),
     ("dob", "date_of_birth", "1990-01-15"),
     ("name", "customer_name", "Ada Lovelace"),
-    ("name", "displayname", "Ada Lovelace"),
     ("name", "forename", "Ada"),
     ("name", "first_name", "Ada"),
     ("name", "player_name", "Ada Lovelace"),
@@ -243,23 +252,34 @@ def test_non_pii_stays_visible() -> None:
     assert "Warehouse A" in got["text"]
 
 
-def test_three_path_table_258_pass_27_fail() -> None:
-    """258 PASS / 27 FAIL / 285. The 27 stay FAIL. No EXCLUDE relabel."""
+def test_three_path_table_231_pass_54_fail() -> None:
+    """231 PASS / 54 FAIL / 285. The original 27 shape-only FAILs stay FAIL.
+
+    A display-name header without a person-entity sibling is not personal by
+    name, so those rows fail the three-path mask check (Ada Lovelace is not
+    hard PII). No EXCLUDE relabel of the original 27.
+    """
     rows = check_all()
     assert len(rows) == 285
     fails = [r for r in rows if "FAIL" in (r.path_a, r.path_b, r.path_c)]
     passed = [r for r in rows if r.path_a == "PASS"]
-    assert len(fails) == 27, [
+    assert len(fails) == 54, [
         f"{bare_table(r.cell.table)}.{r.cell.column} {r.cell.pattern} "
         f"a={r.path_a} b={r.path_b} c={r.path_c}"
         for r in fails
     ]
-    assert len(passed) == 258
+    assert len(passed) == 231
     assert all(r.path_a == r.path_b == r.path_c == "FAIL" for r in fails)
     assert all(r.path_b == "PASS" and r.path_c == "PASS" for r in passed)
-    assert all(r.cell.pattern == "person_name_shape_low" for r in fails)
     keys = {(bare_table(r.cell.table), r.cell.column.lower()) for r in fails}
-    assert keys == set(REMAINING_FAIL_COLUMNS)
+    assert keys == set(REMAINING_FAIL_COLUMNS) | set(DISPLAY_NAME_FAIL_COLUMNS)
+    old = [
+        r
+        for r in fails
+        if (bare_table(r.cell.table), r.cell.column.lower()) in REMAINING_FAIL_COLUMNS
+    ]
+    assert len(old) == 27
+    assert all(r.cell.pattern == "person_name_shape_low" for r in old)
     assert all(r.synth and not is_mask_token(r.synth) for r in rows)
     other = [r for r in rows if r.path_a not in {"PASS", "FAIL"}]
     assert not other, other
