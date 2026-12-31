@@ -864,8 +864,14 @@ def load_verified_ontology(
     elif onto_from_data_enabled():
         from dms_core.control_plane.onto_data import use_ask_space
 
+        from dms_executor.onto_drift import from_store_without_stale, onto_drift_enabled
+
         with use_ask_space(space_id):
-            target = Ontology.from_store()
+            # ONTO-DRIFT-01: flag off reads every approved item as before.
+            if onto_drift_enabled():
+                target = from_store_without_stale(Path(warehouse))
+            else:
+                target = Ontology.from_store()
         declared = True
     else:
         from dms_executor.demo_grants import is_demo_space
