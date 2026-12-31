@@ -43,6 +43,10 @@ examples:
 
 Approved company rules (`DMS_COMPANY_RULES=1`) join the same prefix. Every live approved rule is sent until the rules block hits 24,000 characters, as PR 1164 does. Past that budget the prefix keeps file order so it stays byte-identical for the cache, and it names how many were left out. `lookup_rule` still searches every approved rule.
 
+The Space's current company documents join the same prefix, within their own 24,000 character budget. A definition the extractor did not turn into an approved rule is still in context. Eval questions are never read into the prefix.
+
+The prefix also names the SQL engine and dialect, with that engine's regex and date-function notes.
+
 Examples are retrieved context. They are never replayed as stored answers.
 
 ## What to write
@@ -59,7 +63,7 @@ Do not put scored-pack questions, held-out eval questions, or gold SQL from a be
 
 ## How the agent uses it
 
-The prefix is marked `cache_control: ephemeral` so a later call on the same Space can reuse it. Schema and samples come from the Space catalog, including in-place sources. SQL runs through `execute_space_sql`. Tools: `list_tables`, `describe_table`, `sample_values`, `run_sql`, `lookup_rule`, `lookup_example`, `ask_person`, `return_answer`. Once a query returns rows that pass the checks, the loop stops.
+The prefix is marked `cache_control: ephemeral` so a later call on the same Space can reuse it. Schema and samples come from the Space catalog, including in-place sources. SQL runs through `execute_space_sql`. Tools: `list_tables`, `describe_table`, `sample_values`, `run_sql`, `lookup_rule`, `lookup_example`, `ask_person`, `return_answer`. After a query returns rows that pass the checks, the model sees the SQL, the row count, and a few rows, and writes the answer or repairs the SQL. The common case is two or three model calls.
 
 A failed check (read-only SQL, grant, unverified join, join fan-out, currency unit, personal data, figure not in the rows) comes back as a tool error. The agent repairs the SQL or asks one specific question. A second SQL runs only after a failed check or when two results disagree. Personal data is masked or aggregated. An aggregate is not refused because the question names a person.
 

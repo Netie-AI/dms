@@ -288,7 +288,7 @@ def test_model_calls_counts_each_loop_turn(mill: Path, monkeypatch: pytest.Monke
     monkeypatch.setenv("DMS_PLAYBOOK_AGENT", "1")
     begin_answer_model_calls()
     sql = "SELECT COUNT(*) AS n FROM orders WHERE status = 'shipped'"
-    chat = Script([_call("run_sql", {"sql": sql})])
+    chat = Script([_call("run_sql", {"sql": sql}), _call("return_answer", {"text": "2"})])
     env = take_playbook(
         "How many orders have shipped?",
         warehouse=mill,
@@ -300,5 +300,5 @@ def test_model_calls_counts_each_loop_turn(mill: Path, monkeypatch: pytest.Monke
     )
     assert env is not None
     assert env["abstained"] is False
-    assert env["model_calls"] == 1
+    assert env["model_calls"] == 2
     assert env["plan_origin"] == "playbook_agent"

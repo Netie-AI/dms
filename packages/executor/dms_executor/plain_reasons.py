@@ -436,6 +436,9 @@ _group(
         ),
         "ask_failed": f"The answer service did not return a result, {_NO_FIGURE}",
         "model_unreachable": f"I could not reach the AI service just now, {_NO_FIGURE}",
+        "provider_failed": (
+            f"The model provider did not return a reply, {_NO_FIGURE}"
+        ),
         "insights_ai_error": f"The analysis service returned an error, {_NO_FIGURE}",
         "insights_refused": f"The analysis service turned this request down, {_NO_FIGURE}",
         "submit_failed": f"The query could not be sent to the database, {_NO_FIGURE}",

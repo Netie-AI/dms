@@ -5,15 +5,16 @@ without opening the database or calling a model, and the live ask path is
 unchanged.
 
 On, one agent loop answers from the Space playbook. The model gets the
-question plus a cached system prefix (playbook, schema with samples,
-ontology) and tools to list tables, describe a table, sample values, run
-read-only SQL, and look up a rule or an example. Schema comes from the Space
-catalog (in-place sources plus granted lake tables). SQL and samples run
-through ``execute_space_sql``. Checks that used to refuse (fan-out, join,
-personal data, mixed units) come back as tool errors so the model can repair
-the SQL or ask one specific question. Extra SQL runs only after a failed
-check or when two results disagree. Once a query returns rows that pass the
-checks, the loop stops.
+question plus a cached system prefix (SQL dialect, playbook, company
+documents, schema with samples, ontology) and tools to list tables, describe
+a table, sample values, run read-only SQL, and look up a rule or an example.
+Schema comes from the Space catalog (in-place sources plus granted lake
+tables). SQL and samples run through ``execute_space_sql``. Checks that used
+to refuse (fan-out, join, personal data, mixed units) come back as tool
+errors so the model can repair the SQL or ask one specific question. Extra
+SQL runs only after a failed check, a failed self-review, or when two results
+disagree. After a query returns rows that pass the checks, the model sees
+the SQL, the row count, and a few rows, and writes the answer or repairs.
 
 The model writes the SQL and the answer. This module is the harness.
 """
@@ -33,8 +34,10 @@ logger = logging.getLogger(__name__)
 
 FLAG = "DMS_PLAYBOOK_AGENT"
 ROLE = "sql"
-MAX_TURNS = 6
+MAX_TURNS = 4
 SAMPLE_N = 12
+REVIEW_ROWS = 5
+DROP_SHARE = 0.5
 BADGE = "AI_SQL_RAN"
 
 Chat = Callable[..., dict[str, Any]]
@@ -76,7 +79,10 @@ def take_playbook(
             asker=asker,
             secret_resolver=secret_resolver,
         )
-    except Exception:
+    except Exception as exc:
+        if _provider_failure(exc):
+            logger.exception("playbook_provider_failed")
+            return _provider_failed(question, space_id=space_id, session_id=session_id)
         logger.exception("playbook_agent_failed")
         return _abstain(
             question,
@@ -115,7 +121,8 @@ def run_playbook(
         schema_text=schema_text,
         ontology_text=str(mapped.get("onto_text") or ""),
     )
-    prefix = _system_prompt() + "\n\n" + render(book)
+    engine = engine_name(mapped, dialect)
+    prefix = _system_prompt() + "\n\n" + dialect_block(engine) + "\n\n" + render(book)
     caller = chat if chat is not None else _default_chat
     if chat is None and not _model_configured():
         return None
@@ -140,7 +147,10 @@ def run_playbook(
             reply = caller(messages, tools=tools)
         except TypeError:
             reply = caller(messages)
-        except Exception:
+        except Exception as exc:
+            if _provider_failure(exc):
+                logger.exception("playbook_provider_failed")
+                return _provider_failed(question, space_id=space_id, session_id=session_id)
             logger.exception("playbook_model_failed")
             return _abstain(
                 question,
@@ -236,9 +246,22 @@ def run_playbook(
                         }
                     )
                 else:
-                    allow_sql = False
+                    allow_sql = True
                 candidates.append((ran, fingerprint))
                 last_sql, last_rows, last_cols = ran, rows, cols
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": _review_text(
+                            ran,
+                            rows,
+                            cols,
+                            warehouse=warehouse,
+                            dialect=dialect or str(mapped.get("dialect") or ""),
+                            mapped=mapped,
+                        ),
+                    }
+                )
             elif name == "ask_person":
                 ask_text = str(args.get("question") or args.get("text") or "").strip()
                 stop = True
@@ -285,15 +308,6 @@ def run_playbook(
                 messages.append(_tool_result(call, {"error": f"unknown_tool:{name}"}, True))
         if stop:
             break
-        if last_rows and not ask_text:
-            return _served(
-                question,
-                text=_rows_sentence(last_rows, last_cols),
-                sql=last_sql,
-                rows=last_rows,
-                space_id=space_id,
-                session_id=session_id,
-            )
 
     if last_rows and not ask_text:
         return _served(
@@ -398,6 +412,177 @@ def _mapped_for_space(
     )
 
 
+def engine_name(mapped: Mapping[str, Any], dialect: str | None) -> str:
+    """The SQL dialect the model must write. Catalog queries run as DuckDB."""
+    catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
+    if isinstance(catalog, Mapping):
+        plan = catalog.get("mysql_dialect")
+        if isinstance(plan, Mapping) and str(plan.get("read") or "") == "mysql":
+            return "mysql"
+        return "duckdb"
+    raw = str(dialect or mapped.get("dialect") or "duckdb").strip().lower()
+    if raw == "postgres":
+        return "postgresql"
+    return raw or "duckdb"
+
+
+def dialect_block(engine: str) -> str:
+    """Engine, regex, and date notes. Same text for every Space on that engine."""
+    name = (engine or "duckdb").strip().lower() or "duckdb"
+    notes = _DIALECT_NOTES.get(name) or _DIALECT_NOTES["duckdb"]
+    return f'<sql_dialect engine="{name}">\n{notes}\n</sql_dialect>'
+
+
+_DIALECT_NOTES = {
+    "duckdb": (
+        "Write DuckDB SQL. The operator ~ is a full-string match: "
+        "col ~ '^[0-9]{5}' keeps only values that are exactly five digits. "
+        "A prefix or a partial match uses regexp_matches(col, '^[0-9]{5}'). "
+        "Dates: CAST(col AS DATE), CAST(col AS TIMESTAMP), "
+        "strftime(col, '%Y-%m'), date_trunc('month', col), "
+        "date_diff('day', start, stop). A half-open range is "
+        "col >= TIMESTAMP '2024-01-01' AND col < TIMESTAMP '2024-02-01'."
+    ),
+    "sqlite": (
+        "Write SQLite SQL. There is no ~ operator. A prefix match uses "
+        "col LIKE '12345%' or col GLOB '12345*'. Dates stored as text compare "
+        "as text: col >= '2024-01-01' AND col < '2024-02-01'. "
+        "strftime('%Y-%m', col) formats a date. There is no date_trunc."
+    ),
+    "mysql": (
+        "Write MySQL SQL. REGEXP and col REGEXP '^[0-9]{5}' match anywhere "
+        "in the value unless the pattern ends with $. Dates: DATE(col), "
+        "DATE_FORMAT(col, '%Y-%m'), YEAR(col), MONTH(col). "
+        "Quote identifiers with backticks."
+    ),
+    "postgresql": (
+        "Write PostgreSQL SQL. The operator ~ is a partial match: "
+        "col ~ '^[0-9]{5}' keeps values that start with five digits. "
+        "A full-string match uses col ~ '^[0-9]{5}$'. "
+        "Dates: col::date, date_trunc('month', col), to_char(col, 'YYYY-MM')."
+    ),
+}
+
+
+def _review_text(
+    sql: str,
+    rows: list[dict[str, Any]],
+    cols: list[str],
+    *,
+    warehouse: Path,
+    dialect: str,
+    mapped: Mapping[str, Any],
+) -> str:
+    preview = rows[:REVIEW_ROWS]
+    lines = [
+        "<review>",
+        "Check this result against the question, the rules, and the company documents.",
+        "If a filter dropped rows that should stay, repair the SQL and run it again.",
+        "Otherwise call return_answer. Every figure must be in these rows.",
+        f"sql: {sql}",
+        f"row_count: {len(rows)}",
+        f"columns: {', '.join(cols)}",
+        "rows: " + json.dumps(preview, default=str),
+    ]
+    share = _filter_share(sql, warehouse=warehouse, dialect=dialect, mapped=mapped)
+    if share is not None:
+        kept, total = share
+        lines.append(f"filter_kept: {kept} of {total} rows before the WHERE clause")
+        if total and kept / total <= DROP_SHARE:
+            lines.append(
+                "The filter dropped a large share of the rows. "
+                "Check that every dropped row should be dropped."
+            )
+    lines.append("</review>")
+    return "\n".join(lines)
+
+
+def _filter_share(
+    sql: str,
+    *,
+    warehouse: Path,
+    dialect: str,
+    mapped: Mapping[str, Any],
+) -> tuple[int, int] | None:
+    """Rows kept by WHERE, and rows of the same FROM without WHERE. None if unknown."""
+    try:
+        import sqlglot
+        from sqlglot import exp
+    except ImportError:
+        return None
+    read = dialect or "duckdb"
+    try:
+        tree = sqlglot.parse_one(sql, read=read)
+    except Exception:
+        return None
+    select = tree if isinstance(tree, exp.Select) else tree.find(exp.Select)
+    if select is None or select.args.get("where") is None:
+        return None
+
+    def counted(node: exp.Select) -> str:
+        copy = node.copy()
+        copy.set("expressions", [exp.alias_(exp.Count(this=exp.Star()), "n")])
+        copy.set("group", None)
+        copy.set("order", None)
+        copy.set("limit", None)
+        copy.set("having", None)
+        copy.set("distinct", None)
+        return copy.sql(dialect=read)
+
+    kept_rows, kept_err, _ = _run_rows(
+        counted(select), warehouse=warehouse, dialect=read, mapped=mapped
+    )
+    bare = select.copy()
+    bare.set("where", None)
+    total_rows, total_err, _ = _run_rows(
+        counted(bare), warehouse=warehouse, dialect=read, mapped=mapped
+    )
+    if kept_err or total_err or not kept_rows or not total_rows:
+        return None
+    try:
+        kept = int(next(iter(kept_rows[0].values())))
+        total = int(next(iter(total_rows[0].values())))
+    except (TypeError, ValueError, StopIteration):
+        return None
+    return kept, total
+
+
+def _provider_failure(exc: BaseException) -> bool:
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and (status == 400 or status >= 500):
+        return True
+    return type(exc).__name__ in {"OvCallError", "OvBusy"}
+
+
+def _provider_failed(
+    question: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+
+    env = build_abstain(
+        reason="provider_failed",
+        question=question,
+        stage="playbook",
+        answer_id=mint_id("ans"),
+        text="The model provider did not return a reply, so no figure was given.",
+        values=[],
+        rows=[],
+        sql_used=None,
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="provider_failed",
+    )
+    env["status"] = "provider_failed"
+    env["route"] = "provider_failed"
+    return _stamp(env)
+
+
 def _schema_from_map(mapped: Mapping[str, Any]) -> str:
     tables = mapped.get("tables") or {}
     lines: list[str] = []
@@ -484,10 +669,10 @@ def _tools() -> list[dict[str, Any]]:
         _tool(
             "run_sql",
             (
-                "Run one read-only SELECT on granted tables. Return exactly the "
-                "columns the question asks for. A check failure comes back as an "
-                "error to repair. Personal columns in the result are masked. "
-                "Aggregates are allowed."
+                "Run one read-only SELECT on granted tables, in the SQL dialect "
+                "named in the prefix. Return exactly the columns the question asks "
+                "for. A check failure comes back as an error to repair. Personal "
+                "columns in the result are masked. Aggregates are allowed."
             ),
             {"sql": {"type": "string", "description": "One read-only SELECT."}},
             ["sql"],
@@ -861,7 +1046,12 @@ def _run_rows(
         try:
             result = execute_space_sql(sql, catalog)
         except InplaceQueryError as exc:
-            return None, exc.code, []
+            detail = (exc.detail or exc.code).strip()
+            return None, f"{exc.code}: {detail}"[:400], []
+        except Exception as exc:
+            from dms_executor.plain_path import database_error
+
+            return None, database_error(exc, sql, dialect), []
         rows = [dict(row) for row in result.rows]
         return rows, None, [str(c) for c in result.columns]
     from dms_executor.plain_path import _execute

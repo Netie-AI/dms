@@ -8,7 +8,9 @@ prefix.
 
 Approved company rules from ``DMS_COMPANY_RULES`` join the same prefix, all of
 them up to the 24,000 character budget (PR 1164). Ranking runs only past that
-budget.
+budget. The Space's current company documents join the same prefix, within
+their own 24,000 character budget, so a definition the extractor did not turn
+into a rule is still in context.
 
 The playbook is context. It does not write the answer.
 """
@@ -27,6 +29,8 @@ FLAG = "DMS_PLAYBOOK_AGENT"
 DIR_ENV = "DMS_PLAYBOOK_DIR"
 #: Same budget PR 1164 uses for the company-rules block.
 RULES_CHARS = 24_000
+#: Company documents (SOPs, definitions) already attached to the Space.
+DOCS_CHARS = 24_000
 
 _SECTIONS = (
     "rules",
@@ -178,6 +182,9 @@ def load(
     book["rules_left_out"] = left
     book["schema_text"] = schema_text
     book["ontology_text"] = ontology_text
+    docs, docs_left = space_documents(space_id)
+    book["documents"] = docs
+    book["documents_left_out"] = docs_left
     if path is not None:
         book["path"] = str(path)
     return book
@@ -201,6 +208,12 @@ def render(book: Mapping[str, Any]) -> str:
         _list_block("date_formats", book.get("date_formats") or [], ("table", "column", "format"))
     )
     parts.append(_examples_block(book.get("examples") or []))
+    parts.append(
+        _documents_block(
+            book.get("documents") or [],
+            left_out=int(book.get("documents_left_out") or 0),
+        )
+    )
     schema = str(book.get("schema_text") or "").strip()
     if schema:
         parts.append("<schema>\n" + _xml(schema) + "\n</schema>")
@@ -209,6 +222,77 @@ def render(book: Mapping[str, Any]) -> str:
         parts.append("<ontology>\n" + _xml(onto) + "\n</ontology>")
     parts.append("</playbook>")
     return "\n".join(parts)
+
+
+def space_documents(space_id: str | None) -> tuple[list[dict[str, str]], int]:
+    """Passages from the Space's current company documents, within ``DOCS_CHARS``.
+
+    These are the SOPs and definitions a steward attached. Approved rules are a
+    subset. The prefix carries the documents so a sentence the extractor did
+    not turn into a rule is still in context. Eval questions are never read.
+    """
+    if not space_id:
+        return [], 0
+    try:
+        from dms_executor import company_rules
+    except ImportError:
+        return [], 0
+    if not company_rules.enabled():
+        return [], 0
+    try:
+        rows = _document_passages(space_id)
+    except Exception:
+        return [], 0
+    packed: list[dict[str, str]] = []
+    used = 0
+    left = 0
+    for row in rows:
+        text = str(row.get("text") or "").strip()
+        if not text:
+            continue
+        if used + len(text) > DOCS_CHARS and packed:
+            left += 1
+            continue
+        packed.append({"file": str(row.get("file") or ""), "text": text})
+        used += len(text)
+    return packed, left
+
+
+def _document_passages(space_id: str) -> list[dict[str, str]]:
+    from dms_executor import company_rules
+
+    sid = company_rules._space(space_id)
+
+    def run(con: Any) -> list[Any]:
+        return con.execute(
+            f"""
+            SELECT d.filename, p.idx, p.text
+            FROM {company_rules._DOCS} d
+            JOIN {company_rules._PASSAGES} p ON p.doc_id = d.doc_id
+            WHERE d.space_id = ? AND d.replaced_by IS NULL
+            ORDER BY d.filename, p.idx
+            """,
+            [sid],
+        ).fetchall()
+
+    raw = company_rules._read(company_rules._db(None), run, missing=[])
+    out: list[dict[str, str]] = []
+    for filename, _idx, text in raw:
+        masked = company_rules.masked(str(text or ""))
+        if masked.strip():
+            out.append({"file": str(filename or ""), "text": masked})
+    return out
+
+
+def _documents_block(docs: Sequence[Mapping[str, Any]], *, left_out: int) -> str:
+    lines = ["<documents>"]
+    for doc in docs:
+        name = _xml_attr(str(doc.get("file") or ""))
+        lines.append(f'  <passage file="{name}">{_xml(str(doc.get("text") or ""))}</passage>')
+    if left_out:
+        lines.append(f"  <left_out>{left_out} passages were not sent.</left_out>")
+    lines.append("</documents>")
+    return "\n".join(lines)
 
 
 def lookup_rule(book: Mapping[str, Any], query: str) -> list[dict[str, Any]]:

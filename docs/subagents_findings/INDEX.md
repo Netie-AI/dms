@@ -11,7 +11,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
-| 2026-12-31 | playbook-agent-01 | DMS_PLAYBOOK_AGENT, playbook, execute_space_sql, in-place, cache_control, company_rules, model pin, strict | Default-off agent loop answers from a per-Space playbook. NL-185: warehouse-only schema hid in-place tables. Fix reads the Space catalog. Flag off unchanged. Live remeasure not run. Not PASS. | `2026-12-31_playbook-agent-01.md` |
+| 2026-12-31 | playbook-agent-01 | DMS_PLAYBOOK_AGENT, playbook, dialect, self-review, company documents, provider_failed, execute_space_sql | Default-off agent loop answers from a per-Space playbook. Prefix names the SQL dialect and Space documents. One review turn before the answer. Provider failures are status provider_failed. Flag off unchanged. Live remeasure not run. Not PASS. | `2026-12-31_playbook-agent-01.md` |
 
 | 2026-12-27 | oidc-guest-demo | OIDC, PKCE, DMS_SSO, Google, Entra, Okta, guest demo, HttpOnly, trycloudflare | Providers discovery, PKCE S256, env or OpenVault secrets, session cookies, opt-in guest demo pinned to one Space. Not PASS. | `2026-12-27_oidc-guest-demo.md` |
 | 2026-12-27 | studio-onboarding-tour | studio, onboarding, pipeline intro, spotlight tour, localStorage, prefers-reduced-motion | Studio first-run walkthrough preview (connect -> schema -> ask -> export) plus spotlight tour on real anchors. Live Space line only. Replay from Guide. UI only. | `2026-12-27_studio-onboarding-tour.md` |

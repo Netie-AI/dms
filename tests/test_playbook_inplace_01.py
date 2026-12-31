@@ -94,7 +94,9 @@ def test_inplace_space_tables_are_visible_and_answer(
     assert reg.status_code == 201, reg.text
 
     sql = "SELECT COUNT(*) AS n FROM mill_db.orders WHERE status = 'shipped'"
-    chat = Script([_call("run_sql", {"sql": sql})])
+    chat = Script(
+        [_call("run_sql", {"sql": sql}), _call("return_answer", {"text": "2"})]
+    )
     env = take_playbook(
         "How many orders have shipped?",
         warehouse=rig.lake,

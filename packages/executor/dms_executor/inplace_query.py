@@ -2291,17 +2291,54 @@ def _rewrite_for_single_source(
     dialect: str,
 ) -> tuple[str, list[str]]:
     touched: list[str] = []
+    aliases_kept: set[str] = set()
+    qual_to_shown: dict[str, str] = {}
 
-    def _swap(node: exp.Expression) -> exp.Expression:
-        if not isinstance(node, exp.Table):
-            return node
+    def _info_for(node: exp.Table) -> dict[str, Any] | None:
         key = f"{node.db}.{node.name}".strip(".").casefold() if node.db else node.name.casefold()
         info = source_tables.get(key)
         if info is None and not node.db:
-            for k, cand in source_tables.items():
+            for cand in source_tables.values():
                 if cand["bare_name"].casefold() == key:
-                    info = cand
-                    break
+                    return cand
+        return info
+
+    # Table rewrite drops the catalog qualifier. A column written as
+    # schema.table.column must follow the name the rewritten table answers to.
+    for node in sub_tree.find_all(exp.Table):
+        info = _info_for(node)
+        if info is None:
+            continue
+        if node.alias:
+            aliases_kept.add(str(node.alias).casefold())
+        sch = str(info["remote_schema"])
+        tbl = str(info["remote_table"])
+        alias = node.alias or node.name
+        shown = alias if (sch and sch.lower() != "main") or alias != tbl else tbl
+        if node.db:
+            qual_to_shown[f"{node.db}.{node.name}".casefold()] = str(shown)
+        qual_to_shown[node.name.casefold()] = str(shown)
+        bare = str(info.get("bare_name") or "")
+        if bare:
+            qual_to_shown[bare.casefold()] = str(shown)
+
+    def _swap(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Column) and node.table:
+            table = str(node.table).casefold()
+            if table in aliases_kept:
+                return node
+            key = f"{node.db}.{node.table}".casefold() if node.db else table
+            shown = qual_to_shown.get(key)
+            if shown is None:
+                return node
+            rewritten_col = node.copy()
+            rewritten_col.set("table", exp.to_identifier(shown))
+            rewritten_col.set("db", None)
+            rewritten_col.set("catalog", None)
+            return rewritten_col
+        if not isinstance(node, exp.Table):
+            return node
+        info = _info_for(node)
         if info is None:
             return node
         if info["name"] not in touched:
