@@ -50,6 +50,7 @@ IDs are never reused. Full law: `D:\Netie\Internal\Rules\DOCUMENT_SYSTEM.md`.
 **Repo:** `netie/dms` (private). Consumer app. Not the Cortex engine.
 
 Read this before any edit. Violations fail CI via `.importlinter` and `tests/invariants/`.
+Session recall: every session reads the last checkpoint on [dms#679](https://github.com/Netie-AI/dms/issues/679) and leaves a new one; the rule is [handoff/RULES.md](handoff/RULES.md).
 
 
 ## Who is who
