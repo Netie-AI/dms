@@ -1,17 +1,11 @@
-import type { BadgeKind, ConfidenceLabel } from "@/lib/types";
-import { BADGE_COPY, type BadgeTone } from "@/lib/badgeCopy";
+import type { BadgeKind } from "@/lib/types";
+import { BADGE_COPY, type AnswerStatus, type BadgeTone } from "@/lib/badgeCopy";
 
 export function Badge({ kind }: { kind: BadgeKind }) {
   const { label, tone } = BADGE_COPY[kind];
-  const color =
-    tone === "ok"
-      ? "text-[var(--color-badge-ok)] bg-[var(--color-accent-soft)]"
-      : tone === "warn"
-        ? "text-[var(--color-badge-warn)] bg-[var(--color-warn-soft)]"
-        : "text-[var(--color-badge-mute)] bg-[var(--color-paper-2)]";
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium tracking-wide ${color}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium tracking-wide ${chipClass(tone)}`}
     >
       <span aria-hidden className="h-1.5 w-1.5 rounded-sm bg-current" />
       {label}
@@ -19,41 +13,30 @@ export function Badge({ kind }: { kind: BadgeKind }) {
   );
 }
 
-const CONFIDENCE_COPY: Record<ConfidenceLabel, { label: string; tone: BadgeTone }> = {
-  verified: { label: "verified", tone: "ok" },
-  checked: { label: "checked", tone: "warn" },
-  unsure: { label: "unsure", tone: "mute" },
-};
-
 /**
- * Small Studio / Chat chip for the calibration label. No em dash.
- * The hover shows the measured count behind the label, never a set number.
+ * The one chip an answer may show. Pass `answerStatus(...)` so serving and
+ * calibration are already combined; a second chip cannot be typed next to it.
  */
-export function ConfidenceBadge({
-  label,
-  measured,
-}: {
-  label: ConfidenceLabel;
-  measured?: string | null;
-}) {
-  const { label: text, tone } = CONFIDENCE_COPY[label];
-  const title = measured ? `${text}: measured ${measured} correct` : `${text}: not measured yet`;
-  const color =
-    tone === "ok"
-      ? "text-[var(--color-badge-ok)] bg-[var(--color-accent-soft)]"
-      : tone === "warn"
-        ? "text-[var(--color-badge-warn)] bg-[var(--color-warn-soft)]"
-        : "text-[var(--color-badge-mute)] bg-[var(--color-paper-2)]";
+export function VerificationBadge({ status }: { status: AnswerStatus }) {
+  const title = status.measured
+    ? `${status.label}: measured ${status.measured} correct`
+    : status.label;
   return (
     <span
-      data-testid="confidence-badge"
-      data-confidence={label}
-      data-measured={measured ?? ""}
+      data-testid="verification-badge"
       title={title}
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium tracking-wide ${color}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium tracking-wide ${chipClass(status.tone)}`}
     >
       <span aria-hidden className="h-1.5 w-1.5 rounded-sm bg-current" />
-      {text}
+      {status.label}
     </span>
   );
+}
+
+function chipClass(tone: BadgeTone): string {
+  return tone === "ok"
+    ? "text-[var(--color-badge-ok)] bg-[var(--color-accent-soft)]"
+    : tone === "warn"
+      ? "text-[var(--color-badge-warn)] bg-[var(--color-warn-soft)]"
+      : "text-[var(--color-badge-mute)] bg-[var(--color-paper-2)]";
 }

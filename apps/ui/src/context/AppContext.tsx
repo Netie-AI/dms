@@ -13,6 +13,8 @@ import {
   fetchFeatures,
   fetchHealth,
   fetchLibrarySources,
+  fetchLibraryTree,
+  fetchSpaceOntology,
   fetchSpaces,
   postAsk,
   type SpacesListBody,
@@ -22,6 +24,11 @@ import { publishFeatures } from "@/lib/features";
 import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages";
 import { sourcesForPanel } from "@/lib/sourcePanel";
 import { FIXTURE_SPACES, starterQuestions } from "@/lib/fixtures";
+import {
+  objectsFromOntology,
+  objectsFromTree,
+  type SchemaObject,
+} from "@/lib/schemaQuestions";
 import { storedProductMode, type ProductMode } from "@/lib/productMode";
 import { scopedSources } from "@/lib/scopeChipLabel";
 import {
@@ -154,6 +161,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   spacesAdoptedRef.current = spacesAdopted;
   // Last settled /library/sources count per Space. Null means the fetch has not landed.
   const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
+  const [schemaObjects, setSchemaObjects] = useState<SchemaObject[]>([]);
   const [activeSpaceId, setActiveSpaceIdState] = useState<string | null>(FIXTURE_SPACES[0].id);
   const [role, setRole] = useState<AppRole>("steward");
   const [selectedValueId, setSelectedValueId] = useState<string | null>(null);
@@ -377,6 +385,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => ctrl.abort();
   }, [activeSpaceId]);
 
+  useEffect(() => {
+    if (!activeSpaceId) {
+      setSchemaObjects([]);
+      return;
+    }
+    const spaceId = activeSpaceId;
+    const ctrl = new AbortController();
+    const loadTree = () =>
+      fetchLibraryTree(spaceId, ctrl.signal).then((tree) => {
+        if (!ctrl.signal.aborted) setSchemaObjects(objectsFromTree(tree));
+      });
+    void fetchSpaceOntology(spaceId, ctrl.signal)
+      .then((body) => {
+        if (ctrl.signal.aborted) return;
+        const fromOnto = objectsFromOntology(body);
+        if (fromOnto.length) {
+          setSchemaObjects(fromOnto);
+          return;
+        }
+        return loadTree();
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted) return;
+        return loadTree().catch(() => {
+          if (!ctrl.signal.aborted) setSchemaObjects([]);
+        });
+      });
+    return () => ctrl.abort();
+  }, [activeSpaceId]);
+
   const scopedSourceCount =
     activeSpaceId == null
       ? null
@@ -391,8 +429,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [messages]);
 
   const suggestions = useMemo(
-    () => starterQuestions(activeSpaceId, latestAnswer?.suggestions),
-    [activeSpaceId, latestAnswer],
+    () => starterQuestions(activeSpaceId, latestAnswer?.suggestions, schemaObjects),
+    [activeSpaceId, latestAnswer, schemaObjects],
   );
 
   const selectValue = useCallback(

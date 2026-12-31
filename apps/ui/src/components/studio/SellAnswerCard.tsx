@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ConfidenceBadge } from "@/components/Badge";
+import { VerificationBadge } from "@/components/Badge";
+import { answerStatus } from "@/lib/badgeCopy";
 import { SimpleChart } from "@/components/SimpleChart";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { ClarifyCard } from "./ClarifyCard";
@@ -47,14 +48,9 @@ export function SellAnswerCard({ envelope, busy, error, onPick }: Props) {
 
   return (
     <div data-testid="sell-answer" className="answer-landed mt-3">
-      {envelope.confidence?.label ? (
-        <div className="mb-2">
-          <ConfidenceBadge
-            label={envelope.confidence.label}
-            measured={envelope.confidence.measured}
-          />
-        </div>
-      ) : null}
+      <div className="mb-2">
+        <VerificationBadge status={answerStatus(envelope.badge, envelope.confidence)} />
+      </div>
       <p data-testid="sell-answer-text" className="whitespace-pre-wrap text-sm text-[var(--color-ink)]">
         {envelope.text}
       </p>

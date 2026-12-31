@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Badge, ConfidenceBadge } from "@/components/Badge";
+import { VerificationBadge } from "@/components/Badge";
+import { answerStatus } from "@/lib/badgeCopy";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
@@ -88,7 +89,7 @@ const LAYER_COPY: Record<BadgeKind, { headline: string; detail: string }> = {
       "The query passed validation but the result is out of line with history. Verify against the sources before acting on it.",
   },
   AI_SQL_RAN: {
-    headline: "The model wrote this SQL. It ran. It was not checked.",
+    headline: "The model wrote this query. It ran. It was not reviewed.",
     detail:
       "This is the plain path. The query ran on granted tables and the figures are in the rows. Cortex did not validate it, so read the rows before acting on it.",
   },
@@ -527,14 +528,8 @@ export function AnswerMessage({
       title="What does this badge mean?"
       className="inline-flex cursor-pointer items-center"
     >
-      <Badge kind={envelope.badge} />
+      <VerificationBadge status={answerStatus(envelope.badge, envelope.confidence)} />
     </button>
-    {envelope.confidence?.label ? (
-      <ConfidenceBadge
-        label={envelope.confidence.label}
-        measured={envelope.confidence.measured}
-      />
-    ) : null}
     {(envelope.demo_fallback_used || envelope.ask_mode === "demo") && (
       <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warn)]">
         {envelope.demo_fallback_used ? "fallback → demo" : "demo"}

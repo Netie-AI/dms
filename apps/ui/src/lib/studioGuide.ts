@@ -1,6 +1,7 @@
 /** Studio onboarding: pipeline intro + spotlight tour. UI only. No ask-path. */
 
 export const INTRO_KEY = "dms-studio-intro-dismissed";
+export const ASK_KEY = "dms-try-ask-dismissed";
 
 export type GuideAction = "intro" | "tour" | "dismiss";
 
