@@ -354,6 +354,7 @@ from dms_executor.space_ontology import (
     check_sql_against_space,
     derive_and_store,
     derive_upload_catalog,
+    lake_alias_list_reason,
     load_space_ontology,
     ontology_store,
     set_ontology_store,
@@ -3577,6 +3578,12 @@ class Executor:
         )
         if gap or why:
             return abstain(gap or why or "ungranted")
+        # JOIN-ALIAS-LIST-01: a Yes does not prove which columns a renamed list compares.
+        renamed = lake_alias_list_reason(
+            sql, self._warehouse, grantable, self.dialect or SERVING_DIALECT
+        )
+        if renamed:
+            return abstain(renamed)
         # TOTAL-GUARD-01 (dms#531): a Yes is not a proof either. Held SQL meets
         # the same class rule as generated SQL before it runs.
         repeat_why = repeated_input_reason(

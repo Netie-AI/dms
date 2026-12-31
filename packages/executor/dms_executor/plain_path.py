@@ -3084,7 +3084,12 @@ def _evaluate_join_and_union(
     from sqlglot import exp
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
-    from dms_executor.space_ontology import _in_query, _times_outer_count
+    from dms_executor.space_ontology import (
+        _in_query,
+        _times_outer_count,
+        catalog_columns,
+        column_alias_list_reason,
+    )
     from dms_executor.sql_loop import align_star_union_sql
     from dms_executor.sql_parse import parse_one_cached
     from dms_executor.total_guard import one_row_select
@@ -3100,6 +3105,13 @@ def _evaluate_join_and_union(
     raw_tables = mapped.get("tables")
     tables: Mapping[str, Any] = raw_tables if isinstance(raw_tables, Mapping) else {}
     plausible = list(mapped.get("plausible_links") or [])
+
+    # JOIN-ALIAS-LIST-01: before the one-table return below. The key checks do not read a
+    # scalar subquery, a UNION ALL or a table joined to its own top row.
+    if space_id:
+        renamed = column_alias_list_reason(tree, read_dialect, catalog_columns(tables))
+        if renamed:
+            return renamed, []
 
     def _canon_table(tbl: exp.Table) -> str | None:
         parts = [p for p in (tbl.db, tbl.name) if p]
