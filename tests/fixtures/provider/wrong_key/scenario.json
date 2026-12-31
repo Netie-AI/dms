@@ -1,0 +1,12 @@
+{
+  "scenario": "wrong_key",
+  "label": "SIMULATED",
+  "checked_against": null,
+  "description": "Anthropic rejects an invalid x-api-key: 401 authentication_error.",
+  "calls": 1,
+  "source": "Provider/User/Recorder simulation 2026-12-04; Provider = Sonnet subagent that saw only the requests",
+  "notes": [
+    "Replay: the mock's own key gate answers 401 before any fixture; the fixture documents Anthropic's own 401 body.",
+    "claude-cli 2026-12-04: DMS showed the same abstention on the shim's 401. The shim writes its own 401, so Anthropic's real 401 wording is still unchecked."
+  ]
+}

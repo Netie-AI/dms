@@ -1,0 +1,137 @@
+{
+ "method": "POST",
+ "path": "/v1/messages",
+ "headers": {
+  "x-api-key": "<TEST_KEY>",
+  "anthropic-version": "2023-06-01",
+  "content-type": "application/json"
+ },
+ "body": {
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 4096,
+  "messages": [
+   {
+    "role": "user",
+    "content": "QUESTION: How many warehouses are in Sabah?"
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "text",
+      "text": "I'll check the locations table first."
+     },
+     {
+      "type": "tool_use",
+      "id": "toolu_01Xy7Za9Bc3DeFg5HiJk2LmN",
+      "name": "describe_table",
+      "input": {
+       "table": "locations"
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01Xy7Za9Bc3DeFg5HiJk2LmN",
+      "content": "{\"table\": \"locations\", \"columns\": [{\"name\": \"location_id\", \"type\": \"VARCHAR\"}, {\"name\": \"location_code\", \"type\": \"VARCHAR\"}, {\"name\": \"location_name\", \"type\": \"VARCHAR\"}, {\"name\": \"city\", \"type\": \"VARCHAR\"}, {\"name\": \"state\", \"type\": \"VARCHAR\"}, {\"name\": \"latitude\", \"type\": \"DOUBLE\"}, {\"name\": \"longitude\", \"type\": \"DOUBLE\"}, {\"name\": \"capacity_kg\", \"type\": \"BIGINT\"}, {\"name\": \"current_load_kg\", \"type\": \"BIGINT\"}, {\"name\": \"cctv_camera_id\", \"type\": \"VARCHAR\"}, {\"name\": \"is_cold_storage\", \"type\": \"BOOLEAN\"}, {\"name\": \"manager_name\", \"type\": \"VARCHAR\"}]}"
+     }
+    ]
+   },
+   {
+    "role": "assistant",
+    "content": [
+     {
+      "type": "tool_use",
+      "id": "toolu_01Jk4LmNp7QrSt9UvWx2YzAb",
+      "name": "run_sql",
+      "input": {
+       "sql": "SELECT COUNT(*) AS warehouse_count FROM locations WHERE state = 'Sabah'"
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "tool_result",
+      "tool_use_id": "toolu_01Jk4LmNp7QrSt9UvWx2YzAb",
+      "content": "{\"columns\": [\"warehouse_count\"], \"rows\": [{\"warehouse_count\": 2}], \"truncated\": false}"
+     }
+    ]
+   }
+  ],
+  "system": [
+   {
+    "type": "text",
+    "text": "You answer the user's question about the warehouse database by calling the tools. Use describe_table and run_sql as needed, then answer in one sentence with the number from the rows."
+   }
+  ],
+  "tools": [
+   {
+    "name": "list_tables",
+    "description": "List the tables this Space has granted. Call this when you need the table names and nothing else. It does not return columns, rows, or tables that are not granted.",
+    "input_schema": {
+     "type": "object",
+     "properties": {},
+     "additionalProperties": false
+    }
+   },
+   {
+    "name": "describe_table",
+    "description": "Describe one granted table: column names, types, primary keys and foreign keys. Use it before writing SQL when the schema block does not show the column you need. It does not return rows. A table that is not granted comes back as an error.",
+    "input_schema": {
+     "type": "object",
+     "properties": {
+      "table": {
+       "type": "string",
+       "description": "Granted table name."
+      }
+     },
+     "additionalProperties": false,
+     "required": [
+      "table"
+     ]
+    }
+   },
+   {
+    "name": "sample_rows",
+    "description": "Return up to 3 rows from one granted table so you can see how values are stored. Personal values are mask tokens. Do not use the sample as the answer. A table that is not granted is an error.",
+    "input_schema": {
+     "type": "object",
+     "properties": {
+      "table": {
+       "type": "string",
+       "description": "Granted table name."
+      }
+     },
+     "additionalProperties": false,
+     "required": [
+      "table"
+     ]
+    }
+   },
+   {
+    "name": "run_sql",
+    "description": "Run one read-only SELECT on granted tables. Select only the columns the question asks for. The harness returns the rows or the database error. It will not run a second statement, a write, or an ungranted table. The result is capped and timed out by the harness.",
+    "input_schema": {
+     "type": "object",
+     "properties": {
+      "sql": {
+       "type": "string",
+       "description": "One read-only SELECT."
+      }
+     },
+     "additionalProperties": false,
+     "required": [
+      "sql"
+     ]
+    }
+   }
+  ]
+ }
+}

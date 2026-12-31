@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CaHq7Zk3Vn8Xp2LdTe9Ry"
+  },
+  "body": {
+    "id": "msg_01Qw8Zt3KfXn2Lp7VbYd4RcE",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "```sql\nSELECT COUNT(*) AS warehouse_count\nFROM locations\nWHERE state = 'Sabah';\n```"
+      }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 2214,
+      "output_tokens": 34
+    }
+  }
+}

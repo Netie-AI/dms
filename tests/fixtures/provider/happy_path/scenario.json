@@ -1,0 +1,11 @@
+{
+  "scenario": "happy_path",
+  "label": "SIMULATED",
+  "checked_against": null,
+  "description": "Plain non-stream Messages call, text reply, stop_reason end_turn.",
+  "calls": 1,
+  "source": "Provider/User/Recorder simulation 2026-12-04; Provider = Sonnet subagent that saw only the requests",
+  "notes": [
+    "claude-cli 2026-12-04: a real model (plan login) returned the same SQL, SELECT COUNT(*) AS warehouse_count FROM locations WHERE state = 'Sabah', and the same figure (2). The content is checked. The wire envelope is not: the shim builds it, so the label stays SIMULATED."
+  ]
+}

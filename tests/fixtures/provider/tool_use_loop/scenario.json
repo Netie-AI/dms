@@ -1,0 +1,12 @@
+{
+  "scenario": "tool_use_loop",
+  "label": "SIMULATED",
+  "checked_against": null,
+  "description": "Three-turn tool loop: tool_use, tool_use, then end_turn; each next request answers the tool_use ids with tool_result.",
+  "calls": 3,
+  "source": "Provider/User/Recorder simulation 2026-12-04; Provider = Sonnet subagent that saw only the requests",
+  "notes": [
+    "Request 01 has one user message, 02 has 3, 03 has 5; tool_use ids are answered by tool_result in the next request.",
+    "claude-cli 2026-12-04: a live loop with real tool execution took 4 turns (3 tool_use, then end_turn) where this fixture has 3 (turn 1 is text plus tool_use). The final figure (2) matches. The turn count is model behaviour, not wire format."
+  ]
+}

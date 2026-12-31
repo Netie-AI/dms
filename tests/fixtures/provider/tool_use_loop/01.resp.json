@@ -1,0 +1,33 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CaHq7t1Lm4Np7Qr0St3Uv"
+  },
+  "body": {
+    "id": "msg_01Ac5De8FgHj2KmNp4QrSt7V",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "I'll check the locations table first."
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01Xy7Za9Bc3DeFg5HiJk2LmN",
+        "name": "describe_table",
+        "input": {
+          "table": "locations"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 812,
+      "output_tokens": 67
+    }
+  }
+}
