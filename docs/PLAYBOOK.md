@@ -59,7 +59,7 @@ Do not put scored-pack questions, held-out eval questions, or gold SQL from a be
 
 ## How the agent uses it
 
-The prefix is marked `cache_control: ephemeral` so a later call on the same Space can reuse it. Tools: `list_tables`, `describe_table`, `sample_values`, `run_sql`, `lookup_rule`, `lookup_example`, `ask_person`, `return_answer`.
+The prefix is marked `cache_control: ephemeral` so a later call on the same Space can reuse it. Schema and samples come from the Space catalog, including in-place sources. SQL runs through `execute_space_sql`. Tools: `list_tables`, `describe_table`, `sample_values`, `run_sql`, `lookup_rule`, `lookup_example`, `ask_person`, `return_answer`. Once a query returns rows that pass the checks, the loop stops.
 
 A failed check (read-only SQL, grant, unverified join, join fan-out, currency unit, personal data, figure not in the rows) comes back as a tool error. The agent repairs the SQL or asks one specific question. A second SQL runs only after a failed check or when two results disagree. Personal data is masked or aggregated. An aggregate is not refused because the question names a person.
 

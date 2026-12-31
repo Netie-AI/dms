@@ -262,23 +262,11 @@ def test_unverified_join_is_a_repair_error(mill: Path, monkeypatch: pytest.Monke
     assert float(next(iter(env["rows"][0].values()))) == 135.5
 
 
-def test_second_sql_only_after_a_failed_check(mill: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_loop_end_without_rows_is_an_abstain_not_none(
+    mill: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("DMS_PLAYBOOK_AGENT", "1")
-    first = "SELECT COUNT(*) AS n FROM orders WHERE status = 'shipped'"
-    second = "SELECT COUNT(*) AS n FROM orders"
-
-    def blocked(messages: list[dict[str, Any]]) -> dict[str, Any]:
-        tool = messages[-1]
-        assert "extra_sql" in str(tool.get("content"))
-        return _call("return_answer", {"text": "2"})
-
-    chat = Script(
-        [
-            _call("run_sql", {"sql": first}),
-            _call("run_sql", {"sql": second}),
-            blocked,
-        ]
-    )
+    chat = Script([{"choices": [{"message": {"content": ""}}]}])
     env = take_playbook(
         "How many orders have shipped?",
         warehouse=mill,
@@ -289,4 +277,28 @@ def test_second_sql_only_after_a_failed_check(mill: Path, monkeypatch: pytest.Mo
         chat=chat,
     )
     assert env is not None
-    assert env["rows"][0]["n"] == 2
+    assert env["abstained"] is True
+    assert env["playbook_agent"] is True
+    assert env["plan_origin"] == "playbook_agent"
+
+
+def test_model_calls_counts_each_loop_turn(mill: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cortex_client.compute import begin_answer_model_calls
+
+    monkeypatch.setenv("DMS_PLAYBOOK_AGENT", "1")
+    begin_answer_model_calls()
+    sql = "SELECT COUNT(*) AS n FROM orders WHERE status = 'shipped'"
+    chat = Script([_call("run_sql", {"sql": sql})])
+    env = take_playbook(
+        "How many orders have shipped?",
+        warehouse=mill,
+        grantable={"customers", "orders", "order_lines", "staff"},
+        dialect="sqlite",
+        space_id="millbrook",
+        session_id="s",
+        chat=chat,
+    )
+    assert env is not None
+    assert env["abstained"] is False
+    assert env["model_calls"] == 1
+    assert env["plan_origin"] == "playbook_agent"

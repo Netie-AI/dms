@@ -5,12 +5,15 @@ without opening the database or calling a model, and the live ask path is
 unchanged.
 
 On, one agent loop answers from the Space playbook. The model gets the
-question plus a cached system prefix (playbook, schema, ontology) and tools
-to list tables, describe a table, sample values, run read-only SQL, and look
-up a rule or an example. Checks that used to refuse (fan-out, join, personal
-data, mixed units) come back as tool errors so the model can repair the SQL
-or ask one specific question. Extra SQL runs only after a failed check or
-when two results disagree.
+question plus a cached system prefix (playbook, schema with samples,
+ontology) and tools to list tables, describe a table, sample values, run
+read-only SQL, and look up a rule or an example. Schema comes from the Space
+catalog (in-place sources plus granted lake tables). SQL and samples run
+through ``execute_space_sql``. Checks that used to refuse (fan-out, join,
+personal data, mixed units) come back as tool errors so the model can repair
+the SQL or ask one specific question. Extra SQL runs only after a failed
+check or when two results disagree. Once a query returns rows that pass the
+checks, the loop stops.
 
 The model writes the SQL and the answer. This module is the harness.
 """
@@ -47,11 +50,14 @@ def take_playbook(
     session_id: str | None,
     chat: Chat | None = None,
     ontology_items: list[Mapping[str, Any]] | None = None,
+    asker: str | None = None,
+    secret_resolver: Callable[[str], tuple[str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """The ask envelope when the flag is on. None when it is off, so the old path runs.
 
-    Off does not open the database. On returns None when there is no warehouse
-    or no model, so a deployment without a model still reaches the old path.
+    Off does not open the database. On returns None only when there is no
+    warehouse or no model, so a deployment without a model still reaches the
+    old path. Once the loop starts, every outcome is a playbook envelope.
     """
     if not enabled():
         return None
@@ -67,10 +73,18 @@ def take_playbook(
             session_id=session_id,
             chat=chat,
             ontology_items=ontology_items,
+            asker=asker,
+            secret_resolver=secret_resolver,
         )
     except Exception:
         logger.exception("playbook_agent_failed")
-        return None
+        return _abstain(
+            question,
+            "model_cannot",
+            "The data this Space can read does not answer this question.",
+            space_id=space_id,
+            session_id=session_id,
+        )
 
 
 def run_playbook(
@@ -83,15 +97,17 @@ def run_playbook(
     session_id: str | None,
     chat: Chat | None = None,
     ontology_items: list[Mapping[str, Any]] | None = None,
+    asker: str | None = None,
+    secret_resolver: Callable[[str], tuple[str, str]] | None = None,
 ) -> dict[str, Any] | None:
-    from dms_executor.plain_path import schema_map
-
-    mapped = schema_map(
+    mapped = _mapped_for_space(
         warehouse,
         grantable,
         dialect=dialect,
         space_id=space_id,
         ontology_items=ontology_items,
+        asker=asker,
+        secret_resolver=secret_resolver,
     )
     schema_text = _schema_from_map(mapped)
     book = load(
@@ -126,7 +142,14 @@ def run_playbook(
             reply = caller(messages)
         except Exception:
             logger.exception("playbook_model_failed")
-            return None
+            return _abstain(
+                question,
+                "model_cannot",
+                "The data this Space can read does not answer this question.",
+                space_id=space_id,
+                session_id=session_id,
+            )
+        _note_call(reply)
         calls = _tool_calls(reply)
         if not calls:
             text = _text_of(reply).strip()
@@ -262,6 +285,15 @@ def run_playbook(
                 messages.append(_tool_result(call, {"error": f"unknown_tool:{name}"}, True))
         if stop:
             break
+        if last_rows and not ask_text:
+            return _served(
+                question,
+                text=_rows_sentence(last_rows, last_cols),
+                sql=last_sql,
+                rows=last_rows,
+                space_id=space_id,
+                session_id=session_id,
+            )
 
     if last_rows and not ask_text:
         return _served(
@@ -274,7 +306,13 @@ def run_playbook(
         )
     if ask_text:
         return _ask_back(question, ask_text, space_id=space_id, session_id=session_id)
-    return None
+    return _abstain(
+        question,
+        "model_cannot",
+        "The data this Space can read does not answer this question.",
+        space_id=space_id,
+        session_id=session_id,
+    )
 
 
 def _model_configured() -> bool:
@@ -309,6 +347,57 @@ def _system_message(prefix: str) -> dict[str, Any]:
     }
 
 
+def _mapped_for_space(
+    warehouse: Path,
+    grantable: set[str],
+    *,
+    dialect: str | None,
+    space_id: str | None,
+    ontology_items: list[Mapping[str, Any]] | None,
+    asker: str | None,
+    secret_resolver: Callable[[str], tuple[str, str]] | None,
+) -> dict[str, Any]:
+    """Space catalog when it has tables. Else the warehouse map (mill / sqlite tests)."""
+    if space_id:
+        try:
+            from dms_executor.inplace_query import build_space_catalog
+            from dms_executor.plain_path import _ontology_text
+
+            catalog = build_space_catalog(
+                space_id=space_id,
+                warehouse=warehouse,
+                lake_grantable={str(g).casefold() for g in grantable if str(g).strip()},
+                caller_person_id=asker,
+                secret_resolver=secret_resolver,
+            )
+            tables = {
+                key: info
+                for key, info in (catalog.get("tables") or {}).items()
+                if isinstance(info, Mapping) and info.get("kind") != "people_map"
+            }
+            if tables:
+                names = [str(info.get("name") or key) for key, info in tables.items()]
+                return {
+                    "tables": tables,
+                    "plausible_links": list(catalog.get("plausible_links") or []),
+                    "dialect": "duckdb",
+                    "path": warehouse,
+                    "onto_text": _ontology_text(space_id, names, ontology_items),
+                    "catalog": catalog,
+                }
+        except Exception:
+            logger.exception("playbook_catalog_failed")
+    from dms_executor.plain_path import schema_map
+
+    return schema_map(
+        warehouse,
+        grantable,
+        dialect=dialect,
+        space_id=space_id,
+        ontology_items=ontology_items,
+    )
+
+
 def _schema_from_map(mapped: Mapping[str, Any]) -> str:
     tables = mapped.get("tables") or {}
     lines: list[str] = []
@@ -319,15 +408,44 @@ def _schema_from_map(mapped: Mapping[str, Any]) -> str:
             continue
         name = str(info.get("name") or "")
         cols = info.get("columns") or []
+        samples = info.get("samples") if isinstance(info.get("samples"), Mapping) else {}
         bits = []
         for col in cols:
-            if isinstance(col, Mapping):
-                bits.append(f"{col.get('name')}:{col.get('type')}")
+            if not isinstance(col, Mapping):
+                continue
+            shown = ""
+            raw = samples.get(str(col.get("name") or "")) if samples else None
+            if isinstance(raw, list) and raw:
+                vals = [_mask_value(str(col.get("name") or ""), v) for v in raw[:SAMPLE_N]]
+                shown = " samples: " + ", ".join(str(v) for v in vals)
+            bits.append(f"{col.get('name')}:{col.get('type')}{shown}")
         lines.append(f"{name} ({', '.join(bits)})")
         for fk in info.get("fks") or []:
             if isinstance(fk, Mapping):
                 lines.append(f"  fk {fk.get('column')} -> {fk.get('ref')}({fk.get('ref_column')})")
     return "\n".join(lines)
+
+
+def _note_call(reply: Mapping[str, Any]) -> None:
+    try:
+        from cortex_client.compute import note_model_call
+
+        note_model_call()
+    except Exception:  # noqa: BLE001
+        return
+    _ = reply
+
+
+def _stamp(env: dict[str, Any]) -> dict[str, Any]:
+    env["playbook_agent"] = True
+    env["plan_origin"] = "playbook_agent"
+    try:
+        from cortex_client.compute import recorded_model_calls
+
+        env["model_calls"] = recorded_model_calls()
+    except Exception:  # noqa: BLE001
+        env["model_calls"] = env.get("model_calls") or 0
+    return env
 
 
 def _tools() -> list[dict[str, Any]]:
@@ -467,17 +585,14 @@ def _sample(
     }
     if column.strip().lower() not in cols:
         return {"error": "unknown_column", "column": column}, True
-    ident_t = _quote_table(str(info.get("table") or table))
+    ident_t = _quote_table(str(info.get("name") or info.get("table") or table))
     ident_c = _quote_ident(column)
     sql = f"SELECT DISTINCT {ident_c} AS v FROM {ident_t} LIMIT {SAMPLE_N}"
-    from dms_executor.plain_path import _execute
-
-    result, problem = _execute(warehouse, dialect, sql, store=False)
-    if problem or result is None:
+    rows, problem, _cols = _run_rows(sql, warehouse=warehouse, dialect=dialect, mapped=mapped)
+    if problem or rows is None:
         return {"error": problem or "sample_failed"}, True
-    values = [row.get("v") for row in result.get("rows") or []]
-    values = [_mask_value(column, v) for v in values]
-    return {"table": info.get("table"), "column": column, "values": values}, False
+    values = [_mask_value(column, row.get("v")) for row in rows]
+    return {"table": info.get("name"), "column": column, "values": values}, False
 
 
 def _run_checked(
@@ -491,24 +606,42 @@ def _run_checked(
     mapped: Mapping[str, Any],
 ) -> tuple[dict[str, Any], bool, list[dict[str, Any]], list[str], str]:
     from dms_executor.ai_floor_direct import check_sql
-    from dms_executor.plain_path import _evaluate_join_and_union, _execute, join_fanout_reason
+    from dms_executor.plain_path import _evaluate_join_and_union, join_fanout_reason
     from dms_executor.sql_currency import currency_mismatch_reason
 
     statement = (sql or "").strip()
     if not statement:
         return {"error": "empty_sql"}, True, [], [], ""
-    why = check_sql(statement, dialect, grantable)
-    if why:
-        return (
-            {
-                "error": why,
-                "how_to_fix": "Write one read-only SELECT on granted tables only.",
-            },
-            True,
-            [],
-            [],
-            statement,
-        )
+    catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
+    if catalog is None:
+        why = check_sql(statement, dialect, grantable)
+        if why:
+            return (
+                {
+                    "error": why,
+                    "how_to_fix": "Write one read-only SELECT on granted tables only.",
+                },
+                True,
+                [],
+                [],
+                statement,
+            )
+    else:
+        from dms_executor.inplace_query import InplaceQueryError, validate_space_sql
+
+        try:
+            validate_space_sql(statement, catalog)
+        except InplaceQueryError as exc:
+            return (
+                {
+                    "error": exc.code,
+                    "how_to_fix": "Write one read-only SELECT on granted Space tables only.",
+                },
+                True,
+                [],
+                [],
+                statement,
+            )
     join, _bases = _evaluate_join_and_union(statement, space_id=space_id, mapped=mapped)
     if join:
         return (
@@ -523,11 +656,18 @@ def _run_checked(
             [],
             statement,
         )
+    measure = None
+    if catalog is not None:
+        from dms_executor import join_measured
+
+        if join_measured.enabled():
+            measure = join_measured.source_unique(catalog)
     fanout = join_fanout_reason(
         statement,
         warehouse,
-        dialect,
+        str(mapped.get("dialect") or dialect),
         tables=mapped.get("tables") if isinstance(mapped, Mapping) else None,
+        measure=measure,
     )
     if fanout:
         return (
@@ -552,8 +692,10 @@ def _run_checked(
             [],
             statement,
         )
-    result, problem = _execute(warehouse, dialect, statement)
-    if problem or result is None:
+    rows_raw, problem, cols = _run_rows(
+        statement, warehouse=warehouse, dialect=dialect, mapped=mapped
+    )
+    if problem or rows_raw is None:
         return (
             {
                 "error": problem or "execute_failed",
@@ -564,8 +706,7 @@ def _run_checked(
             [],
             statement,
         )
-    cols = [str(c) for c in (result.get("columns") or [])]
-    rows = [_mask_row(row) for row in (result.get("rows") or []) if isinstance(row, dict)]
+    rows = [_mask_row(row) for row in rows_raw if isinstance(row, dict)]
     preview = rows[:20]
     return (
         {
@@ -645,9 +786,7 @@ def _served(
         audit_id=answer_id,
     )
     env["provenance"] = "ai"
-    env["playbook_agent"] = True
-    env["plan_origin"] = "playbook_agent"
-    return env
+    return _stamp(env)
 
 
 def _ask_back(
@@ -675,9 +814,64 @@ def _ask_back(
         ask_mode="live",
         route="abstain",
     )
-    env["playbook_agent"] = True
     env["clarify"] = {"question": text, "blocks": False}
-    return env
+    return _stamp(env)
+
+
+def _abstain(
+    question: str,
+    reason: str,
+    text: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+
+    env = build_abstain(
+        reason=reason,
+        question=question,
+        stage="playbook",
+        answer_id=mint_id("ans"),
+        text=text,
+        values=[],
+        rows=[],
+        sql_used=None,
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="abstain",
+    )
+    return _stamp(env)
+
+
+def _run_rows(
+    sql: str,
+    *,
+    warehouse: Path,
+    dialect: str,
+    mapped: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]] | None, str | None, list[str]]:
+    catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
+    if catalog is not None:
+        from dms_executor.inplace_query import InplaceQueryError, execute_space_sql
+
+        try:
+            result = execute_space_sql(sql, catalog)
+        except InplaceQueryError as exc:
+            return None, exc.code, []
+        rows = [dict(row) for row in result.rows]
+        return rows, None, [str(c) for c in result.columns]
+    from dms_executor.plain_path import _execute
+
+    executed, problem = _execute(warehouse, dialect, sql, store=False)
+    if problem or executed is None:
+        return None, problem or "execute_failed", []
+    rows = [dict(row) for row in (executed.get("rows") or []) if isinstance(row, Mapping)]
+    cols = [str(c) for c in (executed.get("columns") or [])]
+    return rows, None, cols
 
 
 def _tool_calls(reply: Mapping[str, Any]) -> list[dict[str, Any]]:

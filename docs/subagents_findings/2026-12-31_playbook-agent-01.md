@@ -10,4 +10,6 @@ Checks are repair tool errors. Question-word PII does not refuse a playbook aggr
 
 Waste: company-rules checker system prefix now caches; JSON after a sentence parses; pinned OpenVault calls send `model` and `strict: true`.
 
-Invented mill `scripts/eval_playbook.py --self-check`: right=3 wrong=0 refused=0. Live BIRD, sales 30, factory 30 not run. Not PASS.
+Invented mill `scripts/eval_playbook.py --self-check`: right=3 wrong=0 refused=0.
+
+NL-185 live on d0d8a55: playbook agent scored 0 right on BIRD/sales/factory because schema and SQL read only the warehouse file. In-place Space tables were invisible. Loop end returned None and the old path answered. Fix: Space catalog + `execute_space_sql`, abstain instead of None, count model calls, schema+samples in the prefix, stop after checked rows. Live remeasure not run. Not PASS.

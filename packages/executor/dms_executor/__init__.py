@@ -1717,6 +1717,8 @@ class Executor:
                 dialect=self.dialect or SERVING_DIALECT,
                 space_id=space_id,
                 session_id=session_id,
+                asker=current_caller() or getattr(self, "learned_asker", None) or session_id,
+                secret_resolver=self.source_login,
             )
             if playbook_env is not None:
                 if playbook_env.get("sql_used") and not playbook_env.get("abstained"):
