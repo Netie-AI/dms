@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2027-01-01 - SQL Server CI retries the Microsoft ODBC package download
+
+- **Fixed.** The `sqlserver` job retries the Microsoft package key and `msodbcsql18` install when the package host returns 429. The job still fails if the driver is missing after those retries.
+
 ## 2027-01-01 - Playbook agent: figure-checked text, honest model stamp, no regex rewrite
 
 - **Fixed.** With `DMS_PLAYBOOK_AGENT=1`, a plain-text reply is served only when every figure is in the executed rows. A harness crash returns `ask_failed` and does not say the data cannot answer. A `TypeError` does not retry the model without tools. `served_model` is stored per request. The CLI shim labels a reply with the model the CLI named, or with the backend that ran, and does not fail over when a model is pinned. The DuckDB prefix-regex rewrite is removed; the prompt says `~` is a full-string match. A failed Space catalog load is a visible error. The review no longer warns that a filter dropped half the rows. The figure check reads unmasked rows; the envelope still masks personal values. Flag off is unchanged. Live eval not remeasured. Not PASS.
