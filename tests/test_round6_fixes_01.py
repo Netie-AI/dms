@@ -103,13 +103,42 @@ def test_return_answer_does_not_serve_a_missing_part(tmp_path: Path) -> None:
     assert "Not answered:" in env["text"]
 
 
-def test_as_of_state_does_not_require_a_year_filter() -> None:
+def _clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_executor import demo_warehouse
+
+    monkeypatch.setattr(
+        demo_warehouse, "current_engine_clock", lambda: {"engine_as_of": "2031-03-17"}
+    )
+
+
+def test_as_of_state_does_not_require_a_year_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clock(monkeypatch)
     sql = "SELECT tier, COUNT(*) AS n FROM holds GROUP BY tier"
-    as_of = "As of 17 Mar 2031, how many lockers are reserved in each hall?"
-    assert _all_time_year_pad(as_of, sql) is None
-    assert _all_time_year_pad("截至2031年3月17日，各楼层有多少储物柜被预订？", sql) is None
+    english = "As of 17 Mar 2031, how many lockers are reserved in each hall?"
+    chinese = "当前数据截至2031年3月17日，各楼层有多少储物柜被预订？"
+    assert _all_time_year_pad(english, sql) is None
+    assert _all_time_year_pad(chinese, sql) is None
     assert _all_time_year_pad("sales in 2033", sql) == "2033"
-    assert _all_time_year_pad("As of 17 Mar 2031, what were sales in 2032?", sql) == "2032"
+    assert _all_time_year_pad("As of 17 Mar 2031, what were sales in 2033?", sql) == "2033"
+
+
+def test_as_of_needs_a_cutoff_for_historical_state_and_whole_marker_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clock(monkeypatch)
+    sql = "SELECT tier, COUNT(*) AS n FROM holds GROUP BY tier"
+    old = "As of 17 Mar 2028, how many lockers are reserved?"
+    cutoff = "SELECT tier FROM holds WHERE started < DATE '2029-01-01'"
+    assert _all_time_year_pad(old, sql) == "2028"
+    assert _all_time_year_pad("As of 2028, how many lockers are reserved?", sql) == "2028"
+    assert _all_time_year_pad(old, cutoff) is None
+    assert _all_time_year_pad(old, cutoff.replace("2029", "2030")) == "2028"
+    assert _all_time_year_pad("As one snapshot 2031 locker count", sql) == "2031"
+    assert _all_time_year_pad("As attached 2031 locker count", sql) == "2031"
+    # "in" inside "including" and "for" inside "forecast" are not period markers.
+    assert _all_time_year_pad("As of 17 Mar 2031; lockers including 2031 forecast", sql) is None
+    assert _all_time_year_pad("As of 17 Mar 2031; lockers forecast 2031", sql) is None
+    assert _all_time_year_pad("As of 17 Mar 2028, what were the sales in 2028?", cutoff) == "2028"
 
 
 def test_prose_percent_and_rounding_match_row_figures() -> None:
@@ -125,6 +154,135 @@ def test_prose_percent_and_rounding_match_row_figures() -> None:
     invented = "The shortfall is 41.82% of budget."
     grounded_bad = _grounded_prose_figures(invented, [], rows)
     assert orphan_money_figures(invented, grounded_bad, rows) == [41.82]
+
+
+def test_prose_percent_requires_ratio_columns_and_written_precision() -> None:
+    counts = [{"lockers": 1, "reserved": 0, "weight": 18.746}]
+    for text, value in [("It is 100.0%.", 100.0), ("Weight 19.0.", 19.0)]:
+        grounded = _grounded_prose_figures(text, [], counts)
+        assert orphan_money_figures(text, grounded, counts) == [value]
+    rows = [{"lockers": 1, "reserved_ratio": 0.614346}]
+    for ok in ["The ratio is 61.43 percent.", "The ratio is 61.43％."]:
+        assert orphan_money_figures(ok, _grounded_prose_figures(ok, [], rows), rows) == []
+    money = "The cost is $61.43."
+    assert orphan_money_figures(money, _grounded_prose_figures(money, [], rows), rows) == [61.43]
+    mixed = "The ratio is 61.43% and the cost is $61.43."
+    both = _grounded_prose_figures(mixed, [], rows)
+    assert not any(v.get("value") == 61.43 for v in both)
+
+    stored = [{"reserved_pct": 0.75}]
+    double = "The share is 75.0%."
+    stored_grounded = _grounded_prose_figures(double, [], stored)
+    assert orphan_money_figures(double, stored_grounded, stored) == [75.0]
+    half = "Weight 18.75."
+    half_rows = [{"weight": 18.745}]
+    half_grounded = _grounded_prose_figures(half, [], half_rows)
+    assert orphan_money_figures(half, half_grounded, half_rows) == []
+
+
+def test_table_names_count_for_whole_table_queries() -> None:
+    q = "How many refunds? Which halls had returns?"
+    sql = "SELECT COUNT(*) AS n FROM refunds"
+    assert pa._missing_question_part(q, sql, [{"n": 3}], "North hall.") is None
+    assert pa._table_evidence("SELECT * FROM refunds") == "SELECT * FROM refunds"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT room FROM refunds, corridors",
+        "SELECT room FROM `refunds` NATURAL JOIN `corridors`",
+        "SELECT room FROM [refunds] LEFT OUTER JOIN [corridors] ON 1 = 1",
+    ],
+)
+def test_table_name_stripping_handles_comma_joins_and_quotes(sql: str) -> None:
+    evidence = pa._table_evidence(sql).lower()
+    assert "refunds" not in evidence and "corridors" not in evidence
+    assert "room" in evidence
+
+
+def test_exit_still_refuses_semantic_problem_after_partial_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _warehouse(tmp_path)
+    calls = {"n": 0}
+
+    def caller(messages: list[dict[str, Any]], tools: Any = None) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _call("run_sql", {"sql": "SELECT region, rev FROM ledger"})
+        return _call("return_answer", {"text": "North 1250.00 and South 980.00."})
+
+    finished = {"exit": False}
+    original_sentence = pa._rows_sentence
+
+    def rows_sentence(rows: list[dict[str, Any]], cols: list[str]) -> str:
+        if calls["n"] >= pa.MAX_TURNS:
+            finished["exit"] = True
+        return original_sentence(rows, cols)
+
+    monkeypatch.setattr(pa, "_rows_sentence", rows_sentence)
+    monkeypatch.setattr(
+        pa,
+        "_semantic_concern",
+        lambda question, sql, rows: "shape_mismatch: test problem" if finished["exit"] else None,
+    )
+    env = _run(db, "Which regions have revenue, and how many ledger rows are there?", caller)
+    assert env["abstained"] is True
+    assert finished["exit"]
+
+
+def test_markers_keep_apostrophes_in_missing_parts() -> None:
+    marked = pa._mark_unanswered(
+        "Which regions have revenue? What is the customer's portal usage?",
+        "SELECT region, rev FROM ledger",
+        [{"region": "North", "rev": 1250.0}],
+        "North 1250.00.",
+    )
+    assert "customer's portal usage" in marked
+
+
+def _reply(text: str) -> dict[str, Any]:
+    return {"choices": [{"message": {"role": "assistant", "content": text}}]}
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_text_reply_serves_only_one_earlier_result_with_its_provenance(
+    tmp_path: Path, pooled: bool
+) -> None:
+    db = _warehouse(tmp_path)
+    answer = (
+        "North revenue is 1250.00 and South revenue is 980.00."
+        if pooled
+        else "North revenue is 1250.00."
+    )
+    first = "SELECT region, rev FROM ledger WHERE region = 'North'"
+    steps = (
+        [
+            _call("run_sql", {"sql": first}),
+            _call("run_sql", {"sql": "SELECT region, rev FROM ledger WHERE region = 'South'"}),
+            _reply(answer),
+        ]
+        if pooled
+        else [
+            _call("run_sql", {"sql": first}),
+            _call("run_sql", {"sql": "SELECT region FROM ledger ORDER BY region"}),
+            _reply(answer),
+        ]
+    )
+
+    def caller(messages: list[dict[str, Any]], tools: Any = None) -> dict[str, Any]:
+        if steps:
+            return steps.pop(0)
+        return _reply("")
+
+    env = _run(db, "What is the revenue?", caller)
+    if pooled:
+        assert env["text"] != answer
+    else:
+        assert env["text"] == answer
+        assert env["sql_used"] == first
+        assert env["rows"] == [{"region": "North", "rev": 1250.0}]
 
 
 def _shim() -> Any:

@@ -1316,31 +1316,90 @@ _PERIOD_MARKS = ("in", "during", "for", "throughout")
 
 
 def _years_after_marks(text: str, marks: tuple[str, ...], span: int) -> set[str]:
-    """Years that follow one of ``marks`` within ``span`` characters.
-
-    Plain string search, so this adds no new question-text regex site.
-    """
+    """Years that follow a whole marker within the same short clause."""
     low = text.lower()
     found: set[str] = set()
     for mark in marks:
         at = low.find(mark)
         while at >= 0:
-            before_ok = at == 0 or not low[at - 1].isalnum()
-            tail = text[at + len(mark) : at + len(mark) + span]
-            run = ""
-            year = ""
-            for ch in tail + " ":
-                if ch.isdigit():
-                    run += ch
-                    continue
-                if len(run) == 4 and run[:2] in ("19", "20"):
-                    year = run
-                    break
-                run = ""
-            if before_ok and year:
-                found.add(year)
-            at = low.find(mark, at + 1)
+            end = at + len(mark)
+            english = mark.isascii()
+
+            def word(ch: str) -> bool:
+                return ch.isascii() and (ch.isalnum() or ch == "_")
+
+            bounded = (not english) or (
+                (at == 0 or not word(low[at - 1]))
+                and (end == len(low) or not word(low[end]))
+            )
+            tail = re.split(r"[,;!?，；。？\n]", text[end : end + span], maxsplit=1)[0]
+            match = re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", tail)
+            if bounded and match:
+                found.add(match.group(0))
+            at = low.find(mark, end)
     return found
+
+
+_MONTH_NAMES = (
+    "jan", "feb", "mar", "apr", "may", "jun",
+    "jul", "aug", "sep", "oct", "nov", "dec",
+)
+
+
+def _question_date(text: str, year: str) -> Any:
+    """The full calendar date in the question for this year, if there is one."""
+    from datetime import date
+
+    month = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+    y = re.escape(year)
+    candidates: list[tuple[int, int]] = []
+    for m in re.finditer(rf"(?<!\d){y}[-/.](\d{{1,2}})[-/.](\d{{1,2}})(?!\d)", text):
+        candidates.append((int(m.group(1)), int(m.group(2))))
+    for m in re.finditer(rf"{y}\s*年\s*(\d{{1,2}})\s*月\s*(\d{{1,2}})", text):
+        candidates.append((int(m.group(1)), int(m.group(2))))
+    for m in re.finditer(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)?\s+{month},?\s+{y}", text, re.I):
+        candidates.append((_MONTH_NAMES.index(m.group(2).lower()) + 1, int(m.group(1))))
+    for m in re.finditer(rf"\b{month}\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+{y}", text, re.I):
+        candidates.append((_MONTH_NAMES.index(m.group(1).lower()) + 1, int(m.group(2))))
+    for mon, day in candidates:
+        try:
+            return date(int(year), mon, day)
+        except ValueError:
+            continue
+    return None
+
+
+def _as_of_exempt(text: str, year: str, sql: str) -> bool:
+    """Whether state as of a date may be answered without naming that year in SQL.
+
+    A current-state query can answer a present snapshot. A historical date needs
+    a cutoff in the SQL: either the next year's first day as an exclusive upper
+    bound, or the database clock when the asked date is today.
+    """
+    from dms_executor.demo_warehouse import current_engine_clock
+
+    asked_date = _question_date(text, year)
+    next_year = int(year) + 1
+    if re.search(
+        rf"<\s*(?:date\s*|timestamp\s*)?'{next_year}-01-01(?:[ T]00:00:00)?'",
+        sql,
+        re.I,
+    ):
+        return True
+    clock = current_engine_clock() or {}
+    today_text = str(clock.get("engine_as_of") or datetime.now(UTC).date().isoformat())[:10]
+    try:
+        today = datetime.fromisoformat(today_text).date()
+    except ValueError:
+        today = datetime.now(UTC).date()
+    sql_years = set(re.findall(r"(?<!\d)(?:19|20)\d{2}(?=[^\d]|$)", sql))
+    if sql_years:
+        return False
+    if asked_date is None:
+        return False
+    # Stored current state can stand for a very recent snapshot, such as the
+    # last day of a year when the question is asked at the start of the next.
+    return 0 <= (today - asked_date).days <= 7
 
 
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
@@ -1350,11 +1409,11 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
     stripped = _SQL_COMMENT.sub("", str(sql))
     asked = asked_calendar_years(question)
     text = question or ""
-    as_of = _years_after_marks(text, _AS_OF_MARKS, 24)
-    if as_of:
-        period = _years_after_marks(text, _PERIOD_MARKS, 16)
-        asked = tuple(y for y in asked if y not in as_of or y in period)
+    as_of = _years_after_marks(text, _AS_OF_MARKS, 32)
+    period = _years_after_marks(text, _PERIOD_MARKS, 32) if as_of else set()
     for year in asked:
+        if year in as_of and year not in period and _as_of_exempt(text, year, stripped):
+            continue
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             if _years_in_range(stripped, asked):
                 continue
@@ -1789,24 +1848,64 @@ def _row_grounded_candidates(rows: list[dict[str, Any]]) -> list[float]:
     return out
 
 
-def _percent_figures(text: str) -> set[float]:
-    """Figures the text writes as a percent, so a ratio cell may be read as one."""
-    found: set[float] = set()
-    for m in re.finditer(r"(-?\d[\d,]*(?:\.\d+)?)\s*%", text or ""):
+_RATIO_COLUMN = frozenset(
+    {"ratio", "share", "fraction", "frac", "rate", "proportion", "prop"}
+)
+_PERCENT_COLUMN = frozenset({"pct", "percent", "percentage", "perc"})
+
+
+def _prose_literals(text: str) -> list[tuple[float, str, bool]]:
+    """Money-like literals with their written precision and whether each is a percent."""
+    spaced = _ATTACHED_CURRENCY.sub(r"\1 ", text or "")
+    out: list[tuple[float, str, bool]] = []
+    for m in _NUMBER_IN_TEXT.finditer(spaced):
+        raw = m.group(1)
+        if "," not in raw and "." not in raw:
+            continue
         try:
-            found.add(float(m.group(1).replace(",", "")))
+            n = float(raw.replace(",", ""))
         except ValueError:
             continue
-    return found
+        tail = spaced[m.end() :]
+        is_pct = bool(re.match(r"\s*(?:%|％|percent\b|per cent\b|pct\b)", tail, re.I))
+        out.append((n, raw.replace(",", ""), is_pct))
+    return out
 
 
-def _rounded_match(stated: float, value: float) -> bool:
-    """A row figure matches when it rounds to the stated figure at the stated precision."""
+def _rounded_match(stated: float, value: float, literal: str | None = None) -> bool:
+    """Match a row figure rounded to the decimal precision actually written."""
     if _close(stated, value):
         return True
-    text = f"{stated:.10f}".rstrip("0")
-    decimals = len(text.split(".")[1]) if "." in text else 0
-    return round(value, decimals) == round(stated, decimals)
+    written = literal if literal is not None else str(stated)
+    if "." not in written:
+        return False
+    decimals = len(written.split(".", 1)[1])
+    try:
+        from decimal import ROUND_HALF_UP
+
+        unit = Decimal(1).scaleb(-decimals)
+        return Decimal(str(value)).quantize(unit, rounding=ROUND_HALF_UP) == Decimal(
+            str(stated)
+        ).quantize(unit, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def _ratio_cells(rows: list[dict[str, Any]]) -> list[float]:
+    """Direct cells from columns that are ratios; not counts, sums or differences."""
+    out: list[float] = []
+    for row in rows:
+        for key, val in row.items():
+            name = str(key).lower()
+            tokens = set(re.split(r"[^a-z0-9]+", name))
+            if tokens & _PERCENT_COLUMN:
+                continue
+            num = _cell_float(val)
+            if num is None or abs(num) > 1:
+                continue
+            if tokens & _RATIO_COLUMN or ("/" in name and not re.search(r"\*\s*100", name)):
+                out.append(num)
+    return out
 
 
 def _grounded_prose_figures(
@@ -1828,7 +1927,8 @@ def _grounded_prose_figures(
     have = _value_nums(existing)
     out: list[dict[str, Any]] = []
     idx = len(existing)
-    percents = _percent_figures(text or "")
+    literals = _prose_literals(text or "")
+    ratios = _ratio_cells(rows)
     for n in _money_like(text or ""):
         if any(_close(n, h) for h in have):
             continue
@@ -1836,11 +1936,12 @@ def _grounded_prose_figures(
             out.append({"id": "v_count", "value": row_total, "label": "row_count"})
             have.append(row_total)
             continue
-        if grounded and any(_rounded_match(n, g) for g in grounded):
-            pass
-        elif n in percents and any(_rounded_match(n, g * 100.0) for g in grounded if abs(g) <= 1.5):
-            pass
-        else:
+        occurrences = [(raw, pct) for value, raw, pct in literals if value == n]
+        if not occurrences or not all(
+            any(_rounded_match(n, g, raw) for g in grounded)
+            or (pct and any(_rounded_match(n, g * 100.0, raw) for g in ratios))
+            for raw, pct in occurrences
+        ):
             continue
         out.append({"id": f"v{idx}", "value": n, "label": "grounded"})
         have.append(n)

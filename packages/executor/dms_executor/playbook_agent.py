@@ -228,14 +228,25 @@ def run_playbook(
                     or _answer_quality_concern(question, last_sql, last_rows, text)
                     or _dropped_listed_ids(last_sql, last_rows)
                 )
-                backed = last_rows
-                if not concern and not _figures_ok(text, last_rows, question):
-                    earlier = [row for item in kept for row in item["rows"]]
-                    if earlier and _figures_ok(text, earlier, question):
-                        backed = earlier
-                if not concern and _figures_ok(text, backed, question):
-                    concern = _missing_question_part(question, last_sql, backed, text)
-                if not concern and _figures_ok(text, backed, question):
+                if concern or not _figures_ok(text, last_rows, question):
+                    # Serve one earlier result with its own SQL and rows.
+                    # Never pool figures from several results.
+                    for item in reversed(kept[:-1]):
+                        item_sql, item_rows = str(item["sql"]), item["rows"]
+                        if (
+                            item_rows
+                            and _figures_ok(text, item_rows, question)
+                            and not _semantic_concern(question, item_sql, item_rows)
+                            and not _answer_quality_concern(question, item_sql, item_rows, text)
+                            and not _dropped_listed_ids(item_sql, item_rows)
+                            and not _missing_question_part(question, item_sql, item_rows, text)
+                        ):
+                            last_sql, last_rows, last_cols = item_sql, item_rows, item["cols"]
+                            concern = None
+                            break
+                if not concern and _figures_ok(text, last_rows, question):
+                    concern = _missing_question_part(question, last_sql, last_rows, text)
+                if not concern and _figures_ok(text, last_rows, question):
                     best = {
                         "text": text,
                         "sql": last_sql,
@@ -492,15 +503,12 @@ def run_playbook(
 
     if last_rows and not ask_text:
         fallback_text = _rows_sentence(last_rows, last_cols)
+        partial = str(last_concern).startswith(("missing_question_part:", "dropped_listed_ids:"))
         exit_concern = (
-            last_concern
+            ("" if partial else last_concern)
             or _semantic_concern(question, last_sql, last_rows)
             or _answer_quality_concern(question, last_sql, last_rows, fallback_text)
         )
-        if exit_concern and str(exit_concern).startswith(
-            ("missing_question_part:", "dropped_listed_ids:")
-        ):
-            exit_concern = None
         if exit_concern:
             return _abstain_incomplete(
                 question,
@@ -1332,10 +1340,33 @@ _PART_STOP = frozenset(
 )
 _CODE_ID_RE = re.compile(r"\b[A-Z]{2,}[A-Z0-9]*-\d+\b")
 _IN_LIST_RE = re.compile(r"\bIN\s*\(([^()]*)\)", re.IGNORECASE)
-_TABLE_REF_RE = re.compile(
-    r"\b(?:from|join)\s+[\w.\"]+(?:\s+(?:as\s+)?(?!(?:on|using|where|join|left|right|inner|full|cross|group|order|limit)\b)[a-z_]\w*)?",
-    re.IGNORECASE,
-)
+
+
+def _table_evidence(sql: str) -> str:
+    """Keep table names when the query returns whole records or counts that table.
+
+    Otherwise remove table references, including comma joins and quoted names.
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one(sql) if sql else None
+    except sqlglot.errors.SqlglotError:
+        tree = None
+    if tree is None:
+        return re.sub(r"\b(?:from|join)\s+\S+", " ", sql or "", flags=re.I)
+    if isinstance(tree, exp.Select):
+        for projected in tree.expressions:
+            if isinstance(projected, exp.Star) or (
+                isinstance(projected, exp.Column) and isinstance(projected.this, exp.Star)
+            ):
+                return sql
+            if any(not isinstance(c.parent, exp.Window) for c in projected.find_all(exp.Count)):
+                return sql
+    for table in list(tree.find_all(exp.Table)):
+        table.replace(exp.Null())
+    return tree.sql()
 
 
 def _part_terms(text: str) -> set[str]:
@@ -1347,34 +1378,51 @@ def _part_terms(text: str) -> set[str]:
     return terms
 
 
+def _missing_parts(
+    question: str, sql: str, rows: list[dict[str, Any]], text: str
+) -> list[str]:
+    parts = [p for p in _PART_SPLIT_RE.split(question or "") if p and p.strip()]
+    if len(parts) < 2:
+        return []
+    cols = " ".join(str(c) for c in (rows[0].keys() if rows else []))
+    sql_words = re.sub(r"\border\s+by\b", " ", sql or "", flags=re.IGNORECASE)
+    hay = " ".join([_table_evidence(sql_words), cols.replace("_", " "), text or ""]).lower()
+    hay_terms = _part_terms(hay)
+    missing: list[str] = []
+    for part in parts:
+        terms = _part_terms(part)
+        if len(terms) >= 2 and not (terms & hay_terms):
+            missing.append(part.strip()[:80])
+    return missing
+
+
 def _missing_question_part(
     question: str, sql: str, rows: list[dict[str, Any]], text: str
 ) -> str | None:
-    """A question with two parts needs evidence for both parts in the result.
-
-    Only English questions with a clear second clause are checked, and only
-    when the clause has content words. A part counts as covered when one of
-    its content words appears in the SQL, the column names, or the answer text.
-    """
-    parts = [p for p in _PART_SPLIT_RE.split(question or "") if p and p.strip()]
-    if len(parts) < 2:
+    """A question with two parts needs evidence for both parts in the result."""
+    missing = _missing_parts(question, sql, rows, text)
+    if not missing:
         return None
-    cols = " ".join(str(c) for c in (rows[0].keys() if rows else []))
-    sql_words = re.sub(r"\border\s+by\b", " ", sql or "", flags=re.IGNORECASE)
-    sql_words = _TABLE_REF_RE.sub(" ", sql_words)
-    hay = " ".join([sql_words, cols.replace("_", " "), text or ""]).lower()
-    hay_terms = _part_terms(hay)
-    for part in parts:
-        terms = _part_terms(part)
-        if len(terms) < 2:
-            continue
-        if not (terms & hay_terms):
-            return (
-                "missing_question_part: the question also asks '"
-                + part.strip()[:80]
-                + "', and the result has nothing for that part"
-            )
-    return None
+    return (
+        "missing_question_part: the question also asks '"
+        + missing[0]
+        + "', and the result has nothing for that part"
+    )
+
+
+def _dropped_id_list(sql: str, rows: list[dict[str, Any]]) -> list[str]:
+    wanted: list[str] = []
+    for m in _IN_LIST_RE.finditer(sql or ""):
+        ids = _CODE_ID_RE.findall(m.group(1))
+        if len(ids) >= 2:
+            wanted.extend(ids)
+    if not wanted or not rows:
+        return []
+    present = json.dumps(rows, default=str, ensure_ascii=False)
+    missing = [i for i in dict.fromkeys(wanted) if i not in present]
+    if not missing or len(missing) == len(set(wanted)):
+        return []
+    return missing
 
 
 def _dropped_listed_ids(sql: str, rows: list[dict[str, Any]]) -> str | None:
@@ -1383,16 +1431,8 @@ def _dropped_listed_ids(sql: str, rows: list[dict[str, Any]]) -> str | None:
     Typical cause: the query starts from a related table, so an id with no
     matching rows disappears. Keep it with a LEFT JOIN or a UNION of the list.
     """
-    wanted: list[str] = []
-    for m in _IN_LIST_RE.finditer(sql or ""):
-        ids = _CODE_ID_RE.findall(m.group(1))
-        if len(ids) >= 2:
-            wanted.extend(ids)
-    if not wanted or not rows:
-        return None
-    present = json.dumps(rows, default=str, ensure_ascii=False)
-    missing = [i for i in dict.fromkeys(wanted) if i not in present]
-    if not missing or len(missing) == len(set(wanted)):
+    missing = _dropped_id_list(sql, rows)
+    if not missing:
         return None
     return (
         "dropped_listed_ids: "
@@ -1458,13 +1498,10 @@ def _mark_unanswered(
     question: str, sql: str, rows: list[dict[str, Any]], text: str
 ) -> str:
     """Say openly which named part or listed id the served result does not answer."""
-    notes = []
-    part = _missing_question_part(question, sql, rows, text)
-    if part:
-        notes.append(part.split("'", 2)[1] if "'" in part else part)
-    dropped = _dropped_listed_ids(sql, rows)
+    notes = [part.strip(" ,;") for part in _missing_parts(question, sql, rows, text)]
+    dropped = _dropped_id_list(sql, rows)
     if dropped:
-        notes.append(dropped.split(": ", 1)[1].split(" are in", 1)[0])
+        notes.append(", ".join(dropped))
     if not notes:
         return text
     return text.rstrip() + " Not answered: " + "; ".join(notes) + "."
