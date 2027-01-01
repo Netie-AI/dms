@@ -1272,8 +1272,8 @@ def _abstain_incomplete(
         space_id=space_id,
         session_id=session_id,
         route="playbook",
+        include_reason=True,
     )
-    env["abstain_reason"] = "incomplete_or_inconsistent_result"
     env["assumptions"] = [reason]
     return env
 
@@ -1353,6 +1353,7 @@ def _abstain(
     space_id: str | None,
     session_id: str | None,
     route: str = "abstain",
+    include_reason: bool = False,
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
@@ -1371,6 +1372,7 @@ def _abstain(
         session_id=session_id,
         ask_mode="live",
         route=route,
+        abstain_reason=reason if include_reason else None,
     )
     return _stamp(env)
 

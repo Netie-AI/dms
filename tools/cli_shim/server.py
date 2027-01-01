@@ -1506,9 +1506,12 @@ def _completion_empty(payload: dict[str, Any] | None) -> bool:
 
 def _record_cli_call(job: Job, slot: Any, status: int, raw: str, *, retry: int) -> str:
     served = served_name(raw, slot.backend)
+    provider = "claude-code" if slot.backend == "claude" else slot.backend
+    if retry == 0:
+        job.served_provider = provider
     if served:
         job.served_model = served
-        job.served_provider = "claude-code" if slot.backend == "claude" else slot.backend
+        job.served_provider = provider
     LOG.info(
         "cli_call backend=%s status=%s served_model=%s retry=%s",
         slot.label,

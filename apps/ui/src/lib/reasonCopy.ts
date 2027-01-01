@@ -117,6 +117,8 @@ export const REASON_COPY: Record<string, string> = {
   plain_ask_back:
     "This question needs a table this Space has not granted, so no figure was given.",
   playbook_ask_back: "I need one more detail before a figure can be given.",
+  incomplete_or_inconsistent_result:
+    "I could not verify a complete and consistent set of supporting figures, so no figure was given.",
   model_timeout: "The AI service did not answer in time, so no figure was given.",
   provider_failed: "The model provider did not return a reply, so no figure was given.",
   turns_exhausted: "The answer used the turns allowed, so no figure was given.",

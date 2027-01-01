@@ -118,6 +118,10 @@ _group(
         "ai_first_no_model_sql": _NO_QUERY,
         "generate": _NO_QUERY,
         "no_sql": _NO_QUERY,
+        "incomplete_or_inconsistent_result": (
+            "I could not verify a complete and consistent set of supporting figures, "
+            "so I did not give a figure."
+        ),
         "query_sql_empty": _NO_QUERY,
         "insights_no_sql_no_ranking": _NO_QUERY,
         "model_asks": f"I need one more detail before I can answer, {_NO_FIGURE}",
