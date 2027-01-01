@@ -903,6 +903,58 @@ def _single_tool_spec(tools: list[Any] | None) -> tuple[str, set[str], set[str]]
     return name, prop_keys, req_keys
 
 
+def _repair_tool_json(text: str) -> str | None:
+    """Repair two reply defects, or None when nothing changes.
+
+    1. A backslash before a single quote inside a JSON string, which JSON does
+       not allow. The quote itself is kept.
+    2. A closing bracket that does not match the open bracket, for example one
+       extra closing brace before the bracket that ends tool_calls. Only a
+       mismatched closer is dropped, and only outside strings.
+    Returns None when the text is not changed, so valid replies are untouched.
+    """
+    bs = chr(92)
+    out: list[str] = []
+    stack: list[str] = []
+    in_str = False
+    changed = False
+    i = 0
+    n = len(text)
+    pairs = {chr(125): chr(123), chr(93): chr(91)}
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == bs and i + 1 < n:
+                nxt = text[i + 1]
+                if nxt == chr(39):
+                    out.append(chr(39))
+                    changed = True
+                else:
+                    out.append(ch)
+                    out.append(nxt)
+                i += 2
+                continue
+            if ch == chr(34):
+                in_str = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == chr(34):
+            in_str = True
+        elif ch in (chr(123), chr(91)):
+            stack.append(ch)
+        elif ch in (chr(125), chr(93)):
+            if stack and stack[-1] == pairs[ch]:
+                stack.pop()
+            else:
+                changed = True
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return ''.join(out) if changed else None
+
+
 def _iter_json_candidates(raw: str) -> list[Any]:
     """Extract JSON only from whole-reply JSON or explicit fenced blocks."""
     out: list[Any] = []
@@ -922,6 +974,19 @@ def _iter_json_candidates(raw: str) -> list[Any]:
             out.append(json.loads(chunk))
         except json.JSONDecodeError:
             pass
+    if not out and text.lstrip('```').lstrip().startswith((chr(123), chr(91))):
+        repaired = _repair_tool_json(text)
+        if repaired is not None:
+            body = repaired.strip()
+            if body.startswith('```'):
+                body = body.strip('```')
+                if body[:4].lower() == 'json':
+                    body = body[4:]
+                body = body.strip()
+            try:
+                out.append(json.loads(body))
+            except json.JSONDecodeError:
+                pass
     return out
 
 

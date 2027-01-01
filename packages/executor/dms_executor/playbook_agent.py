@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from pathlib import Path
@@ -158,27 +159,59 @@ def run_playbook(
     reviews = 0
     review_turn = False
     retried = False
+    best: dict[str, Any] | None = None
+    last_call_s = 0.0
+    budget_stop = False
+
+    def budget_answer() -> dict[str, Any] | None:
+        """Serve the best checked result when the time or step budget is spent."""
+        if best is None:
+            return None
+        text = str(best.get("text") or "").strip() or _rows_sentence(
+            best["rows"], best["cols"]
+        )
+        return _served(
+            question,
+            text=text,
+            sql=best["sql"],
+            rows=best["rows"],
+            space_id=space_id,
+            session_id=session_id,
+            mapped=mapped,
+        )
 
     while turns < MAX_TURNS or (review_turn and reviews < MAX_TURNS):
+        if best is not None and _budget_exhausted(last_call_s):
+            budget_stop = True
+            break
         if review_turn:
             reviews += 1
         else:
             turns += 1
         review_turn = False
+        call_started = time.monotonic()
         try:
             reply = caller(messages, tools=tools)
         except Exception as exc:
+            last_call_s = time.monotonic() - call_started
             logger.exception("playbook_model_failed")
+            if best is not None and (_deadline_error(exc) or _budget_exhausted(last_call_s)):
+                budget_stop = True
+                break
             if not retried:
                 retried = True
                 turns = max(0, turns - 1)
                 continue
+            served_best = budget_answer()
+            if served_best is not None:
+                return served_best
             return _provider_failed(
                 question,
                 space_id=space_id,
                 session_id=session_id,
                 reason=_provider_reason(exc),
             )
+        last_call_s = time.monotonic() - call_started
         _note_call(reply)
         calls = _tool_calls(reply)
         if not calls:
@@ -188,10 +221,18 @@ def run_playbook(
                 turns = max(0, turns - 1)
                 continue
             if last_rows and text:
-                concern = _semantic_concern(
-                    question, last_sql, last_rows
-                ) or _answer_quality_concern(question, last_sql, last_rows, text)
+                concern = (
+                    _semantic_concern(question, last_sql, last_rows)
+                    or _answer_quality_concern(question, last_sql, last_rows, text)
+                    or _dropped_listed_ids(last_sql, last_rows)
+                )
                 if not concern and _figures_ok(text, last_rows, question):
+                    best = {
+                        "text": text,
+                        "sql": last_sql,
+                        "rows": last_rows,
+                        "cols": last_cols,
+                    }
                     return _served(
                         question,
                         text=text,
@@ -276,7 +317,13 @@ def run_playbook(
                     continue
                 fingerprint = json.dumps(rows, default=str, sort_keys=True)
                 disagreed = bool(candidates and candidates[-1][1] != fingerprint)
-                concern = _semantic_concern(question, ran, rows)
+                concern = (
+                    _semantic_concern(question, ran, rows)
+                    or _dropped_listed_ids(ran, rows)
+                    or _missing_question_part(
+                        question, ran, rows, str(args.get('answer') or '')
+                    )
+                )
                 raw_shown = payload.get("rows")
                 shown = (
                     [row for row in raw_shown if isinstance(row, dict)]
@@ -327,6 +374,7 @@ def run_playbook(
                     and not _answer_quality_concern(question, ran, rows, inline)
                     and _figures_ok(inline, rows, question)
                 ):
+                    best = {"text": inline, "sql": ran, "rows": rows, "cols": cols}
                     return _served(
                         question,
                         text=inline,
@@ -336,6 +384,10 @@ def run_playbook(
                         session_id=session_id,
                         mapped=mapped,
                     )
+                if not inline:
+                    fallback = _rows_sentence(rows, cols)
+                    if not _answer_quality_concern(question, ran, rows, fallback):
+                        best = {"text": "", "sql": ran, "rows": rows, "cols": cols}
                 if not answered_with_sql and not inline:
                     review_turn = True
             elif name == "ask_person":
@@ -350,6 +402,7 @@ def run_playbook(
                     (
                         _semantic_concern(question, last_sql, last_rows)
                         or _answer_quality_concern(question, last_sql, last_rows, text)
+                        or _dropped_listed_ids(last_sql, last_rows)
                     )
                     if last_rows
                     else None
@@ -371,6 +424,12 @@ def run_playbook(
                     )
                     continue
                 if last_rows and text and _figures_ok(text, last_rows, question):
+                    best = {
+                        "text": text,
+                        "sql": last_sql,
+                        "rows": last_rows,
+                        "cols": last_cols,
+                    }
                     return _served(
                         question,
                         text=text,
@@ -413,6 +472,11 @@ def run_playbook(
                 messages.append(_tool_result(call, {"error": f"unknown_tool:{name}"}, True))
         if stop:
             break
+
+    if budget_stop:
+        served_best = budget_answer()
+        if served_best is not None:
+            return served_best
 
     if last_rows and not ask_text:
         fallback_text = _rows_sentence(last_rows, last_cols)
@@ -470,15 +534,50 @@ def _model_timeout_s() -> float:
             parsed = 0.0
         if parsed > 0:
             timeout = parsed
+    left = _time_left_s()
+    if left is not None:
+        timeout = min(timeout, max(1.0, left - _budget_reserve_s()))
+    return timeout
+
+
+BUDGET_RESERVE_ENV = "DMS_PLAYBOOK_BUDGET_RESERVE_S"
+BUDGET_RESERVE_S = 8.0
+BUDGET_MIN_CALL_S = 20.0
+
+
+def _time_left_s() -> float | None:
     try:
         from dms_executor.lake_registry import serving_time_left_s
 
-        left = serving_time_left_s()
+        return serving_time_left_s()
     except Exception:  # noqa: BLE001
-        left = None
-    if left is not None:
-        timeout = min(timeout, max(1.0, left))
-    return timeout
+        return None
+
+
+def _budget_reserve_s() -> float:
+    raw = os.environ.get(BUDGET_RESERVE_ENV, "").strip()
+    try:
+        value = float(raw) if raw else BUDGET_RESERVE_S
+    except ValueError:
+        value = BUDGET_RESERVE_S
+    return max(1.0, value)
+
+
+def _budget_exhausted(next_call_s: float) -> bool:
+    """True when the time left cannot fit the next model call plus a reserve.
+
+    The reserve leaves time to serve the best checked result before the ask
+    deadline cancels it. No deadline bound means no budget limit.
+    """
+    left = _time_left_s()
+    if left is None:
+        return False
+    return left < _budget_reserve_s() + max(BUDGET_MIN_CALL_S, next_call_s)
+
+
+def _deadline_error(exc: BaseException) -> bool:
+    text = (type(exc).__name__ + " " + str(exc)).lower()
+    return "deadline" in text or "timed out" in text or "timeout" in text
 
 
 def _default_chat(
@@ -1203,6 +1302,82 @@ def _as_number(value: Any) -> float | None:
         except ValueError:
             return None
     return None
+
+
+_PART_SPLIT_RE = re.compile(
+    r"\band\b|\bas well as\b|[?？;；]|以及|还有", re.IGNORECASE
+)
+_PART_STOP = frozenset(
+    """a an the is are was were be been do does did we our us you your they them their it its
+    this that these those of for to in on at by with from as and or not no any all each
+    which who whom whose what how much many still our me my i show give list please
+    last quarter month year months years there here than then so if when also about""".split()
+)
+_CODE_ID_RE = re.compile(r"\b[A-Z]{2,}[A-Z0-9]*-\d+\b")
+_IN_LIST_RE = re.compile(r"\bIN\s*\(([^()]*)\)", re.IGNORECASE)
+
+
+def _part_terms(text: str) -> set[str]:
+    terms: set[str] = set()
+    for tok in _TOKEN_SPLIT_RE.split(text.lower()):
+        if len(tok) < 3 or tok in _PART_STOP or tok.isdigit():
+            continue
+        terms.add(tok[:-1] if tok.endswith("s") and len(tok) > 4 else tok)
+    return terms
+
+
+def _missing_question_part(
+    question: str, sql: str, rows: list[dict[str, Any]], text: str
+) -> str | None:
+    """A question with two parts needs evidence for both parts in the result.
+
+    Only English questions with a clear second clause are checked, and only
+    when the clause has content words. A part counts as covered when one of
+    its content words appears in the SQL, the column names, or the answer text.
+    """
+    parts = [p for p in _PART_SPLIT_RE.split(question or "") if p and p.strip()]
+    if len(parts) < 2:
+        return None
+    cols = " ".join(str(c) for c in (rows[0].keys() if rows else []))
+    sql_words = re.sub(r"\border\s+by\b", " ", sql or "", flags=re.IGNORECASE)
+    hay = " ".join([sql_words, cols.replace("_", " "), text or ""]).lower()
+    hay_terms = _part_terms(hay)
+    for part in parts:
+        terms = _part_terms(part)
+        if len(terms) < 2:
+            continue
+        if not (terms & hay_terms):
+            return (
+                "missing_question_part: the question also asks '"
+                + part.strip()[:80]
+                + "', and the result has nothing for that part"
+            )
+    return None
+
+
+def _dropped_listed_ids(sql: str, rows: list[dict[str, Any]]) -> str | None:
+    """Ids named in an IN list that do not appear in the result were dropped.
+
+    Typical cause: the query starts from a related table, so an id with no
+    matching rows disappears. Keep it with a LEFT JOIN or a UNION of the list.
+    """
+    wanted: list[str] = []
+    for m in _IN_LIST_RE.finditer(sql or ""):
+        ids = _CODE_ID_RE.findall(m.group(1))
+        if len(ids) >= 2:
+            wanted.extend(ids)
+    if not wanted or not rows:
+        return None
+    present = json.dumps(rows, default=str, ensure_ascii=False)
+    missing = [i for i in dict.fromkeys(wanted) if i not in present]
+    if not missing or len(missing) == len(set(wanted)):
+        return None
+    return (
+        "dropped_listed_ids: "
+        + ", ".join(missing)
+        + " are in the SQL IN list but missing from the result; keep every listed id, "
+        "with zero or none when it has no matching rows"
+    )
 
 
 def _answer_quality_concern(
