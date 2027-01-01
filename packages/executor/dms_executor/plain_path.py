@@ -5599,7 +5599,7 @@ def _abstain_env(
     code: str = "",
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
-    from dms_core.ov_chat import vault_locked
+    from dms_core.ov_chat import busy_text, is_busy_reason, retry_from_reason, vault_locked
 
     from dms_executor.abstain import build_abstain
     from dms_executor.plain_reasons import plain_text
@@ -5611,6 +5611,9 @@ def _abstain_env(
     if reason in ("OvCallError", "model_unreachable") and vault_locked():
         code = "vault_locked"
         text = VAULT_LOCKED
+    elif reason == "OvBusy" or is_busy_reason(code) or is_busy_reason(reason):
+        wait = retry_from_reason(code) if is_busy_reason(code) else retry_from_reason(reason)
+        text = busy_text(wait)
     elif reason == "OvCallError":
         # The model call failed. Say that, not that the question failed.
         text = MODEL_SILENT

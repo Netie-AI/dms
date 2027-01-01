@@ -91,6 +91,7 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 ALLOWED_GET_PATHS = frozenset(
     [
         "/health",
+        "/live",
         "/v1/auth/providers",
         *[
             f"/v1/auth/oidc/{name}/{step}"

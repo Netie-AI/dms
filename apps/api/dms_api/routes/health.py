@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -228,8 +229,26 @@ def _database_reachable(url: str) -> bool:
     return True
 
 
+def _openvault_liveness(url: str) -> dict[str, Any]:
+    """First OpenVault path that answers. Fallbacks stay in this worker."""
+    ov = _probe(url, "/api/healthz")
+    if ov.get("ok"):
+        return ov
+    for alt in ("/health", "/keys/jwks", "/api/health"):
+        cand = _probe(url, alt)
+        if cand.get("ok"):
+            return cand
+    return ov
+
+
 #: BUSY-LINE-02: health has its own threads, so it answers while asks hold the pool.
 _HEALTH_THREADS = CapacityLimiter(4)
+
+
+@router.get("/live")
+async def live() -> dict[str, str]:
+    """Process liveness. Asks no dependency, so a 5 s check cannot fail a working API."""
+    return {"status": "ok", "product": "dms"}
 
 
 @router.get("/health")
@@ -238,9 +257,26 @@ async def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, A
 
 
 def health_report(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
-    cortex_liveness = _probe(settings.cortex_url, "/health")
-    cortex_contract = _probe_cortex_contract(settings.cortex_url)
-    cortex_jwks = _probe_cortex_jwks_refresh(settings.cortex_url)
+    # Independent probes used to run one after the other (2 to 9 s on a busy NAS).
+    db_url = settings.database_url
+    check_db = bool(binding.persistent and db_url)
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        live_f = pool.submit(_probe, settings.cortex_url, "/health")
+        contract_f = pool.submit(_probe_cortex_contract, settings.cortex_url)
+        jwks_f = pool.submit(_probe_cortex_jwks_refresh, settings.cortex_url)
+        ov_f = pool.submit(_openvault_liveness, settings.openvault_url)
+        trust_f = pool.submit(_probe_openvault_trust, settings.openvault_url)
+        sealed_f = pool.submit(vault_locked, settings.openvault_url)
+        db_f = (
+            pool.submit(_database_reachable, db_url) if check_db and db_url else None
+        )
+        cortex_liveness = live_f.result()
+        cortex_contract = contract_f.result()
+        cortex_jwks = jwks_f.result()
+        ov = ov_f.result()
+        trust = trust_f.result()
+        sealed = sealed_f.result()
+        db_ok = True if db_f is None else db_f.result()
     cortex = {
         **cortex_liveness,
         "ok": bool(
@@ -257,27 +293,14 @@ def health_report(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, 
     elif cortex_contract.get("ok") and not cortex_jwks.get("ok"):
         cortex["error"] = cortex_jwks.get("hint") or cortex_jwks.get("error")
 
-    ov = _probe(settings.openvault_url, "/api/healthz")
-    if not ov.get("ok"):
-        for alt in ("/health", "/keys/jwks", "/api/health"):
-            cand = _probe(settings.openvault_url, alt)
-            if cand.get("ok"):
-                ov = cand
-                break
-    trust = _probe_openvault_trust(settings.openvault_url)
     ov_root = _openvault_root_hint()
     prompts = health_plain_prompts()
     status = health_status(binding.persistent)
     if not prompts.get("ok") and status == "ok":
         status = "degraded"
-    sealed = vault_locked(settings.openvault_url)
     if sealed:
         status = "degraded"
-    database_down = bool(
-        binding.persistent
-        and settings.database_url
-        and not _database_reachable(settings.database_url)
-    )
+    database_down = bool(check_db and not db_ok)
     if database_down:
         status = "degraded"
     body = {

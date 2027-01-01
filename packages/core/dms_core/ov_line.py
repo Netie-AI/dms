@@ -1,10 +1,10 @@
 """BUSY-LINE-01: the waiting line for a busy OpenVault.
 
-Off unless ``DMS_BUSY_WAIT_S`` is a number above 0. On, a 429 (nothing was sent
-to a provider) puts the call in a line instead of failing the ask. People take
-turns: the one served longest ago goes next, so one person's many asks cannot
-starve the others. An ask waits at most ``DMS_BUSY_WAIT_S`` seconds in total,
-and never past its own bound deadline.
+On by default for 90 s, the same wait the team install writes. ``DMS_BUSY_WAIT_S=0``
+turns it off. On, a 429 (nothing was sent to a provider) puts the call in a line
+instead of failing the ask. People take turns: the one served longest ago goes
+next, so one person's many asks cannot starve the others. An ask waits at most
+``DMS_BUSY_WAIT_S`` seconds in total, and never past its own bound deadline.
 
 One process only, which is how DMS runs.
 """
@@ -20,6 +20,8 @@ from collections import OrderedDict, deque
 from contextvars import ContextVar, Token
 
 WAIT_ENV = "DMS_BUSY_WAIT_S"
+#: Team install writes 90. Unset uses the same, so a small team queues.
+DEFAULT_WAIT_S = 90.0
 #: Least time between two sends taken from the line.
 START_GAP_S = 0.2
 JITTER_MAX = 0.20
@@ -50,8 +52,11 @@ def client_gone() -> bool:
 
 
 def wait_budget_s() -> float:
+    raw = os.environ.get(WAIT_ENV)
+    if raw is None or not str(raw).strip():
+        return DEFAULT_WAIT_S
     try:
-        value = float(os.environ.get(WAIT_ENV, "").strip() or 0)
+        value = float(str(raw).strip())
     except ValueError:
         return 0.0
     return value if math.isfinite(value) and value > 0 else 0.0

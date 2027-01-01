@@ -13,6 +13,13 @@ def test_create_app():
     assert app.title == "DMS API"
 
 
+def test_live_route():
+    client = TestClient(create_app())
+    r = client.get("/live")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok", "product": "dms"}
+
+
 def test_health_route():
     get_settings.cache_clear()
     client = TestClient(create_app())

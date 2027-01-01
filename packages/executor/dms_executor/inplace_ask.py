@@ -105,6 +105,14 @@ from dms_executor.row_notices import notices, unstored_currency
 
 PROMPT_ROWS_WINDOW = 100
 
+
+def _busy_or_plain_fallback(code: str) -> str:
+    from dms_core.ov_chat import busy_text, is_busy_reason, retry_from_reason
+
+    if is_busy_reason(code):
+        return busy_text(retry_from_reason(code))
+    return "I could not complete a query for this question."
+
 _DIRECTORY_UNMASK_COLS = frozenset(
     {
         "person_id",
@@ -1244,7 +1252,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             else plain_text(
                 state.stop_code
                 or reason_code((reason == "identical_sql" and state.repeated) or reason),
-                "I could not complete a query for this question.",
+                _busy_or_plain_fallback(state.stop_code),
             )
         ),
         sql_used=state.sql,
