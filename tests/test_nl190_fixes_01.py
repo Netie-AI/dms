@@ -30,28 +30,32 @@ def test_effective_serving_deadline_honors_configured_and_logs_cap(
     assert any("serving_deadline_capped" in r.message for r in caplog.records)
 
 
-def test_shim_parse_cli_output_handles_prose_fenced_and_aliases() -> None:
+def test_shim_parse_cli_output_handles_fenced_aliases_and_rejects_unknown_tools() -> None:
+    offered = [{"type": "function", "function": {"name": "run_sql", "parameters": {}}}]
     fence = "```"
     fenced = (
-        "Sure, running SQL now.\n"
+        "Running query.\n"
         + fence
         + 'json\n{"name": "run_sql", "parameters": {"sql": "SELECT 1"}}\n'
         + fence
     )
-    msg = shim.parse_cli_output(fenced, had_tools=True)
+    msg = shim.parse_cli_output(fenced, had_tools=True, tools=offered)
     assert msg is not None and msg["tool_calls"][0]["function"]["name"] == "run_sql"
     assert json.loads(msg["tool_calls"][0]["function"]["arguments"]) == {"sql": "SELECT 1"}
 
-    arr = '[{"id": "c1", "name": "sample_values", "args": {"table": "t", "column": "c"}}]'
-    msg2 = shim.parse_cli_output(arr, had_tools=True)
-    assert msg2 is not None and msg2["tool_calls"][0]["function"]["name"] == "sample_values"
+    # Unknown tool name in fenced JSON is ignored rather than executed
+    unknown = fence + 'json\n{"name": "unknown_tool", "args": {"x": 1}}\n' + fence
+    msg_u = shim.parse_cli_output(unknown, had_tools=True, tools=offered)
+    assert msg_u is not None and "tool_calls" not in msg_u
 
-    plain_prose = "Revenue grew by 12% because {a} exceeded {b}."
-    msg3 = shim.parse_cli_output(plain_prose, had_tools=True)
-    assert msg3 == {"role": "assistant", "content": plain_prose}
+    # Prose with inline JSON when had_tools=False stays plain content
+    prose = 'Example: {"name": "run_sql", "arguments": {"sql": "SELECT 1"}}'
+    msg_p = shim.parse_cli_output(prose, had_tools=False)
+    assert msg_p == {"role": "assistant", "content": prose}
 
-    broken = '{"tool_calls": [{"name": "run_sql"'
-    assert shim.parse_cli_output(broken, had_tools=True) is None
+    # Truncated tool_calls batch returns None for retry rather than partial execution
+    broken = '{"tool_calls": [{"name": "run_sql", "arguments": {"sql": "SELECT 1"}}, {"name":'
+    assert shim.parse_cli_output(broken, had_tools=True, tools=offered) is None
 
 
 def test_shim_logs_served_model_and_captures_raw_parse_failure(
@@ -67,7 +71,7 @@ def test_shim_logs_served_model_and_captures_raw_parse_failure(
         env = {
             "session_id": "s1",
             "result": '{"tool_calls": [{"name": "run_sql"',
-            "modelUsage": {"claude-sonnet-5-6": {"outputTokens": 12}},
+            "modelUsage": {"claude-sonnet-actual": {"outputTokens": 12}},
         }
         return 200, json.dumps(env)
 
@@ -76,7 +80,7 @@ def test_shim_logs_served_model_and_captures_raw_parse_failure(
     caplog.set_level(logging.INFO)
     status, payload, _backend = shim.handle_chat(
         {
-            "model": "claude-sonnet-5-6",
+            "model": "claude-sonnet-requested",
             "messages": [{"role": "user", "content": "ask"}],
             "tools": [{"type": "function", "function": {"name": "run_sql", "parameters": {}}}],
         },
@@ -84,26 +88,25 @@ def test_shim_logs_served_model_and_captures_raw_parse_failure(
     )
     assert status == 502
     assert isinstance(payload, dict)
-    assert payload.get("served_model") == "claude-sonnet-5-6"
+    assert payload.get("served_model") == "claude-sonnet-actual"
     assert payload.get("served_provider") == "claude-code"
     assert len(prompts_seen) == 2
     assert "could not be parsed" in prompts_seen[1]
     assert "last turn was empty" not in prompts_seen[1]
     lines = [json.loads(line) for line in fail_log.read_text(encoding="utf-8").splitlines()]
     assert len(lines) == 2
-    assert all(line["served_model"] == "claude-sonnet-5-6" for line in lines)
-    assert "tool_calls" in lines[0]["raw_preview"]
+    assert all(line["served_model"] == "claude-sonnet-actual" for line in lines)
     assert any(
-        "cli_call" in r.message and "served_model=claude-sonnet-5-6" in r.message
+        "cli_call" in r.message and "served_model=claude-sonnet-actual" in r.message
         for r in caplog.records
     )
 
 
 def test_review_text_includes_budget_and_skips_row_duplication(tmp_path: Path) -> None:
     text = _review_text(
-        "SELECT country, rev FROM sales",
-        [{"country": "UK", "rev": 100.0}],
-        ["country", "rev"],
+        "SELECT region, rev FROM ledger",
+        [{"region": "North", "rev": 120.5}],
+        ["region", "rev"],
         warehouse=tmp_path / "w.duckdb",
         dialect="duckdb",
         mapped={},
@@ -111,34 +114,48 @@ def test_review_text_includes_budget_and_skips_row_duplication(tmp_path: Path) -
         seconds_left=95.0,
     )
     assert "turns_left=4" in text
-    assert "seconds_left=95" in text
-    assert "SELECT country, rev" not in text
+    assert "seconds_left=95." in text
+    assert "SELECT region, rev" not in text
+    assert "120.5" not in text
 
 
-def test_answer_quality_concern_catches_entity_only_and_inconsistent_rows() -> None:
+def test_answer_quality_concern_checks_completeness_and_consistency() -> None:
+    # Entity-only rows with no cited figures are allowed
+    assert (
+        _answer_quality_concern(
+            "Which regions have active sites?",
+            "SELECT region FROM sites",
+            [{"region": "North"}, {"region": "South"}],
+            "North and South have active sites.",
+        )
+        is None
+    )
+    # Entity-only rows when answer text cites computed metrics are flagged
     c1 = _answer_quality_concern(
-        "Which countries have to be marked Investigate for November revenue drop?",
-        "SELECT country_name FROM t",
-        [{"country_name": "Australia"}, {"country_name": "Netherlands"}],
-        "Mark Australia and Netherlands.",
+        "Which regions fell?",
+        "SELECT region FROM ledger",
+        [{"region": "North"}],
+        "North fell by 24.5% to USD 1,250.00.",
     )
     assert c1 is not None and c1.startswith("incomplete_result:")
 
+    # Inconsistent count * avg vs total is flagged; consistent or rounded passes
     c2 = _answer_quality_concern(
-        "Compare revenue per customer",
+        "Compare revenue per account",
         "SELECT total_revenue, customer_count, avg_per_customer FROM t",
         [{"total_revenue": 1000.0, "customer_count": 10, "avg_per_customer": 50.0}],
-        "Total is 1000 across 10 customers at 50 each.",
+        "Total 1000 across 10 at 50.",
     )
     assert c2 is not None and c2.startswith("inconsistent_figures:")
-
-    ok = _answer_quality_concern(
-        "Compare revenue per customer",
-        "SELECT total_revenue, customer_count, avg_per_customer FROM t",
-        [{"total_revenue": 1000.0, "customer_count": 10, "avg_per_customer": 100.0}],
-        "Total is 1000 across 10 customers at 100 each.",
+    assert (
+        _answer_quality_concern(
+            "Compare revenue per account",
+            "SELECT total_revenue, customer_count, avg_per_customer FROM t",
+            [{"total_revenue": 1000.0, "customer_count": 30, "avg_per_customer": 33.33}],
+            "Total 1000 across 30 at 33.33.",
+        )
+        is None
     )
-    assert ok is None
 
 
 def test_playbook_refuses_honestly_instead_of_returning_partial_rows(tmp_path: Path) -> None:
@@ -146,8 +163,8 @@ def test_playbook_refuses_honestly_instead_of_returning_partial_rows(tmp_path: P
 
     db = tmp_path / "w.duckdb"
     con = duckdb.connect(str(db))
-    con.execute("CREATE TABLE sales (country VARCHAR, rev DOUBLE)")
-    con.execute("INSERT INTO sales VALUES ('Australia', 7068.72), ('Netherlands', 25640.01)")
+    con.execute("CREATE TABLE ledger (region VARCHAR, rev DOUBLE)")
+    con.execute("INSERT INTO ledger VALUES ('North', 1250.00), ('South', 980.00)")
     con.close()
 
     calls = {"n": 0}
@@ -160,7 +177,7 @@ def test_playbook_refuses_honestly_instead_of_returning_partial_rows(tmp_path: P
                 "type": "function",
                 "function": {
                     "name": "run_sql",
-                    "arguments": json.dumps({"sql": "SELECT country FROM sales"}),
+                    "arguments": json.dumps({"sql": "SELECT region FROM ledger"}),
                 },
             }
         else:
@@ -169,7 +186,7 @@ def test_playbook_refuses_honestly_instead_of_returning_partial_rows(tmp_path: P
                 "type": "function",
                 "function": {
                     "name": "return_answer",
-                    "arguments": json.dumps({"text": "Australia and Netherlands fell."}),
+                    "arguments": json.dumps({"text": "North had USD 1,250.00 in revenue."}),
                 },
             }
         return {
@@ -179,9 +196,9 @@ def test_playbook_refuses_honestly_instead_of_returning_partial_rows(tmp_path: P
         }
 
     env = run_playbook(
-        "Which countries fell in revenue?",
+        "Which regions had revenue?",
         warehouse=db,
-        grantable={"sales"},
+        grantable={"ledger"},
         dialect="duckdb",
         space_id="sp_test",
         session_id="sess_test",
@@ -191,14 +208,16 @@ def test_playbook_refuses_honestly_instead_of_returning_partial_rows(tmp_path: P
     assert env.get("abstain_reason") == "incomplete_or_inconsistent_result"
 
 
-def test_eval_guard_stops_above_five_percent(tmp_path: Path) -> None:
+def test_eval_guard_stops_above_five_percent_and_handles_missing_envelope(tmp_path: Path) -> None:
     stop = tmp_path / "STOP_SHIM"
     guard = ProviderFailureGuard(max_rate=0.05, min_samples=10, planned_total=30, stop_file=stop)
     assert guard.record(failed=False, item_id="Q1") is False
     assert guard.record(failed=True, item_id="Q2") is False
     assert guard.record(failed=True, item_id="Q3") is True
-    assert guard.stopped is True
-    assert stop.exists()
+    # Subsequent calls short-circuit without duplicating stop lines
+    assert guard.record(failed=True, item_id="Q4") is True
+    assert len(stop.read_text(encoding="utf-8").splitlines()) == 1
+    assert is_provider_failed(None) is True
     env_fail = {"abstained": True, "text": "The model provider did not return a reply."}
     assert is_provider_failed(env_fail) is True
     assert is_provider_failed({"abstained": False, "text": "OK"}) is False

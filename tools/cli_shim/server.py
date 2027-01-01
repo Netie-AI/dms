@@ -909,11 +909,16 @@ def _single_tool_spec(tools: list[Any] | None) -> tuple[str, set[str], set[str]]
 
 
 def _iter_json_candidates(raw: str) -> list[Any]:
-    """Extract JSON objects or arrays from fenced blocks first, then balanced scans."""
+    """Extract JSON only from whole-reply JSON or explicit fenced blocks."""
     out: list[Any] = []
     text = raw.strip()
     if not text:
         return out
+    try:
+        out.append(json.loads(text))
+        return out
+    except json.JSONDecodeError:
+        pass
     for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", text, re.S | re.I):
         chunk = m.group(1).strip()
         if not chunk:
@@ -922,24 +927,12 @@ def _iter_json_candidates(raw: str) -> list[Any]:
             out.append(json.loads(chunk))
         except json.JSONDecodeError:
             pass
-    decoder = json.JSONDecoder()
-    idx = 0
-    n = len(text)
-    while idx < n:
-        ch = text[idx]
-        if ch in "{[":
-            try:
-                obj, end = decoder.raw_decode(text, idx)
-                out.append(obj)
-                idx = max(end, idx + 1)
-                continue
-            except json.JSONDecodeError:
-                pass
-        idx += 1
     return out
 
 
-def _shape_tool_calls(calls: list[Any]) -> list[dict[str, Any]]:
+def _shape_tool_calls(
+    calls: list[Any], *, allowed: set[str] | None = None
+) -> list[dict[str, Any]]:
     shaped: list[dict[str, Any]] = []
     for index, call in enumerate(calls):
         if not isinstance(call, dict):
@@ -947,6 +940,8 @@ def _shape_tool_calls(calls: list[Any]) -> list[dict[str, Any]]:
         fn = call.get("function") if isinstance(call.get("function"), dict) else call
         name = str(fn.get("name") or "").strip()
         if not name:
+            continue
+        if allowed is not None and name not in allowed:
             continue
         if "arguments" in fn:
             args = fn.get("arguments")
@@ -972,13 +967,12 @@ def _shape_tool_calls(calls: list[Any]) -> list[dict[str, Any]]:
 
 
 def _looks_like_broken_tool_call(text: str) -> bool:
-    low = text.lower()
-    if '"tool_calls"' in low or "<invoke" in low or "<tool_call" in low:
-        return True
     stripped = text.strip()
     if stripped.startswith("{") and not stripped.endswith("}"):
         return True
     if stripped.startswith("[") and not stripped.endswith("]"):
+        return True
+    if stripped.startswith("<invoke") or stripped.startswith("<tool_call"):
         return True
     return False
 
@@ -990,23 +984,34 @@ def parse_cli_output(
     text = str(raw or "").strip()
     if not text:
         return None
+    if not had_tools:
+        try:
+            whole = json.loads(text)
+        except json.JSONDecodeError:
+            return {"role": "assistant", "content": text}
+        if isinstance(whole, dict) and isinstance(whole.get("content"), str):
+            return {"role": "assistant", "content": whole["content"]}
+        return {"role": "assistant", "content": text}
+    if _looks_like_broken_tool_call(text):
+        return None
+    allowed_names = set(_tool_names(tools)) if tools else None
     single = _single_tool_spec(tools)
     candidates = _iter_json_candidates(text)
     for item in candidates:
         if isinstance(item, dict):
             calls = item.get("tool_calls")
             if isinstance(calls, list) and calls:
-                shaped = _shape_tool_calls(calls)
+                shaped = _shape_tool_calls(calls, allowed=allowed_names)
                 if shaped:
                     return {"role": "assistant", "content": None, "tool_calls": shaped}
             if isinstance(item.get("name"), str) and any(
                 k in item for k in ("arguments", "input", "parameters", "args")
             ):
-                shaped = _shape_tool_calls([item])
+                shaped = _shape_tool_calls([item], allowed=allowed_names)
                 if shaped:
                     return {"role": "assistant", "content": None, "tool_calls": shaped}
         elif isinstance(item, list) and item and all(isinstance(x, dict) for x in item):
-            shaped = _shape_tool_calls(item)
+            shaped = _shape_tool_calls(item, allowed=allowed_names)
             if shaped:
                 return {"role": "assistant", "content": None, "tool_calls": shaped}
     for item in candidates:
@@ -1037,11 +1042,7 @@ def parse_cli_output(
             value = item.get(key)
             if isinstance(value, str) and value.strip():
                 return {"role": "assistant", "content": value.strip()}
-    if had_tools and (
-        _looks_like_broken_tool_call(text)
-        or text.startswith("{")
-        or text.startswith("[")
-    ):
+    if text.startswith("{") or text.startswith("["):
         return None
     return {"role": "assistant", "content": text}
 

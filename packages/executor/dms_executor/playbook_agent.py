@@ -150,6 +150,7 @@ def run_playbook(
     kept: list[dict[str, Any]] = []
     candidates: list[tuple[str, str]] = []
     ask_text = ""
+    last_concern = ""
     allow_sql = True
     _SERVED_MODEL.set("")
     _SERVED_PROVIDER.set("")
@@ -323,6 +324,7 @@ def run_playbook(
                 candidates.append((ran, fingerprint))
                 kept.append({"sql": ran, "rows": rows, "cols": cols})
                 last_sql, last_rows, last_cols = ran, rows, cols
+                last_concern = ""
                 inline = str(args.get("answer") or "").strip()
                 if (
                     inline
@@ -357,6 +359,7 @@ def run_playbook(
                     else None
                 )
                 if concern:
+                    last_concern = concern
                     messages.append(
                         _tool_result(
                             call,
@@ -417,8 +420,10 @@ def run_playbook(
 
     if last_rows and not ask_text:
         fallback_text = _rows_sentence(last_rows, last_cols)
-        exit_concern = _semantic_concern(question, last_sql, last_rows) or _answer_quality_concern(
-            question, last_sql, last_rows, fallback_text
+        exit_concern = (
+            last_concern
+            or _semantic_concern(question, last_sql, last_rows)
+            or _answer_quality_concern(question, last_sql, last_rows, fallback_text)
         )
         if exit_concern:
             return _abstain_incomplete(
@@ -1197,13 +1202,18 @@ def _figures_ok(text: str, rows: list[dict[str, Any]], question: str) -> bool:
     return numbers_backed(text, rows, question)
 
 
-_QUANT_ASK_RE = re.compile(
-    r"\b(how much|how many|total|sum|average|avg|revenue|sales|margin|growth|change|"
-    r"increase|decrease|fell|rose|drop|top\s+\d+|rank|highest|lowest|largest|smallest|"
-    r"most|least|compare|comparison|investigate|threshold|percent|percentage|rate|ratio)\b",
+_METRIC_TEXT_RE = re.compile(
+    r"(?:[$£€¥]|\b(?:GBP|USD|RM|MYR|EUR)\b)\s*\d[\d,]*(?:\.\d+)?"
+    r"|\b\d+(?:\.\d+)?\s*%"
+    r"|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b"
+    r"|\b\d+\.\d{2,}\b",
     re.IGNORECASE,
 )
-_TEXT_NUM_RE = re.compile(r"(?:[$£€¥]|\bGBP\b|\bUSD\b|\bRM\b|\bMYR\b)?\s*\d[\d,]*(?:\.\d+)?\s*%?")
+_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _col_tokens(name: str) -> set[str]:
+    return {tok for tok in _TOKEN_SPLIT_RE.split(str(name).lower()) if tok}
 
 
 def _as_number(value: Any) -> float | None:
@@ -1229,22 +1239,25 @@ def _answer_quality_concern(
     text: str,
 ) -> str | None:
     """Generic completeness and numeric-consistency check before serving rows."""
-    _ = sql
+    _ = (question, sql)
     if not rows:
         return None
     has_numeric = False
     for row in rows:
         for val in row.values():
-            if _as_number(val) is not None:
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
                 has_numeric = True
                 break
         if has_numeric:
             break
-    if not has_numeric and (_QUANT_ASK_RE.search(question) or _TEXT_NUM_RE.search(text or "")):
+    # Completeness: flag entity-only rows only when the answer text itself cites
+    # computed numeric figures (currency, percentages, formatted decimals) not in rows.
+    if not has_numeric and _METRIC_TEXT_RE.search(text or ""):
         return (
-            "incomplete_result: the final rows omit supporting numeric measure columns; "
-            "include the supporting figures in the final SQL result"
+            "incomplete_result: the answer cites numeric figures that are missing from "
+            "the final rows; include the supporting numeric columns in the final SQL result"
         )
+    # Consistency: only when a row has exactly one total, one count, and one per-unit average.
     for row in rows:
         totals: list[float] = []
         counts: list[float] = []
@@ -1253,28 +1266,17 @@ def _answer_quality_concern(
             num = _as_number(val)
             if num is None:
                 continue
-            low = str(col).lower()
-            if any(k in low for k in ("per_", "avg", "mean", "spend_per")):
+            toks = _col_tokens(col)
+            if toks & {"avg", "average", "mean", "per"}:
                 avgs.append(num)
-            elif any(k in low for k in ("count", "customers", "orders", "qty", "units", "n_")):
+            elif toks & {"count", "cnt", "customers", "orders", "qty", "units"}:
                 counts.append(num)
-            elif any(k in low for k in ("total", "revenue", "amount", "sales", "spend", "net_")):
+            elif toks & {"total", "revenue", "amount", "sales", "net"}:
                 totals.append(num)
-        if totals and counts and avgs:
-            matched = False
-            for t_val in totals:
-                for c_val in counts:
-                    for a_val in avgs:
-                        prod = c_val * a_val
-                        denom = max(abs(t_val), 1.0)
-                        if abs(prod - t_val) / denom <= 0.02:
-                            matched = True
-                            break
-                    if matched:
-                        break
-                if matched:
-                    break
-            if not matched:
+        if len(totals) == 1 and len(counts) == 1 and len(avgs) == 1:
+            prod = counts[0] * avgs[0]
+            denom = max(abs(totals[0]), 1.0)
+            if abs(prod - totals[0]) / denom > 0.02:
                 return (
                     "inconsistent_figures: count * per-unit average does not match "
                     "the total in the returned row; compute all parts over the same population"
