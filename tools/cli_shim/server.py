@@ -554,12 +554,7 @@ class WorkerPool:
                 _run_job(job, self.config, sessions)
             except Exception:
                 job.status = 502
-                err_body: dict[str, Any] = {"error": {"type": "cli_failed", "message": "cli"}}
-                if job.served_model:
-                    err_body["served_model"] = job.served_model
-                if job.served_provider:
-                    err_body["served_provider"] = job.served_provider
-                job.payload = err_body
+                job.payload = _cli_error_payload(job)
             finally:
                 job.event.set()
                 self.config.slots.release()
@@ -1509,6 +1504,30 @@ def _completion_empty(payload: dict[str, Any] | None) -> bool:
     return _message_empty(msg)
 
 
+def _record_cli_call(job: Job, slot: Any, status: int, raw: str, *, retry: int) -> str:
+    served = served_name(raw, slot.backend)
+    if served:
+        job.served_model = served
+        job.served_provider = "claude-code" if slot.backend == "claude" else slot.backend
+    LOG.info(
+        "cli_call backend=%s status=%s served_model=%s retry=%s",
+        slot.label,
+        status,
+        served or "unknown",
+        retry,
+    )
+    return served
+
+
+def _cli_error_payload(job: Job) -> dict[str, Any]:
+    body: dict[str, Any] = {"error": {"type": "cli_failed", "message": "cli"}}
+    if job.served_model:
+        body["served_model"] = job.served_model
+    if job.served_provider:
+        body["served_provider"] = job.served_provider
+    return body
+
+
 def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
     started = time.monotonic()
     deadline = started + config.timeout_s
@@ -1610,17 +1629,9 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             )
                             completed_payload["usage"] = _usage(raw)
                     elif status == 200:
-                        served = served_name(raw, slot.backend)
-                        job.served_model = served
-                        job.served_provider = (
-                            "claude-code" if slot.backend == "claude" else slot.backend
-                        )
-                        LOG.info(
-                            "cli_call backend=%s status=%s served_model=%s retry=0",
-                            slot.label,
-                            status,
-                            served,
-                        )
+                        job.served_model = ""
+                        job.served_provider = ""
+                        served = _record_cli_call(job, slot, status, raw, retry=0)
                         inner, sid = unwrap_cli_envelope(raw)
                         if sid and session_key:
                             sessions[session_key] = sid
@@ -1640,18 +1651,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                                 system=job.agent_system,
                                 model=job.model,
                             )
-                            served = served_name(raw, slot.backend)
-                            if served:
-                                job.served_model = served
-                                job.served_provider = (
-                                    "claude-code" if slot.backend == "claude" else slot.backend
-                                )
-                            LOG.info(
-                                "cli_call backend=%s status=%s served_model=%s retry=1",
-                                slot.label,
-                                status,
-                                served,
-                            )
+                            served = _record_cli_call(job, slot, status, raw, retry=1)
                             if status == 200:
                                 inner, sid = unwrap_cli_envelope(raw)
                                 if sid and session_key:
@@ -1689,12 +1689,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                 job.status = last_status
                 job.backend = used
                 job.latency_ms = (time.monotonic() - started) * 1000.0
-                err_body: dict[str, Any] = {"error": {"type": "cli_failed", "message": "cli"}}
-                if job.served_model:
-                    err_body["served_model"] = job.served_model
-                if job.served_provider:
-                    err_body["served_provider"] = job.served_provider
-                job.payload = err_body
+                job.payload = _cli_error_payload(job)
                 job.progress = f"backend={used} failed"
                 return
     job.status = last_status
@@ -1711,12 +1706,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
             }
         }
     else:
-        err_body2: dict[str, Any] = {"error": {"type": "cli_failed", "message": "cli"}}
-        if job.served_model:
-            err_body2["served_model"] = job.served_model
-        if job.served_provider:
-            err_body2["served_provider"] = job.served_provider
-        job.payload = err_body2
+        job.payload = _cli_error_payload(job)
     job.progress = f"backend={used} failed"
     _ = last_raw
 

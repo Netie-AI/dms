@@ -290,12 +290,8 @@ def run_playbook(
                 except Exception:  # noqa: BLE001
                     sec_left = None
                 review = _review_text(
-                    ran,
                     shown,
                     cols,
-                    warehouse=warehouse,
-                    dialect=dialect or str(mapped.get("dialect") or ""),
-                    mapped=mapped,
                     book=book,
                     turns_left=max(0, MAX_TURNS - turns),
                     seconds_left=sec_left,
@@ -616,18 +612,13 @@ _DIALECT_NOTES = {
 
 
 def _review_text(
-    sql: str,
     rows: list[dict[str, Any]],
     cols: list[str],
     *,
-    warehouse: Path,
-    dialect: str,
-    mapped: Mapping[str, Any],
     book: Mapping[str, Any] | None = None,
     turns_left: int | None = None,
     seconds_left: float | None = None,
 ) -> str:
-    _ = (sql, warehouse, dialect, mapped)
     budget_parts: list[str] = []
     if turns_left is not None:
         budget_parts.append(f"turns_left={turns_left}")
@@ -681,35 +672,17 @@ def _provider_failed(
     session_id: str | None,
     reason: str = "provider_failed",
 ) -> dict[str, Any]:
-    from dms_core.ids import mint_id
-
-    from dms_executor.abstain import build_abstain
-
-    if reason == "usage_limited":
-        text = "The model provider is usage-limited, so no figure was given."
-    elif reason == "model_timeout":
-        text = "The AI service did not answer in time, so no figure was given."
-    elif reason == "turns_exhausted":
-        text = "The answer used the turns allowed, so no figure was given."
-    else:
-        text = "The model provider did not return a reply, so no figure was given."
-    env = build_abstain(
-        reason=reason,
-        question=question,
-        stage="playbook",
-        answer_id=mint_id("ans"),
-        text=text,
-        values=[],
-        rows=[],
-        sql_used=None,
-        space_id=space_id,
-        session_id=session_id,
-        ask_mode="live",
-        route="provider_failed",
+    messages = {
+        "usage_limited": "The model provider is usage-limited, so no figure was given.",
+        "model_timeout": "The AI service did not answer in time, so no figure was given.",
+        "turns_exhausted": "The answer used the turns allowed, so no figure was given.",
+    }
+    text = messages.get(
+        reason, "The model provider did not return a reply, so no figure was given."
     )
+    env = _abstain(question, reason, text, space_id=space_id, session_id=session_id, route=reason)
     env["status"] = reason
-    env["route"] = reason
-    return _stamp(env)
+    return env
 
 
 def _schema_from_map(mapped: Mapping[str, Any]) -> str:
@@ -1291,30 +1264,18 @@ def _abstain_incomplete(
     space_id: str | None,
     session_id: str | None,
 ) -> dict[str, Any]:
-    from dms_core.ids import mint_id
-
-    from dms_executor.abstain import build_abstain
-
-    env = build_abstain(
-        reason="incomplete_or_inconsistent_result",
-        question=question,
-        stage="playbook",
-        answer_id=mint_id("ans"),
-        text=(
-            "I could not verify a complete and consistent set of supporting figures "
-            "for this answer, so I did not return partial figures."
-        ),
-        values=[],
-        rows=[],
-        sql_used=None,
+    env = _abstain(
+        question,
+        "incomplete_or_inconsistent_result",
+        "I could not verify a complete and consistent set of supporting figures "
+        "for this answer, so I did not return partial figures.",
         space_id=space_id,
         session_id=session_id,
-        ask_mode="live",
         route="playbook",
     )
     env["abstain_reason"] = "incomplete_or_inconsistent_result"
     env["assumptions"] = [reason]
-    return _stamp(env)
+    return env
 
 
 def _rows_sentence(rows: list[dict[str, Any]], cols: list[str]) -> str:
@@ -1379,26 +1340,9 @@ def _ask_back(
     space_id: str | None,
     session_id: str | None,
 ) -> dict[str, Any]:
-    from dms_core.ids import mint_id
-
-    from dms_executor.abstain import build_abstain
-
-    env = build_abstain(
-        reason="playbook_ask_back",
-        question=question,
-        stage="playbook",
-        answer_id=mint_id("ans"),
-        text=text,
-        values=[],
-        rows=[],
-        sql_used=None,
-        space_id=space_id,
-        session_id=session_id,
-        ask_mode="live",
-        route="abstain",
-    )
+    env = _abstain(question, "playbook_ask_back", text, space_id=space_id, session_id=session_id)
     env["clarify"] = {"question": text, "blocks": False}
-    return _stamp(env)
+    return env
 
 
 def _abstain(
@@ -1408,6 +1352,7 @@ def _abstain(
     *,
     space_id: str | None,
     session_id: str | None,
+    route: str = "abstain",
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
@@ -1425,7 +1370,7 @@ def _abstain(
         space_id=space_id,
         session_id=session_id,
         ask_mode="live",
-        route="abstain",
+        route=route,
     )
     return _stamp(env)
 

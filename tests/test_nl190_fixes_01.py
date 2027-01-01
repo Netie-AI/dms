@@ -15,7 +15,12 @@ from dms_executor.playbook_agent import (
 )
 
 from tools.cli_shim import server as shim
-from tools.eval_guard import ProviderFailureGuard, is_provider_failed
+from tools.eval_guard import (
+    ProviderFailureGuard,
+    StaleHeadError,
+    is_provider_failed,
+    verify_pr_head_fresh,
+)
 
 
 def test_effective_serving_deadline_honors_configured_and_logs_cap(
@@ -103,13 +108,10 @@ def test_shim_logs_served_model_and_captures_raw_parse_failure(
 
 
 def test_review_text_includes_budget_and_skips_row_duplication(tmp_path: Path) -> None:
+    _ = tmp_path
     text = _review_text(
-        "SELECT region, rev FROM ledger",
         [{"region": "North", "rev": 120.5}],
         ["region", "rev"],
-        warehouse=tmp_path / "w.duckdb",
-        dialect="duckdb",
-        mapped={},
         turns_left=4,
         seconds_left=95.0,
     )
@@ -221,3 +223,9 @@ def test_eval_guard_stops_above_five_percent_and_handles_missing_envelope(tmp_pa
     env_fail = {"abstained": True, "text": "The model provider did not return a reply."}
     assert is_provider_failed(env_fail) is True
     assert is_provider_failed({"abstained": False, "text": "OK"}) is False
+
+
+def test_verify_pr_head_fresh_refuses_stale_sha() -> None:
+    assert verify_pr_head_fresh("6d864e4", "6d864e4abcdef123") == "6d864e4abcdef123"
+    with pytest.raises(StaleHeadError):
+        verify_pr_head_fresh("d9d50286", "6d864e4abcdef123")

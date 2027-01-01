@@ -100,3 +100,19 @@ class ProviderFailureGuard:
     def write_summary(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.summary(), indent=2), encoding="utf-8")
+
+
+class StaleHeadError(RuntimeError):
+    """Raised when a report or eval targets a SHA that is not the live PR head."""
+
+
+def verify_pr_head_fresh(reported_sha: str, live_head_sha: str) -> str:
+    """Refuse to report a SHA that does not match the current live PR head."""
+    rep = (reported_sha or '').strip().lower()
+    live = (live_head_sha or '').strip().lower()
+    if not rep or not live:
+        raise StaleHeadError("missing reported_sha or live_head_sha")
+    n = min(len(rep), len(live))
+    if n < 7 or rep[:n] != live[:n]:
+        raise StaleHeadError(f"stale SHA: reported {rep} != live PR head {live}")
+    return live
