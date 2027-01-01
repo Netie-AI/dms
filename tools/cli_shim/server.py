@@ -131,6 +131,11 @@ def pick_model(asked: str) -> str:
     return name if name in AGENT_MODELS else os.environ.get(MODEL_ENV, "").strip()
 
 
+def served_name(raw: str, backend: str) -> str:
+    """The model the CLI named, else the backend that ran. Never the requested pin."""
+    return answered_by(raw) or backend
+
+
 def answered_by(raw: str) -> str:
     """The model that wrote most of the reply, as the CLI reports it. "" when it does not say."""
     envelope = _extract_json(raw)
@@ -521,8 +526,22 @@ def choose_backend(model: str) -> str:
     return "claude"
 
 
+def model_is_pinned(model: str) -> bool:
+    """True when the caller or DMS_SHIM_MODEL named a concrete model."""
+    env = os.environ.get(MODEL_ENV, "").strip()
+    asked = (model or "").strip()
+    low = asked.lower()
+    if env and (not asked or low in {"claude", env.lower()} or asked == env):
+        return True
+    if not asked or low in {"claude", "cursor", "cursor-agent"}:
+        return False
+    return True
+
+
 def backend_chain(model: str) -> list[str]:
     first = choose_backend(model)
+    if model_is_pinned(model):
+        return [first]
     if first == "claude":
         return ["claude", "cursor-agent"]
     return ["cursor-agent"]
@@ -839,11 +858,17 @@ def parse_cli_output(
     single = _single_tool_spec(tools)
     data = _extract_json(raw)
     if data is None:
-        if had_tools:
-            if single is not None and single[0] == "return_answer" and raw.strip():
-                return {"role": "assistant", "content": raw.strip()}
+        text = raw.strip()
+        if not text:
             return None
-        return {"role": "assistant", "content": raw.strip()}
+        if had_tools and single is not None and single[0] == "return_answer":
+            return {"role": "assistant", "content": text}
+        # Ordinary final text is a usable reply even when tools were offered.
+        if had_tools and not text.startswith("{") and not text.startswith("["):
+            return {"role": "assistant", "content": text}
+        if had_tools:
+            return None
+        return {"role": "assistant", "content": text}
     calls = data.get("tool_calls")
     if not isinstance(calls, list) and isinstance(data.get("name"), str) and (
         "arguments" in data or "input" in data
@@ -897,6 +922,10 @@ def parse_cli_output(
     content = data.get("content")
     if isinstance(content, str):
         return {"role": "assistant", "content": content}
+    for key in ("text", "answer", "message"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return {"role": "assistant", "content": value.strip()}
     if had_tools:
         return None
     return {"role": "assistant", "content": raw.strip()}
@@ -1461,7 +1490,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             status = 502
                         elif status == 200 and message is not None:
                             completed_payload = openai_completion(
-                                message, model=answered_by(raw) or job.model, backend=slot.backend
+                                message, model=served_name(raw, slot.backend), backend=slot.backend
                             )
                             completed_payload["usage"] = _usage(raw)
                     elif status == 200:
@@ -1472,11 +1501,38 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             inner, had_tools=job.had_tools, tools=job.tools
                         )
                         if message is None or _message_empty(message):
-                            LOG.info("empty_reply backend=%s", slot.label)
+                            kind = (
+                                "empty_reply"
+                                if message is not None or not str(inner or "").strip()
+                                else "unparseable_reply"
+                            )
+                            LOG.info("%s retry backend=%s", kind, slot.label)
+                            status, raw = run_cli(
+                                slot.backend,
+                                job.prompt + _BLANK_REPAIR,
+                                config,
+                                binary=slot.target,
+                                system=job.agent_system,
+                                model=job.model,
+                            )
+                            if status == 200:
+                                inner, sid = unwrap_cli_envelope(raw)
+                                if sid and session_key:
+                                    sessions[session_key] = sid
+                                message = parse_cli_output(
+                                    inner, had_tools=job.had_tools, tools=job.tools
+                                )
+                        if message is None or _message_empty(message):
+                            kind = (
+                                "empty_reply"
+                                if message is not None or not str(inner or "").strip()
+                                else "unparseable_reply"
+                            )
+                            LOG.info("%s backend=%s", kind, slot.label)
                             status = 502
                         else:
                             completed_payload = openai_completion(
-                                message, model=answered_by(raw) or job.model, backend=slot.backend
+                                message, model=served_name(raw, slot.backend), backend=slot.backend
                             )
             finally:
                 backoff_delay = config.release_slot(slot, status=status, raw=raw)

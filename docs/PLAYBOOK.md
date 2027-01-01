@@ -65,9 +65,9 @@ Do not put scored-pack questions, held-out eval questions, or gold SQL from a be
 
 ## How the agent uses it
 
-The prefix is marked `cache_control: ephemeral` so a later call on the same Space can reuse it. Schema and samples come from the Space catalog, including in-place sources. SQL runs through `execute_space_sql`. Tools: `list_tables`, `describe_table`, `sample_values`, `run_sql`, `lookup_rule`, `lookup_example`, `ask_person`, `return_answer`. After a query returns rows that pass the checks, the model sees the SQL, the row count, and a few rows, and writes the answer or repairs the SQL. The common case is two or three model calls.
+The prefix is marked `cache_control: ephemeral` so a later call on the same Space can reuse it. Schema and samples come from the Space catalog, including in-place sources. SQL runs through `execute_space_sql`. Tools: `list_tables`, `describe_table`, `sample_values`, `run_sql`, `lookup_rule`, `lookup_example`, `ask_person`, `return_answer`. After a query returns rows, the tool result carries one review of grain, projection, limits, ties, counts, and units. The final executed result is the answer: exactly the rows and columns the question asks for. A simple query may return the answer in the same turn. `return_answer` may name an earlier retained result and its output columns. The common case is two or three model calls.
 
-A failed check (read-only SQL, grant, unverified join, join fan-out, currency unit, personal data, figure not in the rows) comes back as a tool error. The agent repairs the SQL or asks one specific question. A second SQL runs only after a failed check or when two results disagree. Personal data is masked or aggregated. An aggregate is not refused because the question names a person.
+A failed check (read-only SQL, grant, unverified join, join fan-out, currency unit, personal data, result shape, figure not in the rows) comes back as a tool error. The agent repairs the SQL or asks one specific question. Ask only when the question and the playbook give no defensible default. Personal data is classified once per source column and masked or aggregated. An aggregate is not refused because the question names a person. A model timeout or an exhausted turn budget is not reported as a missing provider reply.
 
 ## Run
 

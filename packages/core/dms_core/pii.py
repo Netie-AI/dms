@@ -398,6 +398,16 @@ def _typed_date_column(column: str) -> bool:
     return _TYPED_DATE_COL.search(col) is not None
 
 
+def _event_on_date(column: str, table: str | None) -> bool:
+    """paid_on / issued_on on a table that is not about a person."""
+    col = str(column or "").strip()
+    return (
+        col.lower().endswith("_on")
+        and _DOB_COL.search(col) is None
+        and not _table_points_to_birth(table)
+    )
+
+
 def _whole_date_is_dob(column: str, table: str | None) -> bool:
     """Whole-value date with no SQL lineage.
 
@@ -410,6 +420,8 @@ def _whole_date_is_dob(column: str, table: str | None) -> bool:
         return True
     if _table_points_to_birth(table) and not _typed_date_column(col):
         return True
+    if _event_on_date(col, table):
+        return False
     return not _typed_date_column(col)
 
 
@@ -497,7 +509,11 @@ def _traced_date_stays_visible(
         return False
     for src in sources:
         col = _leaf_column(src)
-        if _FREE_TEXT_COL.fullmatch(col) or not _typed_date_column(col):
+        table = str(src).replace('"', "").replace("`", "").rsplit(".", 1)
+        table_name = table[0] if len(table) == 2 else None
+        if _FREE_TEXT_COL.fullmatch(col) or not (
+            _typed_date_column(col) or _event_on_date(col, table_name)
+        ):
             return False
     return True
 

@@ -28,13 +28,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from pii_mask_check import check_all  # noqa: E402
 
-# These eight strings are masked on ca34419d. They must stay visible.
+# These date strings are masked on ca34419d. They must stay visible.
 _DATE_COLUMNS = (
     ("ts", "2026-09-30 10:00:00"),
     ("created_at", "2026-10-01"),
     ("shipped_at", "2026-09-30"),
     ("event_time", "2026-09-30"),
     ("audit_due", "2026-09-30"),
+    ("paid_on", "2026-01-04"),
 )
 _PROSE_VISIBLE = (
     "As of 2026-10-01",

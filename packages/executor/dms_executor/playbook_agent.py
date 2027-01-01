@@ -10,11 +10,11 @@ documents, schema with samples, ontology) and tools to list tables, describe
 a table, sample values, run read-only SQL, and look up a rule or an example.
 Schema comes from the Space catalog (in-place sources plus granted lake
 tables). SQL and samples run through ``execute_space_sql``. Checks that used
-to refuse (fan-out, join, personal data, mixed units) come back as tool
-errors so the model can repair the SQL or ask one specific question. Extra
-SQL runs only after a failed check, a failed self-review, or when two results
-disagree. After a query returns rows that pass the checks, the model sees
-the SQL, the row count, and a few rows, and writes the answer or repairs.
+to refuse (fan-out, join, personal data, mixed units, result shape) come
+back as tool errors so the model can repair the SQL or ask one specific
+question. After a query returns rows, the tool result carries one review
+of grain, projection, limits, ties, counts, and units. A simple query may
+return the answer in the same turn.
 
 The model writes the SQL and the answer. This module is the harness.
 """
@@ -25,6 +25,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -37,9 +38,10 @@ FLAG = "DMS_PLAYBOOK_AGENT"
 ROLE = "sql"
 MAX_TURNS = 6
 SAMPLE_N = 12
-REVIEW_ROWS = 5
-DROP_SHARE = 0.5
+REVIEW_ROWS = 20
 BADGE = "AI_SQL_RAN"
+MODEL_TIMEOUT_ENV = "DMS_PLAYBOOK_MODEL_TIMEOUT_S"
+MODEL_TIMEOUT_S = 120.0
 
 Chat = Callable[..., dict[str, Any]]
 
@@ -92,8 +94,8 @@ def take_playbook(
         logger.exception("playbook_agent_failed")
         return _abstain(
             question,
-            "model_cannot",
-            "The data this Space can read does not answer this question.",
+            "ask_failed",
+            "The answer service did not return a result, so no figure was given.",
             space_id=space_id,
             session_id=session_id,
         )
@@ -144,14 +146,16 @@ def run_playbook(
     last_sql = ""
     last_rows: list[dict[str, Any]] = []
     last_cols: list[str] = []
+    kept: list[dict[str, Any]] = []
     candidates: list[tuple[str, str]] = []
     ask_text = ""
     allow_sql = True
-    _SERVED["model"] = ""
-    _SERVED["provider"] = ""
+    _SERVED_MODEL.set("")
+    _SERVED_PROVIDER.set("")
     turns = 0
     reviews = 0
     review_turn = False
+    retried = False
 
     while turns < MAX_TURNS or (review_turn and reviews < MAX_TURNS):
         if review_turn:
@@ -161,10 +165,12 @@ def run_playbook(
         review_turn = False
         try:
             reply = caller(messages, tools=tools)
-        except TypeError:
-            reply = caller(messages)
         except Exception as exc:
             logger.exception("playbook_model_failed")
+            if not retried:
+                retried = True
+                turns = max(0, turns - 1)
+                continue
             return _provider_failed(
                 question,
                 space_id=space_id,
@@ -175,18 +181,39 @@ def run_playbook(
         calls = _tool_calls(reply)
         if not calls:
             text = _text_of(reply).strip()
+            if not text and not retried:
+                retried = True
+                turns = max(0, turns - 1)
+                continue
             if last_rows and text:
-                return _served(
-                    question,
-                    text=text,
-                    sql=last_sql,
-                    rows=last_rows,
-                    space_id=space_id,
-                    session_id=session_id,
-                )
+                concern = _semantic_concern(question, last_sql, last_rows)
+                if not concern and _figures_ok(text, last_rows, question):
+                    return _served(
+                        question,
+                        text=text,
+                        sql=last_sql,
+                        rows=last_rows,
+                        space_id=space_id,
+                        session_id=session_id,
+                        mapped=mapped,
+                    )
+                if turns < MAX_TURNS:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "That reply was not served. Every figure must be "
+                                "in the executed rows. Call return_answer, or "
+                                "repair the SQL."
+                            ),
+                        }
+                    )
+                    continue
+                break
             if text:
                 ask_text = text
             break
+        answered_with_sql = any(call["name"] == "return_answer" for call in calls)
         messages.append(_assistant_message(calls))
         stop = False
         for call in calls:
@@ -239,47 +266,89 @@ def run_playbook(
                     space_id=space_id,
                     mapped=mapped,
                 )
-                messages.append(_tool_result(call, payload, err))
                 if err:
+                    messages.append(_tool_result(call, payload, True))
                     allow_sql = True
                     continue
                 fingerprint = json.dumps(rows, default=str, sort_keys=True)
                 disagreed = bool(candidates and candidates[-1][1] != fingerprint)
-                if disagreed:
-                    allow_sql = True
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "<check>Two SQL results disagree. Write one SQL that "
-                                "matches the playbook and the question, or ask_person."
-                                "</check>"
-                            ),
-                        }
-                    )
-                else:
-                    allow_sql = True
-                candidates.append((ran, fingerprint))
-                last_sql, last_rows, last_cols = ran, rows, cols
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": _review_text(
-                            ran,
-                            rows,
-                            cols,
-                            warehouse=warehouse,
-                            dialect=dialect or str(mapped.get("dialect") or ""),
-                            mapped=mapped,
-                        ),
-                    }
+                concern = _semantic_concern(question, ran, rows)
+                raw_shown = payload.get("rows")
+                shown = (
+                    [row for row in raw_shown if isinstance(row, dict)]
+                    if isinstance(raw_shown, list)
+                    else rows
                 )
-                review_turn = True
+                review = _review_text(
+                    ran,
+                    shown,
+                    cols,
+                    warehouse=warehouse,
+                    dialect=dialect or str(mapped.get("dialect") or ""),
+                    mapped=mapped,
+                    book=book,
+                )
+                checked: dict[str, Any] = dict(payload)
+                checked["result"] = len(kept)
+                checked["review"] = review
+                if disagreed:
+                    checked["check"] = (
+                        "Two SQL results disagree. Write one SQL that matches "
+                        "the playbook and the question, or ask_person."
+                    )
+                if concern:
+                    checked["error"] = concern
+                    checked["how_to_fix"] = (
+                        "Repair the SQL so the result matches the question, "
+                        "or return_answer from a retained result that does."
+                    )
+                    messages.append(_tool_result(call, checked, True))
+                    allow_sql = True
+                    kept.append({"sql": ran, "rows": rows, "cols": cols})
+                    last_sql, last_rows, last_cols = ran, rows, cols
+                    continue
+                messages.append(_tool_result(call, checked, False))
+                allow_sql = True
+                candidates.append((ran, fingerprint))
+                kept.append({"sql": ran, "rows": rows, "cols": cols})
+                last_sql, last_rows, last_cols = ran, rows, cols
+                inline = str(args.get("answer") or "").strip()
+                if inline and _figures_ok(inline, rows, question):
+                    return _served(
+                        question,
+                        text=inline,
+                        sql=ran,
+                        rows=rows,
+                        space_id=space_id,
+                        session_id=session_id,
+                        mapped=mapped,
+                    )
+                if not answered_with_sql and not inline:
+                    review_turn = True
             elif name == "ask_person":
                 ask_text = str(args.get("question") or args.get("text") or "").strip()
                 stop = True
             elif name == "return_answer":
                 text = str(args.get("text") or args.get("answer") or "").strip()
+                picked = _pick_result(kept, args, last_sql, last_rows, last_cols)
+                if picked is not None:
+                    last_sql, last_rows, last_cols = picked
+                concern = _semantic_concern(question, last_sql, last_rows) if last_rows else None
+                if concern:
+                    messages.append(
+                        _tool_result(
+                            call,
+                            {
+                                "error": concern,
+                                "how_to_fix": (
+                                    "Repair the SQL so the result matches the question, "
+                                    "or return_answer from a retained result that does."
+                                ),
+                            },
+                            True,
+                        )
+                    )
+                    continue
                 if last_rows and text and _figures_ok(text, last_rows, question):
                     return _served(
                         question,
@@ -288,6 +357,7 @@ def run_playbook(
                         rows=last_rows,
                         space_id=space_id,
                         session_id=session_id,
+                        mapped=mapped,
                     )
                 if last_rows and text:
                     messages.append(
@@ -308,6 +378,7 @@ def run_playbook(
                         rows=last_rows,
                         space_id=space_id,
                         session_id=session_id,
+                        mapped=mapped,
                     )
                 else:
                     messages.append(
@@ -330,9 +401,17 @@ def run_playbook(
             rows=last_rows,
             space_id=space_id,
             session_id=session_id,
+            mapped=mapped,
         )
     if ask_text:
         return _ask_back(question, ask_text, space_id=space_id, session_id=session_id)
+    if turns >= MAX_TURNS:
+        return _provider_failed(
+            question,
+            space_id=space_id,
+            session_id=session_id,
+            reason="turns_exhausted",
+        )
     return _provider_failed(
         question,
         space_id=space_id,
@@ -347,12 +426,33 @@ def _model_configured() -> bool:
     return bool(os.environ.get("OPENVAULT_URL", "").strip())
 
 
+def _model_timeout_s() -> float:
+    raw = os.environ.get(MODEL_TIMEOUT_ENV, "").strip()
+    timeout = MODEL_TIMEOUT_S
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = 0.0
+        if parsed > 0:
+            timeout = parsed
+    try:
+        from dms_executor.lake_registry import serving_time_left_s
+
+        left = serving_time_left_s()
+    except Exception:  # noqa: BLE001
+        left = None
+    if left is not None:
+        timeout = min(timeout, max(1.0, left))
+    return timeout
+
+
 def _default_chat(
     messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     from dms_executor.plain_path import ov_chat
 
-    return ov_chat(messages, tools=tools)
+    return ov_chat(messages, tools=tools, timeout=_model_timeout_s())
 
 
 def _system_prompt() -> str:
@@ -411,8 +511,9 @@ def _mapped_for_space(
                     "onto_text": _ontology_text(space_id, names, ontology_items),
                     "catalog": catalog,
                 }
-        except Exception:
+        except Exception as exc:
             logger.exception("playbook_catalog_failed")
+            raise RuntimeError("playbook_catalog_failed") from exc
     from dms_executor.plain_path import schema_map
 
     return schema_map(
@@ -484,79 +585,36 @@ def _review_text(
     warehouse: Path,
     dialect: str,
     mapped: Mapping[str, Any],
+    book: Mapping[str, Any] | None = None,
 ) -> str:
     preview = rows[:REVIEW_ROWS]
     lines = [
         "<review>",
         "Check this result against the question, the rules, and the company documents.",
-        "If a filter dropped rows that should stay, repair the SQL and run it again.",
+        "Check grain, projection, LIMIT, ties, counts, distinct entities, and units.",
+        "The final result must be exactly the rows and columns the question asks for.",
+        "If a filter dropped rows that should stay, or the result is wider "
+        "than the question, repair the SQL.",
         "Otherwise call return_answer. Every figure must be in these rows.",
         f"sql: {sql}",
         f"row_count: {len(rows)}",
         f"columns: {', '.join(cols)}",
         "rows: " + json.dumps(preview, default=str),
     ]
-    share = _filter_share(sql, warehouse=warehouse, dialect=dialect, mapped=mapped)
-    if share is not None:
-        kept, total = share
-        lines.append(f"filter_kept: {kept} of {total} rows before the WHERE clause")
-        if total and kept / total <= DROP_SHARE:
-            lines.append(
-                "The filter dropped a large share of the rows. "
-                "Check that every dropped row should be dropped."
-            )
+    definitions = []
+    if isinstance(book, Mapping):
+        for item in book.get("definitions") or []:
+            if isinstance(item, Mapping) and item.get("name"):
+                definitions.append(str(item.get("name")))
+    if definitions:
+        lines.append("definitions: " + ", ".join(definitions[:12]))
+    else:
+        lines.append(
+            "No playbook definition is named for a count. "
+            "State the definition used in the answer."
+        )
     lines.append("</review>")
     return "\n".join(lines)
-
-
-def _filter_share(
-    sql: str,
-    *,
-    warehouse: Path,
-    dialect: str,
-    mapped: Mapping[str, Any],
-) -> tuple[int, int] | None:
-    """Rows kept by WHERE, and rows of the same FROM without WHERE. None if unknown."""
-    try:
-        import sqlglot
-        from sqlglot import exp
-    except ImportError:
-        return None
-    read = dialect or SERVING_DIALECT
-    try:
-        tree = sqlglot.parse_one(sql, read=read)
-    except Exception:
-        return None
-    select = tree if isinstance(tree, exp.Select) else tree.find(exp.Select)
-    if select is None or select.args.get("where") is None:
-        return None
-
-    def counted(node: exp.Select) -> str:
-        copy = node.copy()
-        copy.set("expressions", [exp.alias_(exp.Count(this=exp.Star()), "n")])
-        copy.set("group", None)
-        copy.set("order", None)
-        copy.set("limit", None)
-        copy.set("having", None)
-        copy.set("distinct", None)
-        return copy.sql(dialect=read)
-
-    kept_rows, kept_err, _ = _run_rows(
-        counted(select), warehouse=warehouse, dialect=read, mapped=mapped
-    )
-    bare = select.copy()
-    bare.set("where", None)
-    total_rows, total_err, _ = _run_rows(
-        counted(bare), warehouse=warehouse, dialect=read, mapped=mapped
-    )
-    if kept_err or total_err or not kept_rows or not total_rows:
-        return None
-    try:
-        kept = int(next(iter(kept_rows[0].values())))
-        total = int(next(iter(total_rows[0].values())))
-    except (TypeError, ValueError, StopIteration):
-        return None
-    return kept, total
 
 
 def _provider_reason(exc: BaseException) -> str:
@@ -568,6 +626,8 @@ def _provider_reason(exc: BaseException) -> str:
         "tenant_budget_denied",
     }:
         return "usage_limited"
+    if getattr(exc, "timed_out", False) or code in {"timeout", "model_timeout"}:
+        return "model_timeout"
     return "provider_failed"
 
 
@@ -589,11 +649,14 @@ def _provider_failed(
 
     from dms_executor.abstain import build_abstain
 
-    text = (
-        "The model provider is usage-limited, so no figure was given."
-        if reason == "usage_limited"
-        else "The model provider did not return a reply, so no figure was given."
-    )
+    if reason == "usage_limited":
+        text = "The model provider is usage-limited, so no figure was given."
+    elif reason == "model_timeout":
+        text = "The AI service did not answer in time, so no figure was given."
+    elif reason == "turns_exhausted":
+        text = "The answer used the turns allowed, so no figure was given."
+    else:
+        text = "The model provider did not return a reply, so no figure was given."
     env = build_abstain(
         reason=reason,
         question=question,
@@ -631,7 +694,9 @@ def _schema_from_map(mapped: Mapping[str, Any]) -> str:
             shown = ""
             raw = samples.get(str(col.get("name") or "")) if samples else None
             if isinstance(raw, list) and raw:
-                vals = [_mask_value(str(col.get("name") or ""), v) for v in raw[:SAMPLE_N]]
+                col_name = str(col.get("name") or "")
+                kind = _column_kind(col_name, list(raw[:SAMPLE_N]), name)
+                vals = [_mask_value(col_name, v, kind=kind) for v in raw[:SAMPLE_N]]
                 shown = " samples: " + ", ".join(str(v) for v in vals)
             bits.append(f"{col.get('name')}:{col.get('type')}{shown}")
         lines.append(f"{name} ({', '.join(bits)})")
@@ -641,45 +706,17 @@ def _schema_from_map(mapped: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-_SERVED = {"model": "", "provider": ""}
-
-
-def rewrite_duckdb_prefix_regex(sql: str) -> str:
-    """DuckDB ``~`` is a full-string match. A leading ``^`` without ``$`` is a prefix.
-
-    Rewrite that shape to ``regexp_matches`` so a value that only starts with
-    the pattern is kept. A pattern that ends with ``$`` stays a full match.
-    """
-    try:
-        import sqlglot
-        from sqlglot import exp
-    except ImportError:
-        return sql
-    try:
-        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
-    except Exception:
-        return sql
-
-    def _swap(node: exp.Expression) -> exp.Expression:
-        if not isinstance(node, exp.RegexpFullMatch):
-            return node
-        pattern = node.expression
-        text = pattern.this if isinstance(pattern, exp.Literal) and pattern.is_string else ""
-        if not text.startswith("^") or text.endswith("$"):
-            return node
-        return exp.RegexpLike(this=node.this, expression=pattern)
-
-    rewritten = tree.transform(_swap)
-    return rewritten.sql(dialect=SERVING_DIALECT)
+_SERVED_MODEL: ContextVar[str] = ContextVar("playbook_served_model", default="")
+_SERVED_PROVIDER: ContextVar[str] = ContextVar("playbook_served_provider", default="")
 
 
 def _note_call(reply: Mapping[str, Any]) -> None:
     model = reply.get("served_model") or reply.get("model")
     provider = reply.get("served_provider")
     if isinstance(model, str) and model.strip():
-        _SERVED["model"] = model.strip()
+        _SERVED_MODEL.set(model.strip())
     if isinstance(provider, str) and provider.strip():
-        _SERVED["provider"] = provider.strip()
+        _SERVED_PROVIDER.set(provider.strip())
     try:
         from cortex_client.compute import note_model_call
 
@@ -691,10 +728,12 @@ def _note_call(reply: Mapping[str, Any]) -> None:
 def _stamp(env: dict[str, Any]) -> dict[str, Any]:
     env["playbook_agent"] = True
     env["plan_origin"] = "playbook_agent"
-    if _SERVED["model"]:
-        env["served_model"] = _SERVED["model"]
-    if _SERVED["provider"]:
-        env["served_provider"] = _SERVED["provider"]
+    model = _SERVED_MODEL.get()
+    provider = _SERVED_PROVIDER.get()
+    if model:
+        env["served_model"] = model
+    if provider:
+        env["served_provider"] = provider
     try:
         from cortex_client.compute import recorded_model_calls
 
@@ -745,7 +784,16 @@ def _tools() -> list[dict[str, Any]]:
                 "for. A check failure comes back as an error to repair. Personal "
                 "columns in the result are masked. Aggregates are allowed."
             ),
-            {"sql": {"type": "string", "description": "One read-only SELECT."}},
+            {
+                "sql": {"type": "string", "description": "One read-only SELECT."},
+                "answer": {
+                    "type": "string",
+                    "description": (
+                        "Optional. When the query is simple, the answer text "
+                        "for this result, served in the same turn."
+                    ),
+                },
+            },
             ["sql"],
         ),
         _tool(
@@ -770,16 +818,31 @@ def _tools() -> list[dict[str, Any]]:
         _tool(
             "ask_person",
             (
-                "Ask the person one specific question, or say which data is missing. "
-                "Use this when two readings change the figure. It ends the turn."
+                "Ask the person one specific question only when the question and "
+                "the playbook give no defensible default. Otherwise use the stated "
+                "evidence or the most natural reading and say which one you used."
             ),
             {"question": {"type": "string"}},
             ["question"],
         ),
         _tool(
             "return_answer",
-            "Serve the answer. Every measured number in text must appear in the last run_sql rows.",
-            {"text": {"type": "string"}},
+            (
+                "Serve the answer. Every measured number in text must appear in "
+                "the chosen executed rows. The served rows are the answer."
+            ),
+            {
+                "text": {"type": "string"},
+                "result": {
+                    "type": "integer",
+                    "description": "Retained result index. Default is the latest result.",
+                },
+                "columns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Output columns to serve from that result.",
+                },
+            },
             ["text"],
         ),
     ]
@@ -847,7 +910,9 @@ def _sample(
     rows, problem, _cols = _run_rows(sql, warehouse=warehouse, dialect=dialect, mapped=mapped)
     if problem or rows is None:
         return {"error": problem or "sample_failed"}, True
-    values = [_mask_value(column, row.get("v")) for row in rows]
+    raw_values = [row.get("v") for row in rows]
+    kind = _column_kind(column, raw_values, str(info.get("name") or table))
+    values = [_mask_value(column, value, kind=kind) for value in raw_values]
     return {"table": info.get("name"), "column": column, "values": values}, False
 
 
@@ -868,8 +933,6 @@ def _run_checked(
     statement = (sql or "").strip()
     if not statement:
         return {"error": "empty_sql"}, True, [], [], ""
-    if engine_name(mapped, dialect) == SERVING_DIALECT:
-        statement = rewrite_duckdb_prefix_regex(statement)
     catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
     if catalog is None:
         why = check_sql(statement, dialect, grantable)
@@ -964,8 +1027,9 @@ def _run_checked(
             [],
             statement,
         )
-    rows = [_mask_row(row) for row in rows_raw if isinstance(row, dict)]
-    preview = rows[:20]
+    rows = [row for row in rows_raw if isinstance(row, dict)]
+    shown = _mask_rows(rows, cols, mapped=mapped, sql=statement)
+    preview = shown[:REVIEW_ROWS]
     return (
         {
             "columns": cols,
@@ -979,24 +1043,121 @@ def _run_checked(
     )
 
 
+def _source_table(sql: str, mapped: Mapping[str, Any]) -> str | None:
+    tables = mapped.get("tables") if isinstance(mapped, Mapping) else None
+    if isinstance(tables, Mapping) and len(tables) == 1:
+        info = next(iter(tables.values()))
+        if isinstance(info, Mapping):
+            return str(info.get("name") or "") or None
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+        table = tree.find(exp.Table)
+        if table is not None:
+            return str(table.name or "") or None
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _mask_rows(
+    rows: list[dict[str, Any]],
+    cols: list[str],
+    *,
+    mapped: Mapping[str, Any],
+    sql: str,
+) -> list[dict[str, Any]]:
+    table = _source_table(sql, mapped)
+    kinds: dict[str, str | None] = {}
+    names = cols or (list(rows[0]) if rows else [])
+    for col in names:
+        samples = [row.get(col) for row in rows[:SAMPLE_N]]
+        kinds[str(col)] = _column_kind(str(col), samples, table)
+    return [
+        {str(k): _mask_value(str(k), v, kind=kinds.get(str(k))) for k, v in row.items()}
+        for row in rows
+    ]
+
+
+def _column_kind(column: str, values: list[Any], table: str | None) -> str | None:
+    from dms_core.pii import classify_column
+
+    try:
+        return classify_column(column, values, table=table)
+    except Exception:
+        return "unknown"
+
+
 def _mask_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return {str(k): _mask_value(str(k), v) for k, v in row.items()}
 
 
-def _mask_value(column: str, value: Any) -> Any:
+def _mask_value(column: str, value: Any, kind: str | None = None) -> Any:
     if value is None:
         return None
     from dms_core.pii import Masker, classify_column, is_mask_token
 
     if is_mask_token(value):
         return value
-    try:
-        kind = classify_column(column, (value,))
-    except Exception:
-        kind = "unknown"
+    if kind is None:
+        try:
+            kind = classify_column(column, (value,))
+        except Exception:
+            kind = "unknown"
     if not kind:
         return value
     return Masker().token(kind, value)
+
+
+def _pick_result(
+    kept: list[dict[str, Any]],
+    args: Mapping[str, Any],
+    last_sql: str,
+    last_rows: list[dict[str, Any]],
+    last_cols: list[str],
+) -> tuple[str, list[dict[str, Any]], list[str]] | None:
+    if not kept and not last_rows:
+        return None
+    chosen = kept[-1] if kept else {"sql": last_sql, "rows": last_rows, "cols": last_cols}
+    raw_index = args.get("result")
+    if isinstance(raw_index, int) and 0 <= raw_index < len(kept):
+        chosen = kept[raw_index]
+    raw_rows = chosen.get("rows") or []
+    rows = [row for row in raw_rows if isinstance(row, dict)]
+    cols = [str(c) for c in (chosen.get("cols") or [])]
+    wanted = args.get("columns")
+    if isinstance(wanted, list) and wanted:
+        present = rows[0] if rows else {}
+        names = [str(name) for name in wanted if str(name) in present or str(name) in cols]
+        if names:
+            rows = [{name: row.get(name) for name in names} for row in rows]
+            cols = names
+    return str(chosen.get("sql") or last_sql), rows, cols
+
+
+def _semantic_concern(
+    question: str, sql: str, rows: list[dict[str, Any]]
+) -> str | None:
+    from dms_executor.envelope import (
+        _all_time_year_pad,
+        _polarity_conflict_label,
+        _should_demote_scalar_ask_got_ranking,
+        _should_demote_shape_mismatch,
+    )
+
+    if _should_demote_shape_mismatch(question=question, sql=sql, rows=rows):
+        return "shape_mismatch: the question asks for a breakdown and the SQL has no grouping"
+    if _should_demote_scalar_ask_got_ranking(question=question, sql=sql, rows=rows):
+        return "shape_mismatch: the question asks for one total and the SQL returns a ranking"
+    inverted = _polarity_conflict_label(question=question, sql=sql)
+    if inverted:
+        return f"polarity_mismatch: the SQL filters for {inverted}"
+    year = _all_time_year_pad(question, sql)
+    if year:
+        return f"year_unfiltered: the question names {year} and the SQL is not bounded to it"
+    return None
 
 
 def _figures_ok(text: str, rows: list[dict[str, Any]], question: str) -> bool:
@@ -1027,11 +1188,18 @@ def _served(
     rows: list[dict[str, Any]],
     space_id: str | None,
     session_id: str | None,
+    mapped: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
     from dms_executor.envelope import build_answer_envelope
 
+    shown = _mask_rows(
+        rows,
+        list(rows[0]) if rows else [],
+        mapped=mapped or {},
+        sql=sql,
+    )
     answer_id = mint_id("ans")
     env = build_answer_envelope(
         answer_id=answer_id,
@@ -1039,14 +1207,15 @@ def _served(
         badge=BADGE,
         abstained=False,
         sql_used=sql,
-        rows=rows,
-        values=rows,
+        rows=shown,
+        values=shown,
         space_id=space_id,
         session_id=session_id,
         question=question,
         ask_mode="live",
         route="sql",
         audit_id=answer_id,
+        judged=True,
     )
     env["provenance"] = "ai"
     return _stamp(env)
@@ -1124,8 +1293,15 @@ def _run_rows(
         try:
             result = execute_space_sql(sql, catalog)
         except InplaceQueryError as exc:
-            detail = (exc.detail or exc.code).strip()
-            return None, f"{exc.code}: {detail}"[:400], []
+            if exc.code == "source_connection_lost":
+                try:
+                    result = execute_space_sql(sql, catalog)
+                except InplaceQueryError as retry_exc:
+                    detail = (retry_exc.detail or retry_exc.code).strip()
+                    return None, f"{retry_exc.code}: {detail}"[:400], []
+            else:
+                detail = (exc.detail or exc.code).strip()
+                return None, f"{exc.code}: {detail}"[:400], []
         except Exception as exc:
             from dms_executor.plain_path import database_error
 

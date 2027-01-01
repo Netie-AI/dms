@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2027-01-01 - Playbook agent: figure-checked text, honest model stamp, no regex rewrite
+
+- **Fixed.** With `DMS_PLAYBOOK_AGENT=1`, a plain-text reply is served only when every figure is in the executed rows. A harness crash returns `ask_failed` and does not say the data cannot answer. A `TypeError` does not retry the model without tools. `served_model` is stored per request. The CLI shim labels a reply with the model the CLI named, or with the backend that ran, and does not fail over when a model is pinned. The DuckDB prefix-regex rewrite is removed; the prompt says `~` is a full-string match. A failed Space catalog load is a visible error. The review no longer warns that a filter dropped half the rows. The figure check reads unmasked rows; the envelope still masks personal values. Flag off is unchanged. Live eval not remeasured. Not PASS.
+
+## 2027-01-01 - Playbook agent: pinned-model recovery, answer grain, column masking
+
+- **Fixed.** With `DMS_PLAYBOOK_AGENT=1`, one failed or empty model call retries once and keeps earlier executed rows. Model calls use their own timeout, default 120 seconds, inside the request deadline. A timeout is `model_timeout` and an exhausted turn budget is `turns_exhausted`. The SQL tool result carries one review, and a simple query may answer in the same turn. The final result is the rows and columns asked for; `return_answer` may serve a retained earlier result. Shape, ranking, and year checks return to the model as repairable tool errors. Masking classifies each source column once. A question that names two currencies is blocked only when the SQL combines or converts amounts. A transient source disconnect retries once. The CLI shim accepts ordinary final text, logs empty and unparseable replies separately, retries once on the same backend, and does not fail over when the model is pinned. Flag off is unchanged. Live eval not remeasured. Not PASS.
+
 ## 2027-01-01 - Playbook agent: DuckDB prefix match, review budget, provider status
 
 - **Fixed.** With `DMS_PLAYBOOK_AGENT=1`, DuckDB SQL whose `~` or `REGEXP_FULL_MATCH` pattern starts with `^` and does not end with `$` is rewritten with sqlglot to `regexp_matches` before it runs, so a prefix pattern keeps a suffixed value. The review turn after checked rows does not spend the work-turn budget. A fallback answer states the returned values. Provider and usage-limit failures return `provider_failed` or `usage_limited`. The envelope stamps `served_model`. A proposed complement rule that drops a document exception is flagged for a steward and is not rewritten. Flag off is unchanged. Live sales not remeasured. Not PASS.

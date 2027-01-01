@@ -11,7 +11,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
-| 2026-12-31 | playbook-agent-01 | DMS_PLAYBOOK_AGENT, playbook, dialect, self-review, company documents, provider_failed, regexp_matches, served_model, usage_limited | Default-off agent loop answers from a per-Space playbook. DuckDB prefix full-match is rewritten to regexp_matches. Review turns are free. Provider failures are provider_failed or usage_limited. Complement-rule mismatches are flagged, not rewritten. Flag off unchanged. Live remeasure not run. Not PASS. | `2026-12-31_playbook-agent-01.md` |
+| 2026-12-31 | playbook-agent-01 | DMS_PLAYBOOK_AGENT, playbook, served_model, figure check, pinned model, ask_failed | Default-off agent loop answers from a per-Space playbook. Plain text is figure-checked. served_model is per request. Shim reports the backend that answered and does not fail over when pinned. DuckDB SQL is not rewritten. Flag off unchanged. Live remeasure not run. Not PASS. | `2026-12-31_playbook-agent-01.md` |
 
 | 2026-12-27 | oidc-guest-demo | OIDC, PKCE, DMS_SSO, Google, Entra, Okta, guest demo, HttpOnly, trycloudflare | Providers discovery, PKCE S256, env or OpenVault secrets, session cookies, opt-in guest demo pinned to one Space. Not PASS. | `2026-12-27_oidc-guest-demo.md` |
 | 2026-12-27 | studio-onboarding-tour | studio, onboarding, pipeline intro, spotlight tour, localStorage, prefers-reduced-motion | Studio first-run walkthrough preview (connect -> schema -> ask -> export) plus spotlight tour on real anchors. Live Space line only. Replay from Guide. UI only. | `2026-12-27_studio-onboarding-tour.md` |

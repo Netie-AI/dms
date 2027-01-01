@@ -131,8 +131,8 @@ def test_self_review_sees_sql_count_rows_and_a_large_filter_drop(mill: Path) -> 
         assert sql in blob
         assert "row_count: 1" in blob
         assert "HOLD" in blob
-        assert "filter_kept: 1 of 4" in blob
-        assert "large share" in blob
+        assert "filter_kept" not in blob
+        assert "large share" not in blob
         return _call("return_answer", {"text": "1"})
 
     chat = Script([_call("run_sql", {"sql": sql}), review])
@@ -263,34 +263,23 @@ def test_provider_5xx_is_the_same_status(mill: Path) -> None:
 
 
 def test_usage_limit_is_not_a_missing_data_abstain(mill: Path) -> None:
-    chat = Script([OvCallError("ov_busy", status=429)])
+    chat = Script(
+        [OvCallError("ov_busy", status=429), OvCallError("ov_busy", status=429)]
+    )
     env = _ask(mill, chat, "How many lots are there?")
     assert env["status"] == "usage_limited"
     assert env["route"] == "usage_limited"
     assert "does not answer this question" not in env["text"]
 
 
-def test_duckdb_prefix_regex_keeps_a_suffixed_code() -> None:
-    import duckdb
-    from dms_executor.playbook_agent import rewrite_duckdb_prefix_regex
+def test_duckdb_prompt_says_tilde_is_a_full_match_and_sql_is_not_rewritten() -> None:
+    from dms_executor import playbook_agent
+    from dms_executor.playbook_agent import dialect_block
 
-    raw = "SELECT col FROM t WHERE col ~ '^[0-9]{5}'"
-    rewritten = rewrite_duckdb_prefix_regex(raw)
-    assert "REGEXP_MATCHES" in rewritten.upper() or "regexp_matches" in rewritten
-    named = rewrite_duckdb_prefix_regex(
-        "SELECT col FROM t WHERE REGEXP_FULL_MATCH(col, '^[0-9]{5}')"
-    )
-    assert "REGEXP_MATCHES" in named.upper()
-    kept = rewrite_duckdb_prefix_regex("SELECT col FROM t WHERE col ~ '^[0-9]{5}$'")
-    assert "REGEXP_FULL_MATCH" in kept.upper() or "~" in kept
-    con = duckdb.connect()
-    con.execute("CREATE TABLE t (col VARCHAR)")
-    con.execute("INSERT INTO t VALUES ('85123'), ('85123A'), ('X85123')")
-    before = {row[0] for row in con.execute(raw).fetchall()}
-    after = {row[0] for row in con.execute(rewritten).fetchall()}
-    con.close()
-    assert before == {"85123"}
-    assert after == {"85123", "85123A"}
+    duck = dialect_block("duckdb")
+    assert "full-string match" in duck
+    assert "regexp_matches" in duck
+    assert not hasattr(playbook_agent, "rewrite_duckdb_prefix_regex")
 
 
 def test_review_turn_does_not_spend_the_turn_budget(mill: Path) -> None:
@@ -319,6 +308,7 @@ def test_fallback_sentence_states_the_returned_values(mill: Path) -> None:
     chat = Script(
         [
             _call("run_sql", {"sql": sql}),
+            {"choices": [{"message": {"content": ""}}]},
             {"choices": [{"message": {"content": ""}}]},
         ]
     )
@@ -400,3 +390,277 @@ def test_every_other_rule_is_flagged_and_not_rewritten() -> None:
     assert flags[0]["rule"] == rule["text"]
     assert "Unspecified" in flags[0]["document"]
     assert rule["text"] == "Export = every country except UK."
+
+
+def test_model_failure_retries_once_and_keeps_prior_rows(mill: Path) -> None:
+    calls = {"n": 0}
+
+    def chat(messages: list[dict[str, Any]], tools: Any = None) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM lots"})
+        if calls["n"] == 2:
+            raise OvCallError("upstream", status=503)
+        return _call("return_answer", {"text": "4 lots."})
+
+    env = _ask(mill, chat, "How many lots are there?")  # type: ignore[arg-type]
+    assert env["abstained"] is False
+    assert env["text"] == "4 lots."
+    assert calls["n"] == 3
+
+
+def test_timeout_is_not_provider_failed(mill: Path) -> None:
+    chat = Script([OvCallError("timeout", timed_out=True), OvCallError("timeout", timed_out=True)])
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env["status"] == "model_timeout"
+    assert env["route"] == "model_timeout"
+    assert "does not answer this question" not in env["text"]
+
+
+def test_simple_sql_can_answer_in_the_same_turn(mill: Path) -> None:
+    chat = Script(
+        [_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM lots", "answer": "4 lots."})]
+    )
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env["abstained"] is False
+    assert env["text"] == "4 lots."
+    assert len(chat.seen) == 1
+
+
+def test_return_answer_can_serve_an_earlier_narrow_result(mill: Path) -> None:
+    chat = Script(
+        [
+            _call("run_sql", {"sql": "SELECT lot_code FROM lots WHERE lot_code = 'HOLD'"}),
+            _call(
+                "run_sql",
+                {"sql": "SELECT lot_code, qty, bin_id FROM lots"},
+            ),
+            _call(
+                "return_answer",
+                {"text": "HOLD", "result": 0, "columns": ["lot_code"]},
+            ),
+        ]
+    )
+    env = _ask(mill, chat, "Which lot is held?")
+    assert env["abstained"] is False
+    assert env["rows"] == [{"lot_code": "HOLD"}]
+    assert list(env["rows"][0]) == ["lot_code"]
+
+
+def test_year_bound_concern_is_a_repairable_tool_error(mill: Path) -> None:
+    seen: list[str] = []
+
+    def chat(messages: list[dict[str, Any]], tools: Any = None) -> dict[str, Any]:
+        blob = json.dumps(messages)
+        seen.append(blob)
+        if "year_unfiltered" in blob:
+            return _call(
+                "run_sql",
+                {
+                    "sql": (
+                        "SELECT COUNT(*) AS n FROM lots "
+                        "WHERE lot_code >= '1992-01-01'"
+                    )
+                },
+            )
+        if len(seen) == 1:
+            return _call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM lots"})
+        return _call("return_answer", {"text": "4"})
+
+    env = take_playbook(
+        "How many lots after 1991?",
+        warehouse=mill,
+        grantable={"lots", "bins"},
+        dialect="sqlite",
+        space_id="millbrook",
+        session_id="s",
+        chat=chat,
+    )
+    assert env is not None
+    assert any("year_unfiltered" in blob for blob in seen)
+
+
+def test_currency_group_is_not_a_conversion_block() -> None:
+    from dms_executor.sql_currency import currency_mismatch_reason
+
+    grouped = currency_mismatch_reason(
+        "How many lots are billed in USD and EUR, by currency?",
+        "SELECT currency, COUNT(*) AS n FROM lots GROUP BY currency",
+        warehouse=None,
+    )
+    combined = currency_mismatch_reason(
+        "What is the sum of amount in USD and EUR?",
+        "SELECT SUM(amount) AS n FROM lots",
+        warehouse=None,
+    )
+    assert grouped is None
+    assert combined is not None and "currency_mismatch" in combined
+
+
+def test_column_mask_uses_the_whole_column_not_one_cell(mill: Path) -> None:
+    import sqlite3
+
+    con = sqlite3.connect(mill)
+    con.execute("ALTER TABLE lots ADD COLUMN paid_on TEXT")
+    con.execute("ALTER TABLE lots ADD COLUMN contact_email TEXT")
+    con.execute("UPDATE lots SET paid_on = '2026-01-04', contact_email = 'hold@example.com'")
+    con.commit()
+    con.close()
+    chat = Script(
+        [
+            _call(
+                "run_sql",
+                {
+                    "sql": (
+                        "SELECT lot_code, paid_on, contact_email FROM lots "
+                        "WHERE lot_code = 'HOLD'"
+                    )
+                },
+            ),
+            _call("return_answer", {"text": "HOLD"}),
+        ]
+    )
+    env = _ask(mill, chat, "Which lot is held?")
+    row = env["rows"][0]
+    assert row["paid_on"] == "2026-01-04"
+    assert str(row["contact_email"]).startswith("DMSMASK_")
+    assert row["lot_code"] == "HOLD"
+
+
+def test_transient_source_disconnect_retries_once(
+    mill: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_executor.inplace_query import InplaceQueryError
+    from dms_executor.playbook_agent import _run_rows
+
+    calls = {"n": 0}
+
+    def flaky(sql: str, catalog: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise InplaceQueryError("source_connection_lost", "mill")
+        return type("R", (), {"rows": [{"n": 4}], "columns": ["n"]})()
+
+    monkeypatch.setattr("dms_executor.inplace_query.execute_space_sql", flaky)
+    rows, problem, cols = _run_rows(
+        "SELECT COUNT(*) AS n FROM lots",
+        warehouse=mill,
+        dialect="sqlite",
+        mapped={"catalog": {"tables": {}}},
+    )
+    assert problem is None
+    assert rows == [{"n": 4}]
+    assert cols == ["n"]
+    assert calls["n"] == 2
+
+
+def test_exhausted_turns_are_not_provider_failed(mill: Path) -> None:
+    from dms_executor.playbook_agent import MAX_TURNS
+
+    chat = Script([_call("list_tables", {}) for _ in range(MAX_TURNS)])
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env["status"] == "turns_exhausted"
+    assert "does not answer this question" not in env["text"]
+
+
+def test_plain_text_with_an_unbacked_figure_is_not_served(mill: Path) -> None:
+    chat = Script(
+        [
+            _call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM lots"}),
+            {"choices": [{"message": {"content": "There are 99 lots."}}]},
+            _call("return_answer", {"text": "4"}),
+        ]
+    )
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env["abstained"] is False
+    assert "99" not in env["text"]
+    assert env["text"] == "4"
+
+
+def test_harness_crash_is_not_a_missing_data_abstain(
+    mill: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> str:
+        raise RuntimeError("envelope bug")
+
+    monkeypatch.setattr("dms_executor.playbook_agent._schema_from_map", boom)
+    chat = Script([_call("list_tables", {})])
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env.get("reason_code") != "model_cannot"
+    assert env.get("reason") != "model_cannot"
+    assert "does not answer this question" not in env["text"]
+    assert "did not return a result" in env["text"]
+    assert env["abstained"] is True
+
+
+def test_type_error_does_not_retry_without_tools(mill: Path) -> None:
+    seen: list[Any] = []
+
+    def chat(messages: list[dict[str, Any]], tools: Any = None) -> dict[str, Any]:
+        seen.append(tools)
+        raise TypeError("caller bug")
+
+    env = _ask(mill, chat, "How many lots are there?")  # type: ignore[arg-type]
+    assert seen
+    assert all(item is not None for item in seen)
+    assert "does not answer this question" not in env["text"]
+
+
+def test_served_model_stays_with_its_own_request(mill: Path) -> None:
+    import threading
+
+    results: dict[str, str] = {}
+
+    def run(name: str) -> None:
+        def chat(messages: list[dict[str, Any]], tools: Any = None) -> dict[str, Any]:
+            blob = json.dumps(messages)
+            if "return_answer" not in blob and "COUNT" not in blob:
+                reply = _call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM lots"})
+            else:
+                reply = _call("return_answer", {"text": "4"})
+            reply["served_model"] = name
+            return reply
+
+        env = _ask(mill, chat, "How many lots are there?")  # type: ignore[arg-type]
+        results[name] = str(env.get("served_model") or "")
+
+    threads = [threading.Thread(target=run, args=(name,)) for name in ("model-a", "model-b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == {"model-a": "model-a", "model-b": "model-b"}
+
+
+def test_catalog_failure_is_visible(mill: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(**_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("catalog down")
+
+    monkeypatch.setattr("dms_executor.inplace_query.build_space_catalog", boom)
+    chat = Script([_call("list_tables", {})])
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env["abstained"] is True
+    assert "does not answer this question" not in env["text"]
+    assert env["rows"] == []
+
+
+def test_figure_check_uses_unmasked_rows(mill: Path) -> None:
+    import sqlite3
+
+    con = sqlite3.connect(mill)
+    con.execute("ALTER TABLE lots ADD COLUMN contact_email TEXT")
+    con.execute("UPDATE lots SET contact_email = 'hold@example.com'")
+    con.commit()
+    con.close()
+    chat = Script(
+        [
+            _call(
+                "run_sql",
+                {"sql": "SELECT lot_code, contact_email FROM lots WHERE lot_code = 'HOLD'"},
+            ),
+            _call("return_answer", {"text": "HOLD"}),
+        ]
+    )
+    env = _ask(mill, chat, "Which lot is held?")
+    assert env["abstained"] is False
+    assert str(env["rows"][0]["contact_email"]).startswith("DMSMASK_")

@@ -439,6 +439,9 @@ _group(
         "provider_failed": (
             f"The model provider did not return a reply, {_NO_FIGURE}"
         ),
+        "turns_exhausted": (
+            f"The answer used the turns allowed, {_NO_FIGURE}"
+        ),
         "usage_limited": (
             f"The model provider is usage-limited, {_NO_FIGURE}"
         ),
