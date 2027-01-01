@@ -105,30 +105,26 @@ def test_return_answer_does_not_serve_a_missing_part(tmp_path: Path) -> None:
 
 def test_as_of_state_does_not_require_a_year_filter() -> None:
     sql = "SELECT tier, COUNT(*) AS n FROM holds GROUP BY tier"
-    as_of = "As of 31 Dec 2026, how many accounts are on hold in each tier?"
+    as_of = "As of 17 Mar 2031, how many lockers are reserved in each hall?"
     assert _all_time_year_pad(as_of, sql) is None
-    assert _all_time_year_pad("截至2026年12月31日，各等级有多少账户被冻结？", sql) is None
-    assert _all_time_year_pad("sales in 2023", sql) == "2023"
-    assert _all_time_year_pad("As of 31 Dec 2026, what were sales in 2025?", sql) == "2025"
+    assert _all_time_year_pad("截至2031年3月17日，各楼层有多少储物柜被预订？", sql) is None
+    assert _all_time_year_pad("sales in 2033", sql) == "2033"
+    assert _all_time_year_pad("As of 17 Mar 2031, what were sales in 2032?", sql) == "2032"
 
 
 def test_prose_percent_and_rounding_match_row_figures() -> None:
-    rows = [{"month": "m1", "shortfall": 524930.01, "shortfall_ratio": 0.103439489}]
-    text = "Shortfall 524,930.01, which is 10.34% of budget."
+    rows = [{"month": "m1", "shortfall": 731.4682, "shortfall_ratio": 0.614346}]
+    text = "Shortfall 731.47, which is 61.43% of budget."
     grounded = _grounded_prose_figures(text, [], rows)
-    values = [{"value": 524930.01}] + grounded
-    assert orphan_money_figures(text, values, rows) == []
+    assert orphan_money_figures(text, grounded, rows) == []
 
-    rounded = "The shortfall is 524,930."
-    # bare integers are not money-like; a one-decimal rounding of a ratio percent is
-    pct = "About 10.3% of budget."
+    pct = "About 61.4% of budget."
     grounded_pct = _grounded_prose_figures(pct, [], rows)
     assert orphan_money_figures(pct, grounded_pct, rows) == []
-    _ = rounded
 
-    invented = "The shortfall is 12.00% of budget."
+    invented = "The shortfall is 41.82% of budget."
     grounded_bad = _grounded_prose_figures(invented, [], rows)
-    assert orphan_money_figures(invented, grounded_bad, rows) == [12.0]
+    assert orphan_money_figures(invented, grounded_bad, rows) == [41.82]
 
 
 def _shim() -> Any:
