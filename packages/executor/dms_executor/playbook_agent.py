@@ -228,7 +228,9 @@ def run_playbook(
                     or _answer_quality_concern(question, last_sql, last_rows, text)
                     or _dropped_listed_ids(last_sql, last_rows)
                 )
-                if concern or not _figures_ok(text, last_rows, question):
+                if (
+                    not concern or str(concern).startswith("incomplete_result:")
+                ) and not _figures_ok(text, last_rows, question):
                     # Serve one earlier result with its own SQL and rows.
                     # Never pool figures from several results.
                     for item in reversed(kept[:-1]):
@@ -1351,22 +1353,43 @@ def _table_evidence(sql: str) -> str:
     from sqlglot import exp
 
     try:
-        tree = sqlglot.parse_one(sql) if sql else None
+        tree = sqlglot.parse_one(sql, read="duckdb") if sql else None
     except sqlglot.errors.SqlglotError:
         tree = None
     if tree is None:
         return re.sub(r"\b(?:from|join)\s+\S+", " ", sql or "", flags=re.I)
+    whole = False
+    counted = False
     if isinstance(tree, exp.Select):
         for projected in tree.expressions:
             if isinstance(projected, exp.Star) or (
                 isinstance(projected, exp.Column) and isinstance(projected.this, exp.Star)
             ):
-                return sql
+                whole = True
             if any(not isinstance(c.parent, exp.Window) for c in projected.find_all(exp.Count)):
-                return sql
-    for table in list(tree.find_all(exp.Table)):
+                counted = True
+    # Ordering columns do not show that a question part was answered.
+    for order in list(tree.find_all(exp.Order)):
+        order.pop()
+    tables = list(tree.find_all(exp.Table))
+    if whole:
+        return tree.sql(dialect="duckdb")
+    removed: set[str] = set()
+    for index, table in enumerate(tables):
+        # A count describes only the table it counts, not tables joined to it.
+        if counted and index == 0:
+            continue
+        removed.add(table.alias_or_name.lower())
+        removed.add(table.name.lower())
         table.replace(exp.Null())
-    return tree.sql()
+    kept_names = {
+        t.alias_or_name.lower() for t in tree.find_all(exp.Table)
+    } | {t.name.lower() for t in tree.find_all(exp.Table)}
+    for column in tree.find_all(exp.Column):
+        qualifier = column.table.lower()
+        if qualifier and qualifier in removed and qualifier not in kept_names:
+            column.set("table", None)
+    return tree.sql(dialect="duckdb")
 
 
 def _part_terms(text: str) -> set[str]:
@@ -1385,8 +1408,7 @@ def _missing_parts(
     if len(parts) < 2:
         return []
     cols = " ".join(str(c) for c in (rows[0].keys() if rows else []))
-    sql_words = re.sub(r"\border\s+by\b", " ", sql or "", flags=re.IGNORECASE)
-    hay = " ".join([_table_evidence(sql_words), cols.replace("_", " "), text or ""]).lower()
+    hay = " ".join([_table_evidence(sql or ""), cols.replace("_", " "), text or ""]).lower()
     hay_terms = _part_terms(hay)
     missing: list[str] = []
     for part in parts:

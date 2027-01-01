@@ -1332,7 +1332,17 @@ def _years_after_marks(text: str, marks: tuple[str, ...], span: int) -> set[str]
                 (at == 0 or not word(low[at - 1]))
                 and (end == len(low) or not word(low[end]))
             )
-            tail = re.split(r"[,;!?，；。？\n]", text[end : end + span], maxsplit=1)[0]
+            # Keep the comma inside a date such as March 17, 2031.
+            window = text[end : end + span]
+            for cut in re.finditer(r"[,;!?，；。？\n]", window):
+                date_comma = cut.group() == "," and re.search(
+                    r"\d(?:st|nd|rd|th)?$", window[: cut.start()], re.I
+                )
+                if date_comma and re.match(r"\s*(?:19|20)\d{2}(?!\d)", window[cut.end() :]):
+                    continue
+                window = window[: cut.start()]
+                break
+            tail = window
             match = re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", tail)
             if bounded and match:
                 found.add(match.group(0))
@@ -1376,12 +1386,20 @@ def _as_of_exempt(text: str, year: str, sql: str) -> bool:
     a cutoff in the SQL: either the next year's first day as an exclusive upper
     bound, or the database clock when the asked date is today.
     """
+    from datetime import timedelta
+
     from dms_executor.demo_warehouse import current_engine_clock
 
     asked_date = _question_date(text, year)
     next_year = int(year) + 1
+    # The cutoff must end the day after the asked date, or after the asked year.
+    cutoff = (
+        (asked_date + timedelta(days=1)).isoformat()
+        if asked_date is not None and asked_date.toordinal() < 3652059
+        else f"{next_year}-01-01"
+    )
     if re.search(
-        rf"<\s*(?:date\s*|timestamp\s*)?'{next_year}-01-01(?:[ T]00:00:00)?'",
+        rf"<\s*(?:date\s*|timestamp\s*)?'{re.escape(cutoff)}(?:[ T]00:00:00)?'",
         sql,
         re.I,
     ):
@@ -1397,8 +1415,8 @@ def _as_of_exempt(text: str, year: str, sql: str) -> bool:
         return False
     if asked_date is None:
         return False
-    # Stored current state can stand for a very recent snapshot, such as the
-    # last day of a year when the question is asked at the start of the next.
+    # Stored current state can stand for a snapshot from the current week.
+    # Older snapshots need an explicit cutoff.
     return 0 <= (today - asked_date).days <= 7
 
 

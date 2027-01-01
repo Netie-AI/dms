@@ -131,7 +131,11 @@ def test_as_of_needs_a_cutoff_for_historical_state_and_whole_marker_words(
     cutoff = "SELECT tier FROM holds WHERE started < DATE '2029-01-01'"
     assert _all_time_year_pad(old, sql) == "2028"
     assert _all_time_year_pad("As of 2028, how many lockers are reserved?", sql) == "2028"
-    assert _all_time_year_pad(old, cutoff) is None
+    assert _all_time_year_pad(old, cutoff) == "2028"
+    assert _all_time_year_pad("As of 2028-12-31, how many lockers are reserved?", cutoff) is None
+    assert _all_time_year_pad("As of March 17, 2031, how many lockers are reserved?", sql) is None
+    assert _all_time_year_pad("As of March 17, 2031, what were sales during 2033?", sql) == "2033"
+    assert _all_time_year_pad("截至2031年3月17日，有多少储物柜被预订？", sql) is None
     assert _all_time_year_pad(old, cutoff.replace("2029", "2030")) == "2028"
     assert _all_time_year_pad("As one snapshot 2031 locker count", sql) == "2031"
     assert _all_time_year_pad("As attached 2031 locker count", sql) == "2031"
@@ -168,7 +172,7 @@ def test_prose_percent_requires_ratio_columns_and_written_precision() -> None:
     assert orphan_money_figures(money, _grounded_prose_figures(money, [], rows), rows) == [61.43]
     mixed = "The ratio is 61.43% and the cost is $61.43."
     both = _grounded_prose_figures(mixed, [], rows)
-    assert not any(v.get("value") == 61.43 for v in both)
+    assert orphan_money_figures(mixed, both, rows) == [61.43, 61.43]
 
     stored = [{"reserved_pct": 0.75}]
     double = "The share is 75.0%."
@@ -181,9 +185,16 @@ def test_prose_percent_requires_ratio_columns_and_written_precision() -> None:
 
 
 def test_table_names_count_for_whole_table_queries() -> None:
-    q = "How many refunds? Which halls had returns?"
-    sql = "SELECT COUNT(*) AS n FROM refunds"
-    assert pa._missing_question_part(q, sql, [{"n": 3}], "North hall.") is None
+    q = "How many refunds? Which customers complained?"
+    sql = "SELECT COUNT(*) AS n FROM refunds ORDER BY n DESC"
+    assert pa._missing_parts(q, sql, [{"n": 3}], "3.") == ["Which customers complained"]
+    joined = "SELECT COUNT(*) AS n, refunds.room FROM refunds JOIN corridors ON 1 = 1 ORDER BY n"
+    evidence = pa._table_evidence(joined).lower()
+    assert "refunds" in evidence and "corridors" not in evidence
+    ordered = pa._table_evidence(
+        "SELECT room FROM lockers ORDER BY refund_amount DESC, room"
+    ).lower()
+    assert "refund_amount" not in ordered
     assert pa._table_evidence("SELECT * FROM refunds") == "SELECT * FROM refunds"
 
 
@@ -279,6 +290,7 @@ def test_text_reply_serves_only_one_earlier_result_with_its_provenance(
     env = _run(db, "What is the revenue?", caller)
     if pooled:
         assert env["text"] != answer
+        assert not ("1250.00" in env["text"] and "980.00" in env["text"])
     else:
         assert env["text"] == answer
         assert env["sql_used"] == first
