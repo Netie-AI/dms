@@ -175,10 +175,37 @@ def agent_mode() -> bool:
     return os.environ.get(AGENT_ENV, "").strip() == "1"
 
 
-def pick_model(asked: str) -> str:
-    """The caller's pick, else DMS_SHIM_MODEL, else "": the CLI's own default."""
+_FULL_MODEL_RE = re.compile(r"^claude-[a-z0-9][a-z0-9._-]*$")
+_NO_MODEL = frozenset({"", "claude", "cursor", "cursor-agent"})
+
+
+def model_recognised(asked: str) -> bool:
+    """True when the caller named no model, an alias, or a full claude-* name."""
     name = (asked or "").strip().lower()
-    return name if name in AGENT_MODELS else os.environ.get(MODEL_ENV, "").strip()
+    return name in _NO_MODEL or name in AGENT_MODELS or bool(_FULL_MODEL_RE.match(name))
+
+
+def pick_model(asked: str) -> str:
+    """The caller's pick, else DMS_SHIM_MODEL, else "": the CLI's own default.
+
+    A full name such as claude-opus-5-6 is passed through. An unrecognised name
+    is rejected by the request handler before this runs.
+    """
+    name = (asked or "").strip().lower()
+    if name in AGENT_MODELS or _FULL_MODEL_RE.match(name):
+        return name
+    return os.environ.get(MODEL_ENV, "").strip()
+
+
+def unknown_model_error(asked: str) -> dict[str, Any] | None:
+    if model_recognised(asked):
+        return None
+    return {
+        "error": {
+            "type": "invalid_request",
+            "message": f"unrecognised model: {asked}",
+        }
+    }
 
 
 def served_name(raw: str, backend: str) -> str:
@@ -1789,6 +1816,9 @@ def handle_chat(
             {"error": {"type": "invalid_request", "message": "messages"}},
             "bad_request",
         )
+    bad_model = unknown_model_error(str(body.get("model") or ""))
+    if bad_model is not None:
+        return 400, bad_model, "bad_request"
     tools = body.get("tools") if isinstance(body.get("tools"), list) else None
     job = Job(
         build_prompt(messages, tools, body.get("response_format")),
@@ -1907,6 +1937,11 @@ class ShimHandler(BaseHTTPRequestHandler):
         if not isinstance(messages, list):
             self._write_json(400, {"error": {"type": "invalid_request", "message": "messages"}})
             LOG.info("POST /v1/chat/completions status=400 tools=0 stream=0")
+            return
+        bad_model = unknown_model_error(str(body.get("model") or ""))
+        if bad_model is not None:
+            self._write_json(400, bad_model)
+            LOG.info("POST /v1/chat/completions status=400 tools=0 stream=0 unknown_model")
             return
         tools = body.get("tools") if isinstance(body.get("tools"), list) else []
         stream = bool(body.get("stream"))

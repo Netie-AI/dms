@@ -1311,12 +1311,36 @@ def _year_in_sql(sql: str, year: str) -> bool:
     return False
 
 
+_AS_OF_RE = re.compile(
+    r"\b(?:as of|as at|as on)\b|截至|截止",
+    re.IGNORECASE,
+)
+_PERIOD_YEAR_RE = re.compile(
+    r"\b(?:in|during|for|throughout)\s+(?:the\s+)?(?:year\s+)?((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_AS_OF_YEAR_RE = re.compile(
+    r"(?:\b(?:as of|as at|as on)\b|截至|截止)[^\n?.]{0,24}?((?:19|20)\d{2})"
+    r"|((?:19|20)\d{2})\s*年?\D{0,12}?(?:截至|截止)",
+    re.IGNORECASE,
+)
+
+
+def _year_only_as_of(question: str, year: str) -> bool:
+    """True when every mention of this year is the date a state is read at."""
+    as_of_years = {a or b for a, b in _AS_OF_YEAR_RE.findall(question)}
+    return year in as_of_years
+
+
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
     """Year named in the ask but missing from executed SQL (all-time pad)."""
     if not _executed_query(sql):
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
     asked = asked_calendar_years(question)
+    if _AS_OF_RE.search(question or ""):
+        period = set(_PERIOD_YEAR_RE.findall(question or ""))
+        asked = tuple(y for y in asked if y in period or not _year_only_as_of(question or "", y))
     for year in asked:
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             if _years_in_range(stripped, asked):
@@ -1752,6 +1776,26 @@ def _row_grounded_candidates(rows: list[dict[str, Any]]) -> list[float]:
     return out
 
 
+def _percent_figures(text: str) -> set[float]:
+    """Figures the text writes as a percent, so a ratio cell may be read as one."""
+    found: set[float] = set()
+    for m in re.finditer(r"(-?\d[\d,]*(?:\.\d+)?)\s*%", text or ""):
+        try:
+            found.add(float(m.group(1).replace(",", "")))
+        except ValueError:
+            continue
+    return found
+
+
+def _rounded_match(stated: float, value: float) -> bool:
+    """A row figure matches when it rounds to the stated figure at the stated precision."""
+    if _close(stated, value):
+        return True
+    text = f"{stated:.10f}".rstrip("0")
+    decimals = len(text.split(".")[1]) if "." in text else 0
+    return round(value, decimals) == round(stated, decimals)
+
+
 def _grounded_prose_figures(
     text: str,
     existing: list[dict[str, Any]],
@@ -1771,6 +1815,7 @@ def _grounded_prose_figures(
     have = _value_nums(existing)
     out: list[dict[str, Any]] = []
     idx = len(existing)
+    percents = _percent_figures(text or "")
     for n in _money_like(text or ""):
         if any(_close(n, h) for h in have):
             continue
@@ -1778,7 +1823,11 @@ def _grounded_prose_figures(
             out.append({"id": "v_count", "value": row_total, "label": "row_count"})
             have.append(row_total)
             continue
-        if not grounded or not any(_close(n, g) for g in grounded):
+        if grounded and any(_rounded_match(n, g) for g in grounded):
+            pass
+        elif n in percents and any(_rounded_match(n, g * 100.0) for g in grounded if abs(g) <= 1.5):
+            pass
+        else:
             continue
         out.append({"id": f"v{idx}", "value": n, "label": "grounded"})
         have.append(n)

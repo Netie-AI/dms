@@ -156,7 +156,7 @@ def run_playbook(
     _SERVED_MODEL.set("")
     _SERVED_PROVIDER.set("")
     turns = 0
-    reviews = 0
+    extra_review = False
     review_turn = False
     retried = False
     best: dict[str, Any] | None = None
@@ -170,6 +170,7 @@ def run_playbook(
         text = str(best.get("text") or "").strip() or _rows_sentence(
             best["rows"], best["cols"]
         )
+        text = _mark_unanswered(question, best["sql"], best["rows"], text)
         return _served(
             question,
             text=text,
@@ -180,14 +181,15 @@ def run_playbook(
             mapped=mapped,
         )
 
-    while turns < MAX_TURNS or (review_turn and reviews < MAX_TURNS):
+    while turns < MAX_TURNS or (review_turn and not extra_review):
         if best is not None and _budget_exhausted(last_call_s):
             budget_stop = True
             break
-        if review_turn:
-            reviews += 1
-        else:
-            turns += 1
+        # Every model call spends a turn. A review turn used to be free, and each
+        # run_sql asked for another review, so the loop never reached MAX_TURNS.
+        if turns >= MAX_TURNS:
+            extra_review = True
+        turns += 1
         review_turn = False
         call_started = time.monotonic()
         try:
@@ -226,7 +228,14 @@ def run_playbook(
                     or _answer_quality_concern(question, last_sql, last_rows, text)
                     or _dropped_listed_ids(last_sql, last_rows)
                 )
-                if not concern and _figures_ok(text, last_rows, question):
+                backed = last_rows
+                if not concern and not _figures_ok(text, last_rows, question):
+                    earlier = [row for item in kept for row in item["rows"]]
+                    if earlier and _figures_ok(text, earlier, question):
+                        backed = earlier
+                if not concern and _figures_ok(text, backed, question):
+                    concern = _missing_question_part(question, last_sql, backed, text)
+                if not concern and _figures_ok(text, backed, question):
                     best = {
                         "text": text,
                         "sql": last_sql,
@@ -403,6 +412,7 @@ def run_playbook(
                         _semantic_concern(question, last_sql, last_rows)
                         or _answer_quality_concern(question, last_sql, last_rows, text)
                         or _dropped_listed_ids(last_sql, last_rows)
+                        or _missing_question_part(question, last_sql, last_rows, text)
                     )
                     if last_rows
                     else None
@@ -453,7 +463,9 @@ def run_playbook(
                 elif last_rows:
                     return _served(
                         question,
-                        text=_rows_sentence(last_rows, last_cols),
+                        text=_mark_unanswered(
+                            question, last_sql, last_rows, _rows_sentence(last_rows, last_cols)
+                        ),
                         sql=last_sql,
                         rows=last_rows,
                         space_id=space_id,
@@ -485,6 +497,10 @@ def run_playbook(
             or _semantic_concern(question, last_sql, last_rows)
             or _answer_quality_concern(question, last_sql, last_rows, fallback_text)
         )
+        if exit_concern and str(exit_concern).startswith(
+            ("missing_question_part:", "dropped_listed_ids:")
+        ):
+            exit_concern = None
         if exit_concern:
             return _abstain_incomplete(
                 question,
@@ -492,6 +508,7 @@ def run_playbook(
                 space_id=space_id,
                 session_id=session_id,
             )
+        fallback_text = _mark_unanswered(question, last_sql, last_rows, fallback_text)
         return _served(
             question,
             text=fallback_text,
@@ -1315,6 +1332,10 @@ _PART_STOP = frozenset(
 )
 _CODE_ID_RE = re.compile(r"\b[A-Z]{2,}[A-Z0-9]*-\d+\b")
 _IN_LIST_RE = re.compile(r"\bIN\s*\(([^()]*)\)", re.IGNORECASE)
+_TABLE_REF_RE = re.compile(
+    r"\b(?:from|join)\s+[\w.\"]+(?:\s+(?:as\s+)?(?!(?:on|using|where|join|left|right|inner|full|cross|group|order|limit)\b)[a-z_]\w*)?",
+    re.IGNORECASE,
+)
 
 
 def _part_terms(text: str) -> set[str]:
@@ -1340,6 +1361,7 @@ def _missing_question_part(
         return None
     cols = " ".join(str(c) for c in (rows[0].keys() if rows else []))
     sql_words = re.sub(r"\border\s+by\b", " ", sql or "", flags=re.IGNORECASE)
+    sql_words = _TABLE_REF_RE.sub(" ", sql_words)
     hay = " ".join([sql_words, cols.replace("_", " "), text or ""]).lower()
     hay_terms = _part_terms(hay)
     for part in parts:
@@ -1430,6 +1452,22 @@ def _answer_quality_concern(
                     "the total in the returned row; compute all parts over the same population"
                 )
     return None
+
+
+def _mark_unanswered(
+    question: str, sql: str, rows: list[dict[str, Any]], text: str
+) -> str:
+    """Say openly which named part or listed id the served result does not answer."""
+    notes = []
+    part = _missing_question_part(question, sql, rows, text)
+    if part:
+        notes.append(part.split("'", 2)[1] if "'" in part else part)
+    dropped = _dropped_listed_ids(sql, rows)
+    if dropped:
+        notes.append(dropped.split(": ", 1)[1].split(" are in", 1)[0])
+    if not notes:
+        return text
+    return text.rstrip() + " Not answered: " + "; ".join(notes) + "."
 
 
 def _abstain_incomplete(
