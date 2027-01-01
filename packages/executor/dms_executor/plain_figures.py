@@ -20,7 +20,7 @@ a deterministic row-backed sentence for the result shape (1x1, 1xN, <=5 rows,
 or many rows with count, top items, and totals). ``_TABLE_SENTENCE`` never
 reaches the user while rows exist. No model text survives a failed check.
 When the check could not run, its cause is logged (class and message) and
-the served text opens with the ``figure_check_unavailable`` sentence (#996).
+the served text says the figures come straight from the query.
 """
 
 from __future__ import annotations
@@ -45,6 +45,10 @@ REQUIRED_PROMPTS = (CHECK_PROMPT_FILE, "system.md", "VERSION")
 _TABLE_SENTENCE = "Here are the query results."
 _CHECK_UNAVAILABLE_TEXT = (
     "I could not check the figures in that answer, so I did not give it."
+)
+#: Recovered rows are served, so the lead must not say the figure was withheld.
+_UNCHECKED_SERVED_TEXT = (
+    "These figures come straight from the query. The wording check did not run."
 )
 _NOT_IN_ROWS_TEXT = "I cannot state a figure that is not in the query result."
 _MASK_LEAK_TEXT = (
@@ -1489,8 +1493,9 @@ def numbers_backed(
 def recover(state: Any) -> bool:
     """Replace the model text with a deterministic row-backed sentence for any shape.
 
-    When the figure check could not run, the served text opens with the
-    ``figure_check_unavailable`` sentence, so the degradation shows (#996).
+    When the figure check could not run, the served text says the figures
+    come straight from the query, so the degradation shows without claiming
+    the figure was withheld (#996).
     """
     from dms_core.pii import NUMBER_LITERAL
 
@@ -1531,7 +1536,7 @@ def recover(state: Any) -> bool:
     state.failed = ""
     _polish(state, rows, asked, masked_rows=cover)
     if unchecked:
-        lead = f"{refusal_text(CHECK_UNAVAILABLE)} Straight from the query instead:"
+        lead = _UNCHECKED_SERVED_TEXT
         state.answer_src = f"{lead} {state.answer_src}".strip()
         state.answer = f"{lead} {state.answer}".strip()
     return True

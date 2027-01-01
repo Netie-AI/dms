@@ -992,7 +992,8 @@ def test_ranked_summary_is_not_served_unchecked_when_the_check_cannot_run(
     text = str(result["text"])
     assert result["abstained"] is False, text
     assert "leads with" not in text
-    assert text.startswith("I could not check the figures in that answer")
+    assert text.startswith("These figures come straight from the query")
+    assert "did not give it" not in text
     assert "not in the query result" not in text
     assert "WH-A (qty: 110)" in text
     assert "Here are the query results." not in text

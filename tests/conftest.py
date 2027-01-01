@@ -54,6 +54,10 @@ os.environ["DMS_PLAIN_PATH"] = "0"
 # point), ``test_plain_reasons_default_980`` and ``test_text_money_947`` (the ask route).
 os.environ["DMS_PLAIN_REASONS"] = "0"
 
+# Product default is 90 s, the team-install wait. Pytest pins 0 so a 429 fails
+# at once unless a case sets the wait. A test of the default deletes the flag.
+os.environ["DMS_BUSY_WAIT_S"] = "0"
+
 # The local live stack: OpenVault, Cortex, and the two sidecars beside them.
 LIVE_STACK_PORTS = frozenset({5000, 8010, 8011, 8090})
 

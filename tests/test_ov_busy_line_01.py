@@ -119,10 +119,22 @@ def test_when_the_wait_runs_out_it_says_busy(monkeypatch):
     assert time.monotonic() - started < 3
 
 
-def test_without_the_setting_nothing_queues(monkeypatch):
-    monkeypatch.delenv("DMS_BUSY_WAIT_S")
+def test_digit_zero_nothing_queues(monkeypatch):
+    monkeypatch.setenv("DMS_BUSY_WAIT_S", "0")
     provider = Provider(burst=0, every=60)
     with pytest.raises(ov_chat.OvBusy):
         send(provider, "a", deadline=time.monotonic() + 1)
     assert provider.refused == 1
     assert not ov_line.LINE.crowded()
+
+
+def test_unset_setting_uses_the_team_wait(monkeypatch):
+    monkeypatch.delenv("DMS_BUSY_WAIT_S")
+    assert ov_line.wait_budget_s() == 90.0
+
+
+def test_unset_setting_queues_a_small_team(monkeypatch):
+    monkeypatch.delenv("DMS_BUSY_WAIT_S")
+    provider = Provider(burst=1, every=0.05)
+    got = together(provider, ["a", "b", "c"])
+    assert all(v == {"ok": True} for v in got.values())

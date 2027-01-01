@@ -45,7 +45,7 @@ from test_plain_figure_words_01 import (
 from test_plain_path_01 import Script, _answer, _use
 
 _COUNT_SQL = "SELECT 8 AS discontinued_count FROM suppliers WHERE supplier_id = 'SUP-01'"
-_UNCHECKED = "I could not check the figures in that answer, so I did not give it."
+_UNCHECKED = "These figures come straight from the query. The wording check did not run."
 
 
 def _assert_check_unavailable_shown(body: dict[str, Any]) -> None:
@@ -55,6 +55,7 @@ def _assert_check_unavailable_shown(body: dict[str, Any]) -> None:
     assert body["abstained"] is False
     assert body["rows"] == [{"discontinued_count": 8}]
     assert text.startswith(_UNCHECKED), text
+    assert "did not give it" not in text
     assert "not in the query result" not in text
     # The model wrote "There are 8 discontinued products, about a dozen
     # suppliers." The check never read it, so none of it is served.

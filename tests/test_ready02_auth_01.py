@@ -42,6 +42,7 @@ _TENANT_C = "22222222-2222-4222-8222-222222222222"
 _EXPLICIT_GETS = frozenset(
     {
         "/health",
+        "/live",
         "/v1/auth/providers",
         "/v1/auth/oidc/google/start",
         "/v1/auth/oidc/google/callback",
