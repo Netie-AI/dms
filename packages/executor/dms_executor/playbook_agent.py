@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from pathlib import Path
@@ -186,7 +187,9 @@ def run_playbook(
                 turns = max(0, turns - 1)
                 continue
             if last_rows and text:
-                concern = _semantic_concern(question, last_sql, last_rows)
+                concern = _semantic_concern(
+                    question, last_sql, last_rows
+                ) or _answer_quality_concern(question, last_sql, last_rows, text)
                 if not concern and _figures_ok(text, last_rows, question):
                     return _served(
                         question,
@@ -279,6 +282,12 @@ def run_playbook(
                     if isinstance(raw_shown, list)
                     else rows
                 )
+                try:
+                    from dms_executor.lake_registry import serving_time_left_s
+
+                    sec_left = serving_time_left_s()
+                except Exception:  # noqa: BLE001
+                    sec_left = None
                 review = _review_text(
                     ran,
                     shown,
@@ -287,6 +296,8 @@ def run_playbook(
                     dialect=dialect or str(mapped.get("dialect") or ""),
                     mapped=mapped,
                     book=book,
+                    turns_left=max(0, MAX_TURNS - turns),
+                    seconds_left=sec_left,
                 )
                 checked: dict[str, Any] = dict(payload)
                 checked["result"] = len(kept)
@@ -313,7 +324,11 @@ def run_playbook(
                 kept.append({"sql": ran, "rows": rows, "cols": cols})
                 last_sql, last_rows, last_cols = ran, rows, cols
                 inline = str(args.get("answer") or "").strip()
-                if inline and _figures_ok(inline, rows, question):
+                if (
+                    inline
+                    and not _answer_quality_concern(question, ran, rows, inline)
+                    and _figures_ok(inline, rows, question)
+                ):
                     return _served(
                         question,
                         text=inline,
@@ -333,7 +348,14 @@ def run_playbook(
                 picked = _pick_result(kept, args, last_sql, last_rows, last_cols)
                 if picked is not None:
                     last_sql, last_rows, last_cols = picked
-                concern = _semantic_concern(question, last_sql, last_rows) if last_rows else None
+                concern = (
+                    (
+                        _semantic_concern(question, last_sql, last_rows)
+                        or _answer_quality_concern(question, last_sql, last_rows, text)
+                    )
+                    if last_rows
+                    else None
+                )
                 if concern:
                     messages.append(
                         _tool_result(
@@ -394,9 +416,20 @@ def run_playbook(
             break
 
     if last_rows and not ask_text:
+        fallback_text = _rows_sentence(last_rows, last_cols)
+        exit_concern = _semantic_concern(question, last_sql, last_rows) or _answer_quality_concern(
+            question, last_sql, last_rows, fallback_text
+        )
+        if exit_concern:
+            return _abstain_incomplete(
+                question,
+                exit_concern,
+                space_id=space_id,
+                session_id=session_id,
+            )
         return _served(
             question,
-            text=_rows_sentence(last_rows, last_cols),
+            text=fallback_text,
             sql=last_sql,
             rows=last_rows,
             space_id=space_id,
@@ -586,20 +619,21 @@ def _review_text(
     dialect: str,
     mapped: Mapping[str, Any],
     book: Mapping[str, Any] | None = None,
+    turns_left: int | None = None,
+    seconds_left: float | None = None,
 ) -> str:
-    preview = rows[:REVIEW_ROWS]
+    _ = (sql, warehouse, dialect, mapped)
+    budget_parts: list[str] = []
+    if turns_left is not None:
+        budget_parts.append(f"turns_left={turns_left}")
+    if seconds_left is not None:
+        budget_parts.append(f"seconds_left={int(max(0.0, seconds_left))}")
+    budget = (" Budget: " + ", ".join(budget_parts) + ".") if budget_parts else ""
     lines = [
         "<review>",
-        "Check this result against the question, the rules, and the company documents.",
-        "Check grain, projection, LIMIT, ties, counts, distinct entities, and units.",
-        "The final result must be exactly the rows and columns the question asks for.",
-        "If a filter dropped rows that should stay, or the result is wider "
-        "than the question, repair the SQL.",
-        "Otherwise call return_answer. Every figure must be in these rows.",
-        f"sql: {sql}",
-        f"row_count: {len(rows)}",
-        f"columns: {', '.join(cols)}",
-        "rows: " + json.dumps(preview, default=str),
+        f"Check grain, projection, supporting measure columns, LIMIT, ties, and units "
+        f"(row_count: {len(rows)}; columns: {', '.join(cols)}).{budget} "
+        "If correct and complete, call return_answer now; otherwise repair the SQL once.",
     ]
     definitions = []
     if isinstance(book, Mapping):
@@ -609,10 +643,7 @@ def _review_text(
     if definitions:
         lines.append("definitions: " + ", ".join(definitions[:12]))
     else:
-        lines.append(
-            "No playbook definition is named for a count. "
-            "State the definition used in the answer."
-        )
+        lines.append("No playbook definition is named for a count. State the definition used.")
     lines.append("</review>")
     return "\n".join(lines)
 
@@ -1164,6 +1195,124 @@ def _figures_ok(text: str, rows: list[dict[str, Any]], question: str) -> bool:
     from dms_executor.plain_figures import numbers_backed
 
     return numbers_backed(text, rows, question)
+
+
+_QUANT_ASK_RE = re.compile(
+    r"\b(how much|how many|total|sum|average|avg|revenue|sales|margin|growth|change|"
+    r"increase|decrease|fell|rose|drop|top\s+\d+|rank|highest|lowest|largest|smallest|"
+    r"most|least|compare|comparison|investigate|threshold|percent|percentage|rate|ratio)\b",
+    re.IGNORECASE,
+)
+_TEXT_NUM_RE = re.compile(r"(?:[$£€¥]|\bGBP\b|\bUSD\b|\bRM\b|\bMYR\b)?\s*\d[\d,]*(?:\.\d+)?\s*%?")
+
+
+def _as_number(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        cleaned = value.strip().replace(",", "").lstrip("$£€¥").rstrip("%")
+        if not cleaned:
+            return None
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+    return None
+
+
+def _answer_quality_concern(
+    question: str,
+    sql: str,
+    rows: list[dict[str, Any]],
+    text: str,
+) -> str | None:
+    """Generic completeness and numeric-consistency check before serving rows."""
+    _ = sql
+    if not rows:
+        return None
+    has_numeric = False
+    for row in rows:
+        for val in row.values():
+            if _as_number(val) is not None:
+                has_numeric = True
+                break
+        if has_numeric:
+            break
+    if not has_numeric and (_QUANT_ASK_RE.search(question) or _TEXT_NUM_RE.search(text or "")):
+        return (
+            "incomplete_result: the final rows omit supporting numeric measure columns; "
+            "include the supporting figures in the final SQL result"
+        )
+    for row in rows:
+        totals: list[float] = []
+        counts: list[float] = []
+        avgs: list[float] = []
+        for col, val in row.items():
+            num = _as_number(val)
+            if num is None:
+                continue
+            low = str(col).lower()
+            if any(k in low for k in ("per_", "avg", "mean", "spend_per")):
+                avgs.append(num)
+            elif any(k in low for k in ("count", "customers", "orders", "qty", "units", "n_")):
+                counts.append(num)
+            elif any(k in low for k in ("total", "revenue", "amount", "sales", "spend", "net_")):
+                totals.append(num)
+        if totals and counts and avgs:
+            matched = False
+            for t_val in totals:
+                for c_val in counts:
+                    for a_val in avgs:
+                        prod = c_val * a_val
+                        denom = max(abs(t_val), 1.0)
+                        if abs(prod - t_val) / denom <= 0.02:
+                            matched = True
+                            break
+                    if matched:
+                        break
+                if matched:
+                    break
+            if not matched:
+                return (
+                    "inconsistent_figures: count * per-unit average does not match "
+                    "the total in the returned row; compute all parts over the same population"
+                )
+    return None
+
+
+def _abstain_incomplete(
+    question: str,
+    reason: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+
+    env = build_abstain(
+        reason="incomplete_or_inconsistent_result",
+        question=question,
+        stage="playbook",
+        answer_id=mint_id("ans"),
+        text=(
+            "I could not verify a complete and consistent set of supporting figures "
+            "for this answer, so I did not return partial figures."
+        ),
+        values=[],
+        rows=[],
+        sql_used=None,
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="playbook",
+    )
+    env["abstain_reason"] = "incomplete_or_inconsistent_result"
+    env["assumptions"] = [reason]
+    return _stamp(env)
 
 
 def _rows_sentence(rows: list[dict[str, Any]], cols: list[str]) -> str:

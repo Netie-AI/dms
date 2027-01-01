@@ -119,6 +119,56 @@ _BLANK_REPAIR = (
     "\n\n[Your last turn was empty. Send one tool call object now, "
     "or your answer to the person in plain words.]"
 )
+_PARSE_REPAIR = (
+    "\n\n[Your last reply could not be parsed as a valid tool call or final answer. "
+    "Send either one valid JSON object "
+    '{"tool_calls":[{"id":"call_1","name":"NAME","arguments":{}}]} '
+    "with no surrounding prose, or your final answer to the person in plain words.]"
+)
+PARSE_FAIL_LOG_ENV = "DMS_SHIM_PARSE_FAIL_LOG"
+_SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}"
+    r"|(?:api[_-]?key|token|secret)\s*[=:]\s*\S+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_preview(raw: str, limit: int = 500) -> str:
+    text = _SECRET_RE.sub("[REDACTED]", str(raw or ""))
+    if len(text) > limit:
+        return text[:limit] + "...(truncated)"
+    return text
+
+
+def _capture_parse_failure(kind: str, backend: str, served: str, raw: str) -> None:
+    preview = _redact_preview(raw)
+    LOG.warning(
+        "%s backend=%s served_model=%s raw_preview=%r",
+        kind,
+        backend,
+        served or "unknown",
+        preview,
+    )
+    log_path = os.environ.get(PARSE_FAIL_LOG_ENV, "").strip()
+    if log_path:
+        try:
+            with open(log_path, "a", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(
+                        {
+                            "t": time.time(),
+                            "kind": kind,
+                            "backend": backend,
+                            "served_model": served or "unknown",
+                            "raw_preview": preview,
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        except OSError:
+            pass
+
 
 
 def agent_mode() -> bool:
@@ -450,6 +500,8 @@ class Job:
         self.status = 502
         self.payload: dict[str, Any] | None = None
         self.backend = "none"
+        self.served_model = ""
+        self.served_provider = ""
         self.latency_ms = 0.0
         self.failover = 0
         self.retry_after_s: float | None = None
@@ -502,7 +554,12 @@ class WorkerPool:
                 _run_job(job, self.config, sessions)
             except Exception:
                 job.status = 502
-                job.payload = {"error": {"type": "cli_failed", "message": "cli"}}
+                err_body: dict[str, Any] = {"error": {"type": "cli_failed", "message": "cli"}}
+                if job.served_model:
+                    err_body["served_model"] = job.served_model
+                if job.served_provider:
+                    err_body["served_provider"] = job.served_provider
+                job.payload = err_body
             finally:
                 job.event.set()
                 self.config.slots.release()
@@ -851,84 +908,142 @@ def _single_tool_spec(tools: list[Any] | None) -> tuple[str, set[str], set[str]]
     return name, prop_keys, req_keys
 
 
+def _iter_json_candidates(raw: str) -> list[Any]:
+    """Extract JSON objects or arrays from fenced blocks first, then balanced scans."""
+    out: list[Any] = []
+    text = raw.strip()
+    if not text:
+        return out
+    for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", text, re.S | re.I):
+        chunk = m.group(1).strip()
+        if not chunk:
+            continue
+        try:
+            out.append(json.loads(chunk))
+        except json.JSONDecodeError:
+            pass
+    decoder = json.JSONDecoder()
+    idx = 0
+    n = len(text)
+    while idx < n:
+        ch = text[idx]
+        if ch in "{[":
+            try:
+                obj, end = decoder.raw_decode(text, idx)
+                out.append(obj)
+                idx = max(end, idx + 1)
+                continue
+            except json.JSONDecodeError:
+                pass
+        idx += 1
+    return out
+
+
+def _shape_tool_calls(calls: list[Any]) -> list[dict[str, Any]]:
+    shaped: list[dict[str, Any]] = []
+    for index, call in enumerate(calls):
+        if not isinstance(call, dict):
+            continue
+        fn = call.get("function") if isinstance(call.get("function"), dict) else call
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        if "arguments" in fn:
+            args = fn.get("arguments")
+        elif "input" in fn:
+            args = fn.get("input")
+        elif "parameters" in fn:
+            args = fn.get("parameters")
+        elif "args" in fn:
+            args = fn.get("args")
+        else:
+            args = {}
+        shaped.append(
+            {
+                "id": str(call.get("id") or f"call_{index + 1}"),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": _arguments_string(args),
+                },
+            }
+        )
+    return shaped
+
+
+def _looks_like_broken_tool_call(text: str) -> bool:
+    low = text.lower()
+    if '"tool_calls"' in low or "<invoke" in low or "<tool_call" in low:
+        return True
+    stripped = text.strip()
+    if stripped.startswith("{") and not stripped.endswith("}"):
+        return True
+    if stripped.startswith("[") and not stripped.endswith("]"):
+        return True
+    return False
+
+
 def parse_cli_output(
     raw: str, *, had_tools: bool, tools: list[Any] | None = None
 ) -> dict[str, Any] | None:
-    """OpenAI message dict, or None when tools were required and output is not JSON."""
-    single = _single_tool_spec(tools)
-    data = _extract_json(raw)
-    if data is None:
-        text = raw.strip()
-        if not text:
-            return None
-        if had_tools and single is not None and single[0] == "return_answer":
-            return {"role": "assistant", "content": text}
-        # Ordinary final text is a usable reply even when tools were offered.
-        if had_tools and not text.startswith("{") and not text.startswith("["):
-            return {"role": "assistant", "content": text}
-        if had_tools:
-            return None
-        return {"role": "assistant", "content": text}
-    calls = data.get("tool_calls")
-    if not isinstance(calls, list) and isinstance(data.get("name"), str) and (
-        "arguments" in data or "input" in data
-    ):
-        calls = [
-            {
-                "id": str(data.get("id") or "call_1"),
-                "name": data["name"],
-                "arguments": data.get("arguments", data.get("input")),
-            }
-        ]
-    if isinstance(calls, list) and calls:
-        shaped: list[dict[str, Any]] = []
-        for index, call in enumerate(calls):
-            if not isinstance(call, dict):
-                continue
-            name = str(call.get("name") or "")
-            if not name and isinstance(call.get("function"), dict):
-                name = str(call["function"].get("name") or "")
-            args = call.get("arguments")
-            if args is None and isinstance(call.get("function"), dict):
-                args = call["function"].get("arguments")
-            call_id = str(call.get("id") or f"call_{index + 1}")
-            shaped.append(
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {"name": name, "arguments": _arguments_string(args)},
-                }
-            )
-        if shaped:
-            return {"role": "assistant", "content": None, "tool_calls": shaped}
-    if single is not None:
-        tool_name, prop_keys, req_keys = single
-        data_keys = set(data.keys()) - {"role", "type"}
-        if prop_keys and data_keys and data_keys <= prop_keys and req_keys <= data_keys:
-            return {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": _arguments_string(data),
-                        },
-                    }
-                ],
-            }
-    content = data.get("content")
-    if isinstance(content, str):
-        return {"role": "assistant", "content": content}
-    for key in ("text", "answer", "message"):
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            return {"role": "assistant", "content": value.strip()}
-    if had_tools:
+    """OpenAI message dict, or None when output is empty or a broken tool call."""
+    text = str(raw or "").strip()
+    if not text:
         return None
-    return {"role": "assistant", "content": raw.strip()}
+    single = _single_tool_spec(tools)
+    candidates = _iter_json_candidates(text)
+    for item in candidates:
+        if isinstance(item, dict):
+            calls = item.get("tool_calls")
+            if isinstance(calls, list) and calls:
+                shaped = _shape_tool_calls(calls)
+                if shaped:
+                    return {"role": "assistant", "content": None, "tool_calls": shaped}
+            if isinstance(item.get("name"), str) and any(
+                k in item for k in ("arguments", "input", "parameters", "args")
+            ):
+                shaped = _shape_tool_calls([item])
+                if shaped:
+                    return {"role": "assistant", "content": None, "tool_calls": shaped}
+        elif isinstance(item, list) and item and all(isinstance(x, dict) for x in item):
+            shaped = _shape_tool_calls(item)
+            if shaped:
+                return {"role": "assistant", "content": None, "tool_calls": shaped}
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        if single is not None:
+            tool_name, prop_keys, req_keys = single
+            data_keys = set(item.keys()) - {"role", "type"}
+            if prop_keys and data_keys and data_keys <= prop_keys and req_keys <= data_keys:
+                return {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": tool_name,
+                                "arguments": _arguments_string(item),
+                            },
+                        }
+                    ],
+                }
+        content = item.get("content")
+        if isinstance(content, str):
+            return {"role": "assistant", "content": content}
+        for key in ("text", "answer", "message"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                return {"role": "assistant", "content": value.strip()}
+    if had_tools and (
+        _looks_like_broken_tool_call(text)
+        or text.startswith("{")
+        or text.startswith("[")
+    ):
+        return None
+    return {"role": "assistant", "content": text}
 
 
 def openai_completion(
@@ -1494,6 +1609,17 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             )
                             completed_payload["usage"] = _usage(raw)
                     elif status == 200:
+                        served = served_name(raw, slot.backend)
+                        job.served_model = served
+                        job.served_provider = (
+                            "claude-code" if slot.backend == "claude" else slot.backend
+                        )
+                        LOG.info(
+                            "cli_call backend=%s status=%s served_model=%s retry=0",
+                            slot.label,
+                            status,
+                            served,
+                        )
                         inner, sid = unwrap_cli_envelope(raw)
                         if sid and session_key:
                             sessions[session_key] = sid
@@ -1501,19 +1627,29 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             inner, had_tools=job.had_tools, tools=job.tools
                         )
                         if message is None or _message_empty(message):
-                            kind = (
-                                "empty_reply"
-                                if message is not None or not str(inner or "").strip()
-                                else "unparseable_reply"
-                            )
-                            LOG.info("%s retry backend=%s", kind, slot.label)
+                            is_empty = message is not None or not str(inner or "").strip()
+                            kind = "empty_reply" if is_empty else "unparseable_reply"
+                            _capture_parse_failure(f"{kind}_retry", slot.label, served, inner)
+                            repair_suffix = _BLANK_REPAIR if is_empty else _PARSE_REPAIR
                             status, raw = run_cli(
                                 slot.backend,
-                                job.prompt + _BLANK_REPAIR,
+                                job.prompt + repair_suffix,
                                 config,
                                 binary=slot.target,
                                 system=job.agent_system,
                                 model=job.model,
+                            )
+                            served = served_name(raw, slot.backend)
+                            if served:
+                                job.served_model = served
+                                job.served_provider = (
+                                    "claude-code" if slot.backend == "claude" else slot.backend
+                                )
+                            LOG.info(
+                                "cli_call backend=%s status=%s served_model=%s retry=1",
+                                slot.label,
+                                status,
+                                served,
                             )
                             if status == 200:
                                 inner, sid = unwrap_cli_envelope(raw)
@@ -1522,18 +1658,18 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                                 message = parse_cli_output(
                                     inner, had_tools=job.had_tools, tools=job.tools
                                 )
-                        if message is None or _message_empty(message):
-                            kind = (
-                                "empty_reply"
-                                if message is not None or not str(inner or "").strip()
-                                else "unparseable_reply"
-                            )
-                            LOG.info("%s backend=%s", kind, slot.label)
+                        if status == 200 and (message is None or _message_empty(message)):
+                            is_empty = message is not None or not str(inner or "").strip()
+                            kind = "empty_reply" if is_empty else "unparseable_reply"
+                            _capture_parse_failure(kind, slot.label, job.served_model, inner)
                             status = 502
-                        else:
+                        elif status == 200 and message is not None:
                             completed_payload = openai_completion(
-                                message, model=served_name(raw, slot.backend), backend=slot.backend
+                                message,
+                                model=job.served_model or served_name(raw, slot.backend),
+                                backend=slot.backend,
                             )
+                            completed_payload["usage"] = _usage(raw)
             finally:
                 backoff_delay = config.release_slot(slot, status=status, raw=raw)
                 if backoff_delay is not None:
@@ -1552,7 +1688,12 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                 job.status = last_status
                 job.backend = used
                 job.latency_ms = (time.monotonic() - started) * 1000.0
-                job.payload = {"error": {"type": "cli_failed", "message": "cli"}}
+                err_body: dict[str, Any] = {"error": {"type": "cli_failed", "message": "cli"}}
+                if job.served_model:
+                    err_body["served_model"] = job.served_model
+                if job.served_provider:
+                    err_body["served_provider"] = job.served_provider
+                job.payload = err_body
                 job.progress = f"backend={used} failed"
                 return
     job.status = last_status
@@ -1569,7 +1710,12 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
             }
         }
     else:
-        job.payload = {"error": {"type": "cli_failed", "message": "cli"}}
+        err_body2: dict[str, Any] = {"error": {"type": "cli_failed", "message": "cli"}}
+        if job.served_model:
+            err_body2["served_model"] = job.served_model
+        if job.served_provider:
+            err_body2["served_provider"] = job.served_provider
+        job.payload = err_body2
     job.progress = f"backend={used} failed"
     _ = last_raw
 
@@ -1739,10 +1885,14 @@ class ShimHandler(BaseHTTPRequestHandler):
             )
         else:
             self._write_json(200, job.payload)
+        served_logged = job.served_model or (
+            str(job.payload.get("served_model") or "") if isinstance(job.payload, dict) else ""
+        )
         LOG.info(
-            "POST /v1/chat/completions backend=%s status=%s tools=%s stream=%s "
+            "POST /v1/chat/completions backend=%s served_model=%s status=%s tools=%s stream=%s "
             "latency_ms=%.0f failover=%s",
             job.backend,
+            served_logged or "unknown",
             job.status,
             len(tools),
             int(stream),
