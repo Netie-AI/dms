@@ -1311,25 +1311,36 @@ def _year_in_sql(sql: str, year: str) -> bool:
     return False
 
 
-_AS_OF_RE = re.compile(
-    r"\b(?:as of|as at|as on)\b|截至|截止",
-    re.IGNORECASE,
-)
-_PERIOD_YEAR_RE = re.compile(
-    r"\b(?:in|during|for|throughout)\s+(?:the\s+)?(?:year\s+)?((?:19|20)\d{2})\b",
-    re.IGNORECASE,
-)
-_AS_OF_YEAR_RE = re.compile(
-    r"(?:\b(?:as of|as at|as on)\b|截至|截止)[^\n?.]{0,24}?((?:19|20)\d{2})"
-    r"|((?:19|20)\d{2})\s*年?\D{0,12}?(?:截至|截止)",
-    re.IGNORECASE,
-)
+_AS_OF_MARKS = ("as of", "as at", "as on", "截至", "截止")
+_PERIOD_MARKS = ("in", "during", "for", "throughout")
 
 
-def _year_only_as_of(question: str, year: str) -> bool:
-    """True when every mention of this year is the date a state is read at."""
-    as_of_years = {a or b for a, b in _AS_OF_YEAR_RE.findall(question)}
-    return year in as_of_years
+def _years_after_marks(text: str, marks: tuple[str, ...], span: int) -> set[str]:
+    """Years that follow one of ``marks`` within ``span`` characters.
+
+    Plain string search, so this adds no new question-text regex site.
+    """
+    low = text.lower()
+    found: set[str] = set()
+    for mark in marks:
+        at = low.find(mark)
+        while at >= 0:
+            before_ok = at == 0 or not low[at - 1].isalnum()
+            tail = text[at + len(mark) : at + len(mark) + span]
+            run = ""
+            year = ""
+            for ch in tail + " ":
+                if ch.isdigit():
+                    run += ch
+                    continue
+                if len(run) == 4 and run[:2] in ("19", "20"):
+                    year = run
+                    break
+                run = ""
+            if before_ok and year:
+                found.add(year)
+            at = low.find(mark, at + 1)
+    return found
 
 
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
@@ -1338,9 +1349,11 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
     asked = asked_calendar_years(question)
-    if _AS_OF_RE.search(question or ""):
-        period = set(_PERIOD_YEAR_RE.findall(question or ""))
-        asked = tuple(y for y in asked if y in period or not _year_only_as_of(question or "", y))
+    text = question or ""
+    as_of = _years_after_marks(text, _AS_OF_MARKS, 24)
+    if as_of:
+        period = _years_after_marks(text, _PERIOD_MARKS, 16)
+        asked = tuple(y for y in asked if y not in as_of or y in period)
     for year in asked:
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             if _years_in_range(stripped, asked):
