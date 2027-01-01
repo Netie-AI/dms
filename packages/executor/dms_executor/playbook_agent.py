@@ -1353,11 +1353,12 @@ def _table_evidence(sql: str) -> str:
     from sqlglot import exp
 
     try:
-        tree = sqlglot.parse_one(sql, read="duckdb") if sql else None
+        tree = sqlglot.parse_one(sql) if sql else None
     except sqlglot.errors.SqlglotError:
         tree = None
     if tree is None:
-        return re.sub(r"\b(?:from|join)\s+\S+", " ", sql or "", flags=re.I)
+        unparsed = re.sub(r"\border\s+by\b", " ", sql or "", flags=re.I)
+        return re.sub(r"\b(?:from|join)\s+\S+", " ", unparsed, flags=re.I)
     whole = False
     counted = False
     if isinstance(tree, exp.Select):
@@ -1373,7 +1374,7 @@ def _table_evidence(sql: str) -> str:
         order.pop()
     tables = list(tree.find_all(exp.Table))
     if whole:
-        return tree.sql(dialect="duckdb")
+        return tree.sql()
     removed: set[str] = set()
     for index, table in enumerate(tables):
         # A count describes only the table it counts, not tables joined to it.
@@ -1389,7 +1390,7 @@ def _table_evidence(sql: str) -> str:
         qualifier = column.table.lower()
         if qualifier and qualifier in removed and qualifier not in kept_names:
             column.set("table", None)
-    return tree.sql(dialect="duckdb")
+    return tree.sql()
 
 
 def _part_terms(text: str) -> set[str]:
