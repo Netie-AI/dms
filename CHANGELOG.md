@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2027-01-01 - Playbook agent: DuckDB prefix match, review budget, provider status
+
+- **Fixed.** With `DMS_PLAYBOOK_AGENT=1`, DuckDB SQL whose `~` or `REGEXP_FULL_MATCH` pattern starts with `^` and does not end with `$` is rewritten with sqlglot to `regexp_matches` before it runs, so a prefix pattern keeps a suffixed value. The review turn after checked rows does not spend the work-turn budget. A fallback answer states the returned values. Provider and usage-limit failures return `provider_failed` or `usage_limited`. The envelope stamps `served_model`. A proposed complement rule that drops a document exception is flagged for a steward and is not rewritten. Flag off is unchanged. Live sales not remeasured. Not PASS.
+
 ## 2026-12-27 - SQL Server in the API image (`pyodbc` + `msodbcsql18`)
 
 - **Added.** The API Dockerfile installs Microsoft's Linux ODBC Driver 18 (`msodbcsql18`, `ACCEPT_EULA=Y`, founder 2026-12-27) and `unixodbc`, and pip-installs `pyodbc`. The Microsoft apt repo is added from `packages-microsoft-prod.deb` so Debian 13 (`python:3.11-slim`) gets the 2025 signing key. `dms-executor` declares `pyodbc` the same way it already declares `PyMySQL`, so live DMS and the guest trial can connect to external SQL Server next to MySQL and PostgreSQL without an optional extra.

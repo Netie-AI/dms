@@ -278,6 +278,8 @@ def test_loop_end_without_rows_is_an_abstain_not_none(
     )
     assert env is not None
     assert env["abstained"] is True
+    assert env["status"] == "provider_failed"
+    assert "does not answer this question" not in env["text"]
     assert env["playbook_agent"] is True
     assert env["plan_origin"] == "playbook_agent"
 

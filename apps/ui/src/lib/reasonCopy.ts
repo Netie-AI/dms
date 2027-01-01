@@ -118,6 +118,7 @@ export const REASON_COPY: Record<string, string> = {
     "This question needs a table this Space has not granted, so no figure was given.",
   playbook_ask_back: "I need one more detail before a figure can be given.",
   provider_failed: "The model provider did not return a reply, so no figure was given.",
+  usage_limited: "The model provider is usage-limited, so no figure was given.",
   predictive: "History is not a forecast, so no figure was given.",
   projection_mismatch:
     "The result has a column the question did not ask to see, so no figure was given until you confirm it.",

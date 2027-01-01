@@ -260,3 +260,143 @@ def test_provider_5xx_is_the_same_status(mill: Path) -> None:
     env = _ask(mill, chat, "How many lots are there?")
     assert env["status"] == "provider_failed"
     assert env["route"] != "abstain"
+
+
+def test_usage_limit_is_not_a_missing_data_abstain(mill: Path) -> None:
+    chat = Script([OvCallError("ov_busy", status=429)])
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env["status"] == "usage_limited"
+    assert env["route"] == "usage_limited"
+    assert "does not answer this question" not in env["text"]
+
+
+def test_duckdb_prefix_regex_keeps_a_suffixed_code() -> None:
+    import duckdb
+    from dms_executor.playbook_agent import rewrite_duckdb_prefix_regex
+
+    raw = "SELECT col FROM t WHERE col ~ '^[0-9]{5}'"
+    rewritten = rewrite_duckdb_prefix_regex(raw)
+    assert "REGEXP_MATCHES" in rewritten.upper() or "regexp_matches" in rewritten
+    named = rewrite_duckdb_prefix_regex(
+        "SELECT col FROM t WHERE REGEXP_FULL_MATCH(col, '^[0-9]{5}')"
+    )
+    assert "REGEXP_MATCHES" in named.upper()
+    kept = rewrite_duckdb_prefix_regex("SELECT col FROM t WHERE col ~ '^[0-9]{5}$'")
+    assert "REGEXP_FULL_MATCH" in kept.upper() or "~" in kept
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (col VARCHAR)")
+    con.execute("INSERT INTO t VALUES ('85123'), ('85123A'), ('X85123')")
+    before = {row[0] for row in con.execute(raw).fetchall()}
+    after = {row[0] for row in con.execute(rewritten).fetchall()}
+    con.close()
+    assert before == {"85123"}
+    assert after == {"85123", "85123A"}
+
+
+def test_review_turn_does_not_spend_the_turn_budget(mill: Path) -> None:
+    from dms_executor.playbook_agent import MAX_TURNS
+
+    steps: list[Any] = [_call("list_tables", {}) for _ in range(MAX_TURNS - 1)]
+    steps.append(_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM lots"}))
+
+    def review(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        assert "<review>" in json.dumps(messages)
+        reply = _call("return_answer", {"text": "4 lots."})
+        reply["served_model"] = "scripted-mill"
+        return reply
+
+    steps.append(review)
+    chat = Script(steps)
+    env = _ask(mill, chat, "How many lots are there?")
+    assert env["abstained"] is False
+    assert env["text"] == "4 lots."
+    assert env["served_model"] == "scripted-mill"
+    assert len(chat.seen) == MAX_TURNS + 1
+
+
+def test_fallback_sentence_states_the_returned_values(mill: Path) -> None:
+    sql = "SELECT lot_code, qty FROM lots WHERE lot_code = 'HOLD'"
+    chat = Script(
+        [
+            _call("run_sql", {"sql": sql}),
+            {"choices": [{"message": {"content": ""}}]},
+        ]
+    )
+    env = _ask(mill, chat)
+    assert env["abstained"] is False
+    assert "HOLD" in env["text"]
+    assert env["text"] != "1 rows."
+
+
+def _docx(paragraphs: list[str]) -> bytes:
+    import io
+    import zipfile
+
+    body = "".join(
+        f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in paragraphs
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        archive.writestr(
+            "word/document.xml",
+            '<?xml version="1.0"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body>{body}</w:body></w:document>",
+        )
+    return buf.getvalue()
+
+
+def test_generated_complement_rule_is_flagged_not_rewritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_executor.company_rules import approve_rule, list_rules, propose_from_document
+
+    store = tmp_path / "rules.duckdb"
+    monkeypatch.setenv("DMS_COMPANY_RULES", "1")
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(store))
+    quote = "Export = every country except UK."
+
+    def extractor(passages: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"rules": [{"passage": 0, "quote": quote}]}
+
+    proposed = propose_from_document(
+        space_id="millbrook",
+        filename="groups.docx",
+        data=_docx([quote, "Unspecified reported separately."]),
+        path=store,
+        extractor=extractor,
+    )
+    assert proposed["rule_flags"]
+    assert proposed["rule_flags"][0]["rule"] == quote
+    listed = list_rules(space_id="millbrook", path=store)
+    pending = [row for row in listed["rules"] if row["status"] == "proposed"]
+    assert pending and pending[0]["quote"] == quote
+    assert pending[0]["flag"]
+    approve_rule(rule_id=pending[0]["rule_id"], actor="steward", path=store, checker=None)
+    after = list_rules(space_id="millbrook", path=store)
+    approved = [row for row in after["rules"] if row["status"] == "approved"]
+    assert approved and approved[0]["quote"] == quote
+    assert approved[0]["flag"] == ""
+
+
+def test_every_other_rule_is_flagged_and_not_rewritten() -> None:
+    from dms_executor.playbook import group_rule_flags
+
+    rule = {"id": "R9", "text": "Export = every country except UK."}
+    flags = group_rule_flags(
+        [rule],
+        [{"file": "sop.txt", "text": "Unspecified reported separately."}],
+    )
+    assert flags
+    assert flags[0]["rule"] == rule["text"]
+    assert "Unspecified" in flags[0]["document"]
+    assert rule["text"] == "Export = every country except UK."

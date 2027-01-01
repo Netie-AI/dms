@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 FLAG = "DMS_PLAYBOOK_AGENT"
 ROLE = "sql"
-MAX_TURNS = 4
+MAX_TURNS = 6
 SAMPLE_N = 12
 REVIEW_ROWS = 5
 DROP_SHARE = 0.5
@@ -83,7 +83,12 @@ def take_playbook(
     except Exception as exc:
         if _provider_failure(exc):
             logger.exception("playbook_provider_failed")
-            return _provider_failed(question, space_id=space_id, session_id=session_id)
+            return _provider_failed(
+                question,
+                space_id=space_id,
+                session_id=session_id,
+                reason=_provider_reason(exc),
+            )
         logger.exception("playbook_agent_failed")
         return _abstain(
             question,
@@ -142,23 +147,29 @@ def run_playbook(
     candidates: list[tuple[str, str]] = []
     ask_text = ""
     allow_sql = True
+    _SERVED["model"] = ""
+    _SERVED["provider"] = ""
+    turns = 0
+    reviews = 0
+    review_turn = False
 
-    for _turn in range(MAX_TURNS):
+    while turns < MAX_TURNS or (review_turn and reviews < MAX_TURNS):
+        if review_turn:
+            reviews += 1
+        else:
+            turns += 1
+        review_turn = False
         try:
             reply = caller(messages, tools=tools)
         except TypeError:
             reply = caller(messages)
         except Exception as exc:
-            if _provider_failure(exc):
-                logger.exception("playbook_provider_failed")
-                return _provider_failed(question, space_id=space_id, session_id=session_id)
             logger.exception("playbook_model_failed")
-            return _abstain(
+            return _provider_failed(
                 question,
-                "model_cannot",
-                "The data this Space can read does not answer this question.",
                 space_id=space_id,
                 session_id=session_id,
+                reason=_provider_reason(exc),
             )
         _note_call(reply)
         calls = _tool_calls(reply)
@@ -263,6 +274,7 @@ def run_playbook(
                         ),
                     }
                 )
+                review_turn = True
             elif name == "ask_person":
                 ask_text = str(args.get("question") or args.get("text") or "").strip()
                 stop = True
@@ -321,12 +333,11 @@ def run_playbook(
         )
     if ask_text:
         return _ask_back(question, ask_text, space_id=space_id, session_id=session_id)
-    return _abstain(
+    return _provider_failed(
         question,
-        "model_cannot",
-        "The data this Space can read does not answer this question.",
         space_id=space_id,
         session_id=session_id,
+        reason="provider_failed",
     )
 
 
@@ -548,9 +559,21 @@ def _filter_share(
     return kept, total
 
 
+def _provider_reason(exc: BaseException) -> str:
+    status = getattr(exc, "status", None)
+    code = str(getattr(exc, "code", "") or "")
+    if status in {402, 429} or code in {
+        "ov_busy",
+        "ov_ask_budget_exceeded",
+        "tenant_budget_denied",
+    }:
+        return "usage_limited"
+    return "provider_failed"
+
+
 def _provider_failure(exc: BaseException) -> bool:
     status = getattr(exc, "status", None)
-    if isinstance(status, int) and (status == 400 or status >= 500):
+    if isinstance(status, int) and (status in {400, 402, 429} or status >= 500):
         return True
     return type(exc).__name__ in {"OvCallError", "OvBusy"}
 
@@ -560,17 +583,23 @@ def _provider_failed(
     *,
     space_id: str | None,
     session_id: str | None,
+    reason: str = "provider_failed",
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
 
+    text = (
+        "The model provider is usage-limited, so no figure was given."
+        if reason == "usage_limited"
+        else "The model provider did not return a reply, so no figure was given."
+    )
     env = build_abstain(
-        reason="provider_failed",
+        reason=reason,
         question=question,
         stage="playbook",
         answer_id=mint_id("ans"),
-        text="The model provider did not return a reply, so no figure was given.",
+        text=text,
         values=[],
         rows=[],
         sql_used=None,
@@ -579,8 +608,8 @@ def _provider_failed(
         ask_mode="live",
         route="provider_failed",
     )
-    env["status"] = "provider_failed"
-    env["route"] = "provider_failed"
+    env["status"] = reason
+    env["route"] = reason
     return _stamp(env)
 
 
@@ -612,19 +641,60 @@ def _schema_from_map(mapped: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_SERVED = {"model": "", "provider": ""}
+
+
+def rewrite_duckdb_prefix_regex(sql: str) -> str:
+    """DuckDB ``~`` is a full-string match. A leading ``^`` without ``$`` is a prefix.
+
+    Rewrite that shape to ``regexp_matches`` so a value that only starts with
+    the pattern is kept. A pattern that ends with ``$`` stays a full match.
+    """
+    try:
+        import sqlglot
+        from sqlglot import exp
+    except ImportError:
+        return sql
+    try:
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+    except Exception:
+        return sql
+
+    def _swap(node: exp.Expression) -> exp.Expression:
+        if not isinstance(node, exp.RegexpFullMatch):
+            return node
+        pattern = node.expression
+        text = pattern.this if isinstance(pattern, exp.Literal) and pattern.is_string else ""
+        if not text.startswith("^") or text.endswith("$"):
+            return node
+        return exp.RegexpLike(this=node.this, expression=pattern)
+
+    rewritten = tree.transform(_swap)
+    return rewritten.sql(dialect=SERVING_DIALECT)
+
+
 def _note_call(reply: Mapping[str, Any]) -> None:
+    model = reply.get("served_model") or reply.get("model")
+    provider = reply.get("served_provider")
+    if isinstance(model, str) and model.strip():
+        _SERVED["model"] = model.strip()
+    if isinstance(provider, str) and provider.strip():
+        _SERVED["provider"] = provider.strip()
     try:
         from cortex_client.compute import note_model_call
 
         note_model_call()
     except Exception:  # noqa: BLE001
         return
-    _ = reply
 
 
 def _stamp(env: dict[str, Any]) -> dict[str, Any]:
     env["playbook_agent"] = True
     env["plan_origin"] = "playbook_agent"
+    if _SERVED["model"]:
+        env["served_model"] = _SERVED["model"]
+    if _SERVED["provider"]:
+        env["served_provider"] = _SERVED["provider"]
     try:
         from cortex_client.compute import recorded_model_calls
 
@@ -798,6 +868,8 @@ def _run_checked(
     statement = (sql or "").strip()
     if not statement:
         return {"error": "empty_sql"}, True, [], [], ""
+    if engine_name(mapped, dialect) == SERVING_DIALECT:
+        statement = rewrite_duckdb_prefix_regex(statement)
     catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
     if catalog is None:
         why = check_sql(statement, dialect, grantable)
@@ -936,9 +1008,14 @@ def _figures_ok(text: str, rows: list[dict[str, Any]], question: str) -> bool:
 def _rows_sentence(rows: list[dict[str, Any]], cols: list[str]) -> str:
     if not rows:
         return "No rows matched."
+    from dms_executor.plain_figures import narrative_from_rows
+
+    text = narrative_from_rows(rows).strip()
+    if text:
+        return text
     if len(rows) == 1 and len(rows[0]) == 1:
-        value = next(iter(rows[0].values()))
-        return str(value)
+        return str(next(iter(rows[0].values())))
+    _ = cols
     return f"{len(rows)} rows."
 
 

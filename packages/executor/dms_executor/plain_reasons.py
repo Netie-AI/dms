@@ -439,6 +439,9 @@ _group(
         "provider_failed": (
             f"The model provider did not return a reply, {_NO_FIGURE}"
         ),
+        "usage_limited": (
+            f"The model provider is usage-limited, {_NO_FIGURE}"
+        ),
         "insights_ai_error": f"The analysis service returned an error, {_NO_FIGURE}",
         "insights_refused": f"The analysis service turned this request down, {_NO_FIGURE}",
         "submit_failed": f"The query could not be sent to the database, {_NO_FIGURE}",

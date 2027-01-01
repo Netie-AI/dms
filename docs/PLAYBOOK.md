@@ -45,6 +45,8 @@ Approved company rules (`DMS_COMPANY_RULES=1`) join the same prefix. Every live 
 
 The Space's current company documents join the same prefix, within their own 24,000 character budget. A definition the extractor did not turn into an approved rule is still in context. Eval questions are never read into the prefix.
 
+When a proposed rule defines a group as the rest of a set (`every other`, or `every` / `all` with `except`) and a source passage names an exception the rule does not, the playbook and the rule list flag it for a steward. The rule text is not rewritten.
+
 The prefix also names the SQL engine and dialect, with that engine's regex and date-function notes.
 
 Examples are retrieved context. They are never replayed as stored answers.

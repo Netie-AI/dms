@@ -185,6 +185,7 @@ def load(
     docs, docs_left = space_documents(space_id)
     book["documents"] = docs
     book["documents_left_out"] = docs_left
+    book["rule_flags"] = group_rule_flags(merged, docs)
     if path is not None:
         book["path"] = str(path)
     return book
@@ -214,6 +215,7 @@ def render(book: Mapping[str, Any]) -> str:
             left_out=int(book.get("documents_left_out") or 0),
         )
     )
+    parts.append(_flags_block(book.get("rule_flags") or []))
     schema = str(book.get("schema_text") or "").strip()
     if schema:
         parts.append("<schema>\n" + _xml(schema) + "\n</schema>")
@@ -292,6 +294,105 @@ def _documents_block(docs: Sequence[Mapping[str, Any]], *, left_out: int) -> str
     if left_out:
         lines.append(f"  <left_out>{left_out} passages were not sent.</left_out>")
     lines.append("</documents>")
+    return "\n".join(lines)
+
+
+def group_rule_flags(
+    rules: Sequence[Mapping[str, Any]],
+    documents: Sequence[Mapping[str, Any]],
+) -> list[dict[str, str]]:
+    """Flag a generated complement rule that drops a document exception.
+
+    A complement rule defines a group as every other X, or as every X except
+    one named value. The rule text is not rewritten. A human approves or
+    rejects the flag.
+    """
+    flags: list[dict[str, str]] = []
+    passages = [str(doc.get("text") or "") for doc in documents]
+    for rule in rules:
+        text = str(rule.get("text") or rule.get("quote") or "")
+        if not _is_complement_rule(text):
+            continue
+        rule_fold = text.casefold()
+        rule_words = set(_words(text))
+        for passage in passages:
+            fold = passage.casefold()
+            if not any(mark in fold for mark in ("except", "separately", "own line")):
+                continue
+            if fold in rule_fold or passage.strip() in text:
+                continue
+            missing = [
+                word
+                for word in _words(passage)
+                if word not in _FLAG_SKIP and len(word) > 2 and word not in rule_words
+            ]
+            if not missing:
+                continue
+            flags.append(
+                {
+                    "id": str(rule.get("id") or ""),
+                    "rule": text,
+                    "document": passage.strip(),
+                    "why": (
+                        "The rule defines a group as the rest, and the source "
+                        "document names an exception the rule does not."
+                    ),
+                }
+            )
+    return flags
+
+
+def _is_complement_rule(text: str) -> bool:
+    fold = f" {text.casefold()} "
+    if "every other" in fold:
+        return True
+    return " except " in fold and (" every " in fold or " all " in fold or " each " in fold)
+
+
+_FLAG_SKIP = {
+    "every",
+    "other",
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "that",
+    "this",
+    "means",
+    "reported",
+    "separately",
+    "except",
+    "line",
+    "own",
+    "all",
+    "each",
+}
+
+
+def _words(text: str) -> list[str]:
+    word = []
+    out: list[str] = []
+    for ch in text.casefold():
+        if ch.isalnum():
+            word.append(ch)
+        elif word:
+            out.append("".join(word))
+            word = []
+    if word:
+        out.append("".join(word))
+    return out
+
+
+def _flags_block(flags: Sequence[Mapping[str, Any]]) -> str:
+    lines = ["<rule_flags>"]
+    for flag in flags:
+        rid = _xml_attr(str(flag.get("id") or ""))
+        lines.append(
+            f'  <flag id="{rid}">{_xml(str(flag.get("why") or ""))} '
+            f'{_xml(str(flag.get("document") or ""))}</flag>'
+        )
+    lines.append("</rule_flags>")
     return "\n".join(lines)
 
 

@@ -646,6 +646,20 @@ def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
+def _generation_flags(
+    rules: list[dict[str, Any]], documents: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    """Flag a proposed complement rule. Never rewrites the quote."""
+    try:
+        from dms_executor.playbook import group_rule_flags
+    except ImportError:
+        return []
+    try:
+        return group_rule_flags(rules, documents)
+    except Exception:
+        return []
+
+
 def _checked_quote(texts: list[str], passage: Any, quote: Any) -> int | None:
     """The passage, when the quote is word for word in it. Anything else is dropped."""
     if isinstance(passage, bool) or not isinstance(passage, int):
@@ -862,6 +876,16 @@ def propose_from_document(
             f"{'is' if retired == 1 else 'are'} no longer used; "
             "approve the rules from this version."
         )
+    flags = _generation_flags(
+        [{"id": "", "text": item.quote} for item in picked],
+        [{"file": name, "text": passage.text} for passage in passages],
+    )
+    if flags:
+        message += (
+            f" {_count(len(flags), 'proposed rule')} "
+            f"{'needs' if len(flags) == 1 else 'need'} a steward check: "
+            "the source document names an exception the rule does not."
+        )
     return {
         "doc_id": doc_id,
         "filename": name,
@@ -873,6 +897,7 @@ def propose_from_document(
         "retired": retired,
         "blank_pages": list(doc.blank_pages),
         "unchanged": False,
+        "rule_flags": flags,
         "message": message,
     }
 
@@ -987,8 +1012,33 @@ def list_rules(
             "WHERE space_id = ? AND replaced_by IS NULL ORDER BY filename",
             [sid],
         ).fetchall()
+        rules = [_public(row) for row in raw]
+        passages = con.execute(
+            f"""
+            SELECT d.filename, p.text
+            FROM {_DOCS} d
+            JOIN {_PASSAGES} p ON p.doc_id = d.doc_id
+            WHERE d.space_id = ? AND d.replaced_by IS NULL
+            ORDER BY d.filename, p.idx
+            """,
+            [sid],
+        ).fetchall()
+        docs = [
+            {"file": str(filename or ""), "text": str(text or "")}
+            for filename, text in passages
+        ]
+        for rule in rules:
+            rule["flag"] = ""
+            if rule.get("status") != "proposed":
+                continue
+            hits = _generation_flags(
+                [{"id": str(rule.get("rule_id") or ""), "text": str(rule.get("quote") or "")}],
+                docs,
+            )
+            if hits:
+                rule["flag"] = str(hits[0].get("why") or "")
         return {
-            "rules": [_public(row) for row in raw],
+            "rules": rules,
             "total": int(total[0]) if total else 0,
             "files": [{"doc_id": f[0], "file": f[1], "version": int(f[2])} for f in files],
         }
