@@ -217,16 +217,22 @@ def run_plain_first(
             why = check_sql(statement, dialect_name, grantable)
             if why:
                 return "sql_failed: " + str(why), [], [], statement
-        else:
-            from dms_executor.inplace_query import InplaceQueryError, validate_space_sql
+        from dms_executor.inplace_query import _plain_first_execute
 
-            try:
-                validate_space_sql(statement, catalog)
-            except InplaceQueryError as exc:
-                return "sql_failed: " + str(exc.code), [], [], statement
-        rows_raw, problem, cols = pa._run_rows(
-            statement, warehouse=warehouse, dialect=dialect_name, mapped=mapped
-        )
+        token = _plain_first_execute.set(True)
+        try:
+            if catalog is not None:
+                from dms_executor.inplace_query import InplaceQueryError, validate_space_sql
+
+                try:
+                    validate_space_sql(statement, catalog)
+                except InplaceQueryError as exc:
+                    return "sql_failed: " + str(exc.code), [], [], statement
+            rows_raw, problem, cols = pa._run_rows(
+                statement, warehouse=warehouse, dialect=dialect_name, mapped=mapped
+            )
+        finally:
+            _plain_first_execute.reset(token)
         if problem or rows_raw is None:
             return "sql_failed: " + str(problem or "execute_failed"), [], [], statement
         rows = [row for row in rows_raw if isinstance(row, dict)]

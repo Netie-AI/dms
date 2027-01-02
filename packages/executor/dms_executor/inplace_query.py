@@ -25,6 +25,7 @@ Properties enforced:
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import sqlite3
@@ -59,6 +60,11 @@ from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.source_land import distinct_names, json_cell, source_text
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
 from dms_executor.total_guard import repeated_input_reason
+
+#: Set only while the plain-first path runs a statement the database can execute.
+_plain_first_execute: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "plain_first_execute", default=False
+)
 
 SAMPLE_VALUES = 3
 #: Rows looked at for those samples. One small read per table: a DISTINCT over a whole
@@ -1949,7 +1955,7 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         raise InplaceQueryError("sql_not_analyzable", f"{exc}. Write DuckDB SQL.") from None
 
     rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
-    if rep_why:
+    if rep_why and not _plain_first_execute.get():
         raise InplaceQueryError(rep_why, rep_why)
 
     # Rule 16 join verification when 2+ non-people-map data tables are read
