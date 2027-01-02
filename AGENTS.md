@@ -1,6 +1,6 @@
 # AGENTS.md - index
 
-Cursor and Claude Code start here. This file is an index only. The law is [CLAUDE.md](CLAUDE.md).
+Grok Bot, Claude Code, and Cursor all start here. This file is an index only. The single canonical law is [CLAUDE.md](CLAUDE.md) (enforced by `scripts/verify/rules_gate.py`).
 
 | Read | For |
 |------|-----|

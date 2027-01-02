@@ -181,6 +181,20 @@ If acceptance is verifiable from a terminal → Claude Code. If you need to look
 3. **Never quote scored-pack or held-out pack content** (questions, gold SQL, ids, table or row totals) in a review, a finding or a commit, even to show a leak. Name the commit and the file instead.
 4. **Merge lane.** `tier:full` merges are serial. Check that no other merger is working the queue. Claude Code may merge under the merge tiers above.
 
+## Shared agent rules (Grok Bot, Claude, Cursor)
+
+One canonical rule set binds Grok Bot (Netie Lead and customer FDE agents), Claude Code (the DMS Claude Duet), and Cursor. Pointer files (`AGENTS.md`, `.cursor/AGENTS.md`, `handoff/RULES.md`, `.cursorrules`) defer to this file and are checked by `scripts/verify/rules_gate.py`.
+
+1. **Merge gates (DR-0013 stays).** No DMS merge waits for a second-model `AGREE`. Every merge still requires founder go, green CI on the exact live head (`gh pr merge --match-head-commit <sha>`), and zero merge conflicts.
+2. **DMS Claude Duet and writers.** For DMS, a Claude Duet (one Claude Code session building, one fresh Claude Code session reviewing) is the default builder on the founder's subscription, with **both builder and reviewer pinned to `claude-opus-5-6`** and no fallback. Grok Bot and Cursor may take separate tickets on their own branches. Keep total concurrent Claude sessions at or below 3 (including the eval shim) and follow the 75% (small tickets only) and 92-93% (stop new work) weekly usage bands.
+3. **Strict model pin, no silent fallback.** Every model call must compare requested and served model IDs (`assert_model_pin`). Any unknown model name or silent swap stops the run loudly.
+4. **One writer per branch.** Open one fresh, unused branch per ticket as a draft PR. Never push to another writer's held branch.
+5. **Archive previous agent at handoff.** When handing a branch off to another writer, archive or stop the previous agent before the new writer starts so stale agents cannot re-send old status reports.
+6. **Live PR head SHA checks.** Every status report, review, eval summary, and merge command must check and cite the live PR head SHA (`assert_live_head_match`). Refuse to report a stale SHA.
+7. **Log mistakes in `BUGS.md`.** Record every bug or process mistake as one line in `BUGS.md`. A third open line with the same cause, or a cause that returns after a fix, becomes one GitHub issue fixed at the root with a test or lint.
+8. **No held-out questions or customer data in git.** Never commit scored-pack questions, gold SQL, eval outputs, or customer rows/schemas. All test fixtures must be synthetic invented data.
+9. **Keep security items out of public PRs.** Security vulnerabilities, secrets, keys, tokens, and customer data never go in public PRs, `BUGS.md`, `handoff/`, or commits. Report them directly to the founder.
+
 ## Archive
 
 Retired text: [T0 scope](docs/archive/2026-10-06_CLAUDE_t0-scope.md), [pre-index AGENTS.md](docs/archive/2026-10-06_AGENTS_pre-index.md) (DOCS-01, [#371](https://github.com/Netie-AI/dms/issues/371)).
