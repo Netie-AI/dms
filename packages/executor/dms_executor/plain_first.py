@@ -1,0 +1,327 @@
+"""Plain-first ask path. On only when DMS_PLAIN_FIRST is the digit 1.
+
+One model call in the shape plain Claude uses: a system instruction to return one
+read-only SELECT, and a user message with the schema, the company rules and the
+question. The statement runs through the same read-only checks as the playbook
+loop. Deterministic checks then look at the result. Only a concrete failure gets
+one repair call that carries the check message. If the repair does not pass, the
+first result is served with the failed check stated in the answer.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+FLAG = "DMS_PLAIN_FIRST"
+
+SYSTEM = (
+    "You are an expert {engine} SQL analyst. Given a {engine} schema, sample rows, "
+    "optional company rules/SOPs, and a business question, output ONLY one valid "
+    "read-only {engine} SELECT query wrapped in a sql code block that computes the "
+    "exact answer following all company rules. Only if the database genuinely does "
+    "not contain the required data (for example, asking for product cost/margin when "
+    "no cost column exists, or asking for a company rule/threshold/target that is not "
+    "provided in the prompt or database), output ONLY: REFUSE: <short reason>. "
+    "Otherwise always write the SQL."
+)
+
+Chat = Callable[..., dict[str, Any]]
+
+_FENCE = re.compile(r"```(?:sql|duckdb)?\s*(.*?)\s*```", re.S | re.I)
+_START = re.compile(r"\b(WITH|SELECT)\b.*", re.S | re.I)
+
+
+def enabled() -> bool:
+    return os.environ.get(FLAG, "").strip() == "1"
+
+
+def extract_sql(text: str) -> tuple[str | None, str | None]:
+    """The SQL in a reply, or the refusal reason."""
+    t = (text or "").strip()
+    if t.upper().startswith("REFUSE:"):
+        return None, t[7:].strip() or "refused"
+    m = _FENCE.search(t)
+    cand = m.group(1).strip() if m else ""
+    if not cand:
+        m2 = _START.search(t)
+        cand = m2.group(0).strip() if m2 else ""
+    if not cand:
+        return None, "no_sql_in_reply"
+    if cand.upper().startswith("REFUSE:"):
+        return None, cand[7:].strip() or "refused"
+    return cand.rstrip(";"), None
+
+
+def _rules_text(book: Mapping[str, Any]) -> str:
+    chunks: list[str] = []
+    for rule in book.get("all_rules") or book.get("rules") or []:
+        if isinstance(rule, Mapping):
+            text = str(rule.get("text") or rule.get("quote") or "").strip()
+            if text:
+                chunks.append(text)
+    for doc in book.get("documents") or []:
+        if isinstance(doc, Mapping) and str(doc.get("text") or "").strip():
+            chunks.append(str(doc["text"]).strip())
+    return "\n\n".join(dict.fromkeys(chunks))
+
+
+def schema_prompt(
+    mapped: Mapping[str, Any],
+    *,
+    warehouse: Path,
+    dialect: str,
+) -> str:
+    """Plain Claude's schema block: columns, row count, and up to three sample rows."""
+    from dms_executor.playbook_agent import _column_kind, _mask_value, _run_rows
+
+    tables = mapped.get("tables") or {}
+    if not isinstance(tables, Mapping):
+        return ""
+    blocks: list[str] = []
+    for _key, info in sorted(tables.items(), key=lambda item: str(item[0])):
+        if not isinstance(info, Mapping):
+            continue
+        name = str(info.get("name") or "")
+        if not name:
+            continue
+        cols = [c for c in (info.get("columns") or []) if isinstance(c, Mapping)]
+        col_lines = ", ".join(f"{c.get('name')} {c.get('type')}" for c in cols)
+        quoted = '"' + name.replace('"', '""') + '"'
+        count_rows, problem, _cols = _run_rows(
+            "SELECT COUNT(*) AS n FROM " + quoted,
+            warehouse=warehouse,
+            dialect=dialect,
+            mapped=mapped,
+        )
+        count = ""
+        if not problem and count_rows:
+            count = str(next(iter(count_rows[0].values())))
+        sample, problem, sample_cols = _run_rows(
+            "SELECT * FROM " + quoted + " LIMIT 3",
+            warehouse=warehouse,
+            dialect=dialect,
+            mapped=mapped,
+        )
+        lines: list[str] = []
+        if not problem and sample:
+            names = sample_cols or [str(c.get("name") or "") for c in cols]
+            for row in sample[:3]:
+                shown = {}
+                for col in names:
+                    value = row.get(col)
+                    kind = _column_kind(str(col), [value], name)
+                    masked = _mask_value(str(col), value, kind=kind)
+                    shown[str(col)] = None if masked is None else str(masked)[:60]
+                lines.append("  " + str(shown))
+        head = f"TABLE {name}"
+        if count != "":
+            head += f" ({count} rows)"
+        blocks.append(
+            head
+            + f": {col_lines}"
+            + "\n-- Sample rows (up to 3):\n"
+            + "\n".join(lines)
+        )
+    return "\n\n".join(blocks)
+
+
+def user_prompt(schema: str, rules: str, question: str, database: str = "") -> str:
+    parts = []
+    if database:
+        parts.append("Database: " + database)
+    parts.append("Schema:\n" + schema)
+    if rules:
+        parts.append("Company Rules / SOPs:\n" + rules)
+    parts.append("Question: " + question)
+    return "\n\n".join(parts)
+
+
+def checks(
+    question: str, sql: str, rows: list[dict[str, Any]], text: str
+) -> list[str]:
+    """Concrete failures of a result that ran. Empty when every check passes."""
+    from dms_executor.playbook_agent import (
+        _dropped_listed_ids,
+        _figures_ok,
+        _missing_parts,
+        _semantic_concern,
+    )
+
+    found: list[str] = []
+    if not rows:
+        return found
+    semantic = _semantic_concern(question, sql, rows)
+    if semantic:
+        found.append(semantic)
+    dropped = _dropped_listed_ids(sql, rows)
+    if dropped:
+        found.append(dropped)
+    for part in _missing_parts(question, sql, rows, text):
+        found.append("missing_question_part: the result has nothing for '" + part + "'")
+    if not _figures_ok(text, rows, question):
+        found.append("figure_not_in_rows: the answer states a figure the rows do not contain")
+    return found
+
+
+def run_plain_first(
+    question: str,
+    *,
+    warehouse: Path,
+    grantable: set[str],
+    dialect: str | None,
+    space_id: str | None,
+    session_id: str | None,
+    chat: Chat | None = None,
+    ontology_items: list[Mapping[str, Any]] | None = None,
+    asker: str | None = None,
+    secret_resolver: Callable[[str], tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    from dms_executor import playbook_agent as pa
+    from dms_executor.playbook import load
+
+    mapped = pa._mapped_for_space(
+        warehouse,
+        grantable,
+        dialect=dialect,
+        space_id=space_id,
+        ontology_items=ontology_items,
+        asker=asker,
+        secret_resolver=secret_resolver,
+    )
+    schema = schema_prompt(
+        mapped, warehouse=warehouse, dialect=dialect or str(mapped.get("dialect") or "")
+    )
+    book = load(space_id, schema_text="", ontology_text="")
+    engine = pa.engine_name(mapped, dialect)
+    system = SYSTEM.format(engine=engine or "SQL")
+    caller = chat if chat is not None else pa._default_chat
+    dialect_name = dialect or str(mapped.get("dialect") or "")
+
+    def ask(messages: list[dict[str, Any]]) -> str:
+        reply = caller(messages, tools=None)
+        pa._note_call(reply)
+        return pa._text_of(reply)
+
+    def attempt(sql: str) -> tuple[str | None, list[dict[str, Any]], list[str], str]:
+        payload, err, rows, cols, ran = pa._run_checked(
+            sql,
+            question=question,
+            warehouse=warehouse,
+            grantable=grantable,
+            dialect=dialect_name,
+            space_id=space_id,
+            mapped=mapped,
+        )
+        if err:
+            return "sql_failed: " + str(payload.get("error") or "unknown"), [], [], ran
+        shown = pa._mask_rows(rows, cols, mapped=mapped, sql=ran)
+        text = pa._rows_sentence(shown, cols)
+        return None, shown, cols, text
+
+    base = [
+        {"role": "system", "content": system},
+        {
+            "role": "user",
+            "content": user_prompt(schema, _rules_text(book), question, space_id or ""),
+        },
+    ]
+    try:
+        first = ask(base)
+    except Exception as exc:
+        if pa._provider_failure(exc):
+            return pa._provider_failed(
+                question, space_id=space_id, session_id=session_id,
+                reason=pa._provider_reason(exc),
+            )
+        raise
+
+    sql, refusal = extract_sql(first)
+    plain: dict[str, Any] | None = None
+    failures: list[str] = []
+    if refusal and first.strip().upper().startswith("REFUSE:"):
+        return pa._abstain(
+            question,
+            "plain_first_refused",
+            refusal,
+            space_id=space_id,
+            session_id=session_id,
+        )
+    if refusal:
+        failures = ["no_sql: " + refusal]
+    else:
+        problem, rows, cols, text = attempt(str(sql))
+        if problem:
+            failures = [problem]
+        else:
+            plain = {"sql": str(sql), "rows": rows, "cols": cols, "text": text}
+            failures = checks(question, str(sql), rows, text)
+    if not failures and plain is not None:
+        return _serve(question, plain, space_id, session_id, None)
+
+    repair = (
+        "The previous reply did not pass a check.\n"
+        + "\n".join(failures)
+        + "\nPrevious reply:\n"
+        + first[:4000]
+        + "\nWrite one corrected read-only SELECT that fixes this, and output ONLY that query "
+        "in a sql code block."
+    )
+    fixed: dict[str, Any] | None = None
+    try:
+        second = ask(
+            base
+            + [
+                {"role": "assistant", "content": first},
+                {"role": "user", "content": repair},
+            ]
+        )
+    except Exception:
+        second = ""
+    sql2, refusal2 = extract_sql(second) if second else (None, "no_reply")
+    if sql2:
+        problem2, rows2, cols2, text2 = attempt(sql2)
+        if not problem2:
+            fixed = {"sql": sql2, "rows": rows2, "cols": cols2, "text": text2}
+            if not checks(question, sql2, rows2, text2):
+                return _serve(question, fixed, space_id, session_id, None)
+    chosen = plain or fixed
+    note = "Check not passed: " + "; ".join(failures) + "."
+    if chosen is None:
+        env = pa._abstain(
+            question,
+            "plain_first_no_result",
+            "No query returned a result. " + note,
+            space_id=space_id,
+            session_id=session_id,
+        )
+        return env
+    return _serve(question, chosen, space_id, session_id, note)
+
+
+def _serve(
+    question: str,
+    result: Mapping[str, Any],
+    space_id: str | None,
+    session_id: str | None,
+    note: str | None,
+) -> dict[str, Any]:
+    from dms_executor import playbook_agent as pa
+
+    text = str(result["text"])
+    if note:
+        text = text.rstrip() + " " + note
+    env = pa._served(
+        question,
+        text=text,
+        sql=str(result["sql"]),
+        rows=list(result["rows"]),
+        space_id=space_id,
+        session_id=session_id,
+    )
+    env["plan_origin"] = "plain_first"
+    env["plain_first"] = True
+    return env

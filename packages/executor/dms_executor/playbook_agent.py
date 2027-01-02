@@ -67,10 +67,44 @@ def take_playbook(
     warehouse or no model, so a deployment without a model still reaches the
     old path. Once the loop starts, every outcome is a playbook envelope.
     """
-    if not enabled():
+    from dms_executor.plain_first import enabled as plain_first_enabled
+
+    if not enabled() and not plain_first_enabled():
         return None
     if warehouse is None or not Path(warehouse).exists():
         return None
+    if plain_first_enabled():
+        from dms_executor.plain_first import run_plain_first
+
+        try:
+            return run_plain_first(
+                question,
+                warehouse=Path(warehouse),
+                grantable=grantable,
+                dialect=dialect,
+                space_id=space_id,
+                session_id=session_id,
+                chat=chat,
+                ontology_items=ontology_items,
+                asker=asker,
+                secret_resolver=secret_resolver,
+            )
+        except Exception as exc:
+            if _provider_failure(exc):
+                return _provider_failed(
+                    question,
+                    space_id=space_id,
+                    session_id=session_id,
+                    reason=_provider_reason(exc),
+                )
+            logger.exception("plain_first_failed")
+            return _abstain(
+                question,
+                "ask_failed",
+                "The answer service did not return a result, so no figure was given.",
+                space_id=space_id,
+                session_id=session_id,
+            )
     try:
         return run_playbook(
             question,
