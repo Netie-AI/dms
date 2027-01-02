@@ -74,7 +74,7 @@ def run_kit(
         {"engagement": str(engagement_path.resolve()), "base": str(base)},
         secrets,
     )
-    engine = harness or build_harness()
+    engine = harness or build_harness(engagement)
     artifacts: dict[str, dict[str, Any]] = {}
 
     def prior(name: str) -> dict[str, Any]:

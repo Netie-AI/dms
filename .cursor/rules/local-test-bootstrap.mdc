@@ -9,32 +9,39 @@ distill: skill_distill/captures/2026-08-27_cursor_dms-local-ci-bootstrap.md
 
 Before claiming a build is green, run the suite. Do not invent a second runner.
 
-## Bootstrap (this machine)
+Run from the DMS repository root with its virtual environment activated.
+`../Cortex` is a sibling clone of Netie-AI/Cortex; substitute your own location.
+
+## Bootstrap
 
 ```
-E:\DMS\.venv\Scripts\python.exe -m pip show cortex-contract
-# must be 1.2.x from a wheel. Not on PyPI. Not pip -e into E:\Cortex.
-# (re)build: python -m build --wheel E:\Cortex\packages\cortex_contract
-#            pip install that .whl
+python -m pip show cortex-contract
+# must be >=1.2.0,<2 from a wheel. Not on PyPI. Do not install ../Cortex with pip -e.
+# (re)build: python -m build --wheel ../Cortex/packages/cortex_contract --outdir <wheel-dir>
+#            pip install <wheel-dir>/cortex_contract-*.whl
 ```
 
-## pytest (Windows)
+## pytest
 
 ```
-$env:DMS_SKIP_CONTROL_PLANE_TESTS="1"   # unless hostdb Postgres is up
-$env:DMS_DEMO_FALLBACK="0"
-New-Item -ItemType Directory -Force E:\DMS\.tmp | Out-Null
-E:\DMS\.venv\Scripts\python.exe -m pytest tests -q --tb=short -p no:cacheprovider
+export DMS_SKIP_CONTROL_PLANE_TESTS=1   # unless Postgres is up
+export DMS_DEMO_FALLBACK=0
+mkdir -p .tmp
+python -m pytest tests -q --tb=short -p no:cacheprovider > .tmp/pytest_full.txt 2>&1
 ```
 
-Redirect logs to `E:\DMS\.tmp\pytest_full.txt`, never `$TMPDIR/...` (Git Bash
-turns that into `/pytest_full.txt` and dies with Permission denied).
+In PowerShell, set an environment variable with `$env:NAME="value"` and remove it
+with `Remove-Item Env:NAME`; the other commands are the same.
+
+Write logs to `.tmp/` inside the repository, never `$TMPDIR/...` (Git Bash
+turns that into `/pytest_full.txt` and dies with Permission denied). Run one pytest
+process at a time.
 
 Do **not** pass `--timeout`. `pytest-timeout` is not a dep. Do **not** treat a
 leading `EEEE` block as "the product is broken" until you check Postgres:
 `tests/control_plane` hard-errors without it unless the skip env is set.
 
-Control-plane (needs Docker Desktop + hostdb):
+Control-plane (needs Docker and the host database):
 
 ```
 docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.hostdb.yml up -d postgres
@@ -55,12 +62,15 @@ These are **not** in GitHub CI today (F42 / EPIC-018 CI-ACCURACY). A green
 
 ## Local CI parity (needs Docker)
 
-`bash scripts/ci_local.sh all` -- set `CORTEX_CONTRACT_SRC=E:/Cortex/packages/cortex_contract`
-because the script default is `D:/Cortex/...` and `D:\Cortex` does not exist here.
+```
+CORTEX_CONTRACT_SRC=../Cortex/packages/cortex_contract bash scripts/ci_local.sh all
+```
 
 ## Push / merge
 
 GitHub CI already runs ruff, mypy, import-linter, pytest (with the skip).
+Run `ruff check apps packages tests tools` and the shared rules gate
+`python scripts/verify/rules_gate.py --self-check --check` before pushing.
 Do not skip that by pushing `--no-verify`. Do not add `--timeout` to CI pytest.
 Do not start or close the founder's Docker (R-0015). If Docker is down, say so
 and run the skip-env suite + oracle-only, not a fake full gate.

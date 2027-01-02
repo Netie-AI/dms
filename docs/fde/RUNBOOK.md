@@ -2,7 +2,7 @@
 
 Audience: the Netie forward-deployed team. Goal: take a company from "here is our database" to measured, governed answers, and hand over a monitored tenant. Every step names the route or script it uses on main and what "done" means. Where main has no route yet, this page says so instead of inventing one.
 
-Start with [README.md](README.md): what the engagement builds, the agent you open (Claude Code with `/fde-deploy` and `/fde-ontologise`), and who may do what. This page is the step reference those skills follow.
+Start with [README.md](README.md): what the engagement builds, the agent you open (the customer's Grok Bot agent with `/fde-deploy` and `/fde-ontologise`), and who may do what. This page is the step reference those skills follow.
 
 Companion pieces:
 - `scripts/verify/fde_scenarios.py` and `tests/fde_scenarios/` (FDE-SCENARIOS-01): five practice companies on four engines. Rehearse here before touching a customer.

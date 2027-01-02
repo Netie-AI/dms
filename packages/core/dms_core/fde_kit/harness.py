@@ -1,14 +1,15 @@
-"""Pure-AI hops: NAS Claude Code shim, then OpenVault, then Cursor shim.
+"""Pure-AI harness: one selected model through one selected route.
 
-Every result records provider provenance. If every hop fails, a typed error
-is raised. There is no keyword fallback. Live hops never read a provider key.
+The operator selects the route and model before the run. The provider must report
+serving that exact model. Any error or mismatch stops the run. There is no
+fallback to another model or route. Live calls never read a provider key.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,22 +18,26 @@ from dms_core.fde_kit.stages import FdeKitError, sha256_hex
 HOP_SHIM = "shim"
 HOP_CLAUDE_API = "claude_api"
 HOP_CURSOR = "cursor_shim"
-HOP_ORDER = (HOP_SHIM, HOP_CLAUDE_API, HOP_CURSOR)
 
-HopCall = Callable[[str], str]
+
+@dataclass(frozen=True)
+class HopReply:
+    text: str
+    served_model: str
+
+
+HopCall = Callable[[str], str | HopReply]
 
 
 class HarnessExhausted(FdeKitError):
-    """Every configured hop failed. Never interpret the prompt in code."""
+    """The selected route failed. No other route is called."""
 
     def __init__(self, code: str = "harness_exhausted") -> None:
         super().__init__(code)
 
 
-class HarnessHopError(RuntimeError):
-    def __init__(self, code: str = "harness_hop_failed") -> None:
-        self.code = code
-        super().__init__(code)
+class HarnessModelError(FdeKitError):
+    """The model selection is missing or the served model does not match it."""
 
 
 @dataclass(frozen=True)
@@ -94,49 +99,63 @@ def parse_json_object(text: str) -> Any:
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise HarnessHopError("harness_unparseable") from exc
+        raise HarnessExhausted("harness_unparseable") from exc
     return data
 
 
 class Harness:
-    """Try hops in order. First parsed JSON object wins."""
+    """Call exactly one selected route with exactly one selected model."""
 
     def __init__(
         self,
         hops: list[Hop] | None = None,
         *,
         clock: Callable[[], float] = time.monotonic,
+        engagement: Mapping[str, Any] | None = None,
     ):
-        self.hops = hops if hops is not None else live_hops()
+        self._engagement = engagement or {}
+        self.hops: list[Hop] | None = hops
         self.clock = clock
+        if hops is not None and len(hops) != 1:
+            raise HarnessModelError("harness_requires_one_route")
 
     def complete(self, prompt: str, *, task: str) -> HarnessResult:
-        prompt_digest = sha256_hex(prompt.encode())
-        errors: list[str] = []
-        for index, hop in enumerate(self.hops):
-            started = self.clock()
-            try:
-                text = hop.call(prompt)
-                data = parse_json_object(text)
-            except Exception:
-                errors.append(hop.name)
-                continue
-            latency_ms = int((self.clock() - started) * 1000)
-            provenance = Provenance(
-                provider=hop.provider,
-                model=hop.model,
-                hop=hop.name,
-                fallback_used=index > 0 or bool(errors),
-                prompt_sha256=prompt_digest,
-                response_sha256=sha256_hex(text.encode()),
-                latency_ms=latency_ms,
-            )
-            return HarnessResult(text=text, data=data, provenance=provenance)
-        raise HarnessExhausted("harness_exhausted")
+        if self.hops is None:
+            # Resolve lazily so inventory-only runs do not need a model.
+            self.hops = live_hops(self._engagement)
+        if len(self.hops) != 1:
+            raise HarnessModelError("harness_requires_one_route")
+        hop = self.hops[0]
+        started = self.clock()
+        try:
+            reply = hop.call(prompt)
+        except FdeKitError:
+            raise
+        except Exception as exc:
+            raise HarnessExhausted("harness_exhausted") from exc
+        if not isinstance(reply, HopReply) or not hop.model or reply.served_model != hop.model:
+            raise HarnessModelError("harness_model_mismatch")
+        try:
+            data = parse_json_object(reply.text)
+        except Exception as exc:
+            raise HarnessExhausted("harness_unparseable") from exc
+        if not isinstance(data, dict):
+            raise HarnessExhausted("harness_unparseable")
+        latency_ms = int((self.clock() - started) * 1000)
+        provenance = Provenance(
+            provider=hop.provider,
+            model=reply.served_model,
+            hop=hop.name,
+            fallback_used=False,
+            prompt_sha256=sha256_hex(prompt.encode()),
+            response_sha256=sha256_hex(reply.text.encode()),
+            latency_ms=latency_ms,
+        )
+        return HarnessResult(text=reply.text, data=data, provenance=provenance)
 
 
 class FakeHarness(Harness):
-    """Offline harness. Replies are keyed by task. Hops can be scripted to fail."""
+    """Offline harness. Replies are keyed by task."""
 
     def __init__(
         self,
@@ -148,26 +167,24 @@ class FakeHarness(Harness):
         self.replies = replies
         self.fail_hops = frozenset(fail_hops)
         self._latency_ms = latency_ms
-        hops = [
-            Hop(HOP_SHIM, "claude-code", "local", self._call_for(HOP_SHIM)),
-            Hop(HOP_CLAUDE_API, "openvault", "routed", self._call_for(HOP_CLAUDE_API)),
-            Hop(HOP_CURSOR, "cursor-agent", "local", self._call_for(HOP_CURSOR)),
-        ]
-        super().__init__(hops, clock=lambda: 0.0)
+        super().__init__(
+            [Hop(HOP_SHIM, "claude-code", "fake-model", self._call)],
+            clock=lambda: 0.0,
+        )
 
-    def _call_for(self, name: str) -> HopCall:
-        def _call(prompt: str) -> str:
-            if name in self.fail_hops:
-                raise HarnessHopError("harness_hop_failed")
-            task = _task_from_prompt(prompt)
-            if task not in self.replies:
-                raise HarnessHopError("harness_no_reply")
-            payload = self.replies[task]
-            if isinstance(payload, str):
-                return payload
-            return json.dumps(payload, sort_keys=True, separators=(",", ":"))
-
-        return _call
+    def _call(self, prompt: str) -> HopReply:
+        if HOP_SHIM in self.fail_hops:
+            raise HarnessExhausted("harness_exhausted")
+        task = _task_from_prompt(prompt)
+        if task not in self.replies:
+            raise HarnessExhausted("harness_no_reply")
+        payload = self.replies[task]
+        text = (
+            payload
+            if isinstance(payload, str)
+            else json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        )
+        return HopReply(text=text, served_model="fake-model")
 
     def complete(self, prompt: str, *, task: str) -> HarnessResult:
         result = super().complete(prompt, task=task)
@@ -176,7 +193,7 @@ class FakeHarness(Harness):
             provider=prov.provider,
             model=prov.model,
             hop=prov.hop,
-            fallback_used=prov.fallback_used,
+            fallback_used=False,
             prompt_sha256=prov.prompt_sha256,
             response_sha256=prov.response_sha256,
             latency_ms=self._latency_ms,
@@ -196,7 +213,7 @@ def _extract_text(reply: Any) -> str:
     if isinstance(reply, str):
         return reply
     if not isinstance(reply, dict):
-        raise HarnessHopError("harness_unparseable")
+        raise HarnessExhausted("harness_unparseable")
     choices = reply.get("choices")
     if isinstance(choices, list) and choices:
         first = choices[0]
@@ -216,7 +233,7 @@ def _extract_text(reply: Any) -> str:
                 parts.append(item["text"])
         if parts:
             return "\n".join(parts)
-    raise HarnessHopError("harness_unparseable")
+    raise HarnessExhausted("harness_unparseable")
 
 
 def _shim_chat_url() -> str:
@@ -228,22 +245,33 @@ def _shim_chat_url() -> str:
     return url + CHAT_PATH if url.endswith("/v1") else url + CHAT_PATH
 
 
+def _served_model(reply: Any) -> str:
+    from dms_core import model_pin
+
+    if isinstance(reply, dict) and (reply.get("fallback_used") or reply.get("model_fallback")):
+        raise HarnessModelError("harness_model_mismatch")
+    return model_pin.served_name(reply)
+
+
 def _hop_post_chat(
     prompt: str,
     *,
     local: bool,
+    model: str,
     url: str | None = None,
-    model: str | None = None,
     auth: bool = True,
-) -> str:
-    from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat
+    provider: str | None = None,
+) -> HopReply:
+    from dms_core.ov_chat import Egress, OvCallError, Sends, direct_enabled, post_chat
 
+    if direct_enabled():
+        # Direct mode can walk several endpoints. The FDE kit uses one route only.
+        raise HarnessModelError("harness_direct_mode_refused")
     body: dict[str, Any] = {
         "messages": [{"role": "user", "content": prompt}],
         "role": "reason",
+        "model": model,
     }
-    if model:
-        body["model"] = model
     try:
         reply = post_chat(
             body,
@@ -254,33 +282,65 @@ def _hop_post_chat(
             upstream_s=8.0,
         )
     except OvCallError as exc:
-        raise HarnessHopError("harness_hop_failed") from exc
-    return _extract_text(reply)
+        raise HarnessExhausted("harness_exhausted") from exc
+    served = _served_model(reply)
+    if served != model:
+        raise HarnessModelError("harness_model_mismatch")
+    if provider and isinstance(reply, dict):
+        reported = reply.get("served_provider")
+        if reported and reported != provider:
+            raise HarnessModelError("harness_provider_mismatch")
+    return HopReply(text=_extract_text(reply), served_model=served)
 
 
-def _hop_shim(prompt: str) -> str:
-    # Loopback CLI shim: no credential (ov_chat loopback hops send no key).
-    # ``claude`` is the shim backend name, not a cloud model pin.
-    return _hop_post_chat(prompt, local=True, url=_shim_chat_url(), model="claude", auth=False)
+def live_hops(engagement: Mapping[str, Any] | None = None) -> list[Hop]:
+    """Build the one route named by the engagement. Nothing is chosen automatically."""
+    from dms_core import model_pin
 
+    selected = (engagement or {}).get("ai")
+    if not isinstance(selected, Mapping):
+        raise HarnessModelError("harness_model_not_selected")
+    route = selected.get("route")
+    model_value = selected.get("model")
+    if route not in (HOP_SHIM, "openvault", HOP_CURSOR):
+        raise HarnessModelError("harness_route_not_selected")
+    if model_value is not None and not isinstance(model_value, str):
+        raise HarnessModelError("harness_model_not_selected")
+    model = (model_value or "").strip()
+    try:
+        pin = model_pin.load()
+    except model_pin.PinInvalid as exc:
+        raise HarnessModelError("harness_model_pin_invalid") from exc
+    if pin is not None:
+        if model and model != pin.model:
+            raise HarnessModelError("harness_model_pin_conflict")
+        model = pin.model
+    if not model:
+        raise HarnessModelError("harness_model_not_selected")
 
-def _hop_claude_api(prompt: str) -> str:
-    # OpenVault routes this role. DMS does not hold or send a provider key.
-    return _hop_post_chat(prompt, local=False, auth=True)
+    if route == "openvault":
 
+        def openvault(prompt: str) -> HopReply:
+            # OpenVault holds the key. DMS does not hold or send a provider key.
+            return _hop_post_chat(prompt, local=False, model=model, auth=True)
 
-def _hop_cursor_shim(prompt: str) -> str:
-    return _hop_post_chat(
-        prompt, local=True, url=_shim_chat_url(), model="cursor-agent", auth=False
-    )
+        return [Hop(HOP_CLAUDE_API, "openvault", model, openvault)]
 
+    cursor = route == HOP_CURSOR
+    provider = "cursor-agent" if cursor else "claude-code"
 
-def live_hops() -> list[Hop]:
-    return [
-        Hop(HOP_SHIM, "claude-code", "local", _hop_shim),
-        Hop(HOP_CLAUDE_API, "openvault", "routed", _hop_claude_api),
-        Hop(HOP_CURSOR, "cursor-agent", "local", _hop_cursor_shim),
-    ]
+    def shim(prompt: str) -> HopReply:
+        # Loopback CLI shim: no credential.
+        return _hop_post_chat(
+            prompt,
+            local=True,
+            url=_shim_chat_url(),
+            model=model,
+            auth=False,
+            provider=provider,
+        )
+
+    return [Hop(HOP_CURSOR if cursor else HOP_SHIM, provider, model, shim)]
 
 
 _factory: Callable[[], Harness] | None = None
@@ -291,7 +351,7 @@ def set_harness_factory(factory: Callable[[], Harness] | None) -> None:
     _factory = factory
 
 
-def build_harness() -> Harness:
+def build_harness(engagement: Mapping[str, Any] | None = None) -> Harness:
     if _factory is not None:
         return _factory()
-    return Harness()
+    return Harness(engagement=engagement)

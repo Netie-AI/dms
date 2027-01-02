@@ -6,6 +6,12 @@ dba: ""
 owner: ""
 budget_roles: []
 flags_on: []
+# AI for profile, readiness and report in dms_core.fde_kit.
+# Select one route (openvault, shim, cursor_shim) and the full model name before running.
+# There is no fallback. An empty model uses DMS_MODEL_PIN_FILE if that file is set.
+ai:
+  route: ""
+  model: ""
 spaces: []
 # Paths to fde_pipeline tenant YAML files. Empty means use sources below.
 tenant_files: []
