@@ -207,18 +207,30 @@ def run_plain_first(
         return pa._text_of(reply)
 
     def attempt(sql: str) -> tuple[str | None, list[dict[str, Any]], list[str], str]:
-        payload, err, rows, cols, ran = pa._run_checked(
-            sql,
-            question=question,
-            warehouse=warehouse,
-            grantable=grantable,
-            dialect=dialect_name,
-            space_id=space_id,
-            mapped=mapped,
+        statement = (sql or "").strip()
+        if not statement:
+            return "sql_failed: empty_sql", [], [], ""
+        catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
+        if catalog is None:
+            from dms_executor.ai_floor_direct import check_sql
+
+            why = check_sql(statement, dialect_name, grantable)
+            if why:
+                return "sql_failed: " + str(why), [], [], statement
+        else:
+            from dms_executor.inplace_query import InplaceQueryError, validate_space_sql
+
+            try:
+                validate_space_sql(statement, catalog)
+            except InplaceQueryError as exc:
+                return "sql_failed: " + str(exc.code), [], [], statement
+        rows_raw, problem, cols = pa._run_rows(
+            statement, warehouse=warehouse, dialect=dialect_name, mapped=mapped
         )
-        if err:
-            return "sql_failed: " + str(payload.get("error") or "unknown"), [], [], ran
-        shown = pa._mask_rows(rows, cols, mapped=mapped, sql=ran)
+        if problem or rows_raw is None:
+            return "sql_failed: " + str(problem or "execute_failed"), [], [], statement
+        rows = [row for row in rows_raw if isinstance(row, dict)]
+        shown = pa._mask_rows(rows, cols, mapped=mapped, sql=statement)
         text = pa._rows_sentence(shown, cols)
         return None, shown, cols, text
 
