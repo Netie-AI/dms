@@ -52,7 +52,8 @@ _CURRENCY_CODES = (
     "RM|MYR|USD|SGD|EUR|GBP|JPY|CNY|RMB|HKD|TWD|KRW|INR|IDR|Rp|THB|VND|PHP|AUD|NZD|CAD|CHF"
     "|AED|SAR|BRL|MXN|ZAR|SEK|NOK|DKK|PLN|TRY"
 )
-_MINUS = "-\N{MINUS SIGN}"
+_HYPHEN = "-\N{NON-BREAKING HYPHEN}"
+_MINUS = _HYPHEN + "\N{MINUS SIGN}"
 _PERCENT = "%\N{FULLWIDTH PERCENT SIGN}"
 _SPACES = " \N{NO-BREAK SPACE}\N{NARROW NO-BREAK SPACE}"
 
@@ -62,7 +63,7 @@ _NUMBER = re.compile(
 )
 _IDENTIFIER = re.compile(
     r"(?<![A-Za-z0-9_])(?:[A-Za-z_]|\d+[A-Za-z_]+\d)[A-Za-z0-9_]*"
-    r"(?:[-\N{NON-BREAKING HYPHEN}][A-Za-z0-9_]+)*"
+    rf"(?:[{_HYPHEN}][A-Za-z0-9_]+)*"
 )
 _NOT_A_CODE = re.compile(rf",\d{{3}}(?!\d)|\s?[{_PERCENT}]")
 _GLUED_DIGIT = re.compile(r"[A-Za-z_]\d")
@@ -74,7 +75,8 @@ _ISO_DATE = re.compile(
 )
 _YEAR = re.compile(r"(?:19|20)\d{2}")
 _CODE_BEFORE = re.compile(rf"(?<![A-Za-z])(?:{_CURRENCY_CODES})$")
-_CODE_GLUED = re.compile(rf"(?:{_CURRENCY_CODES})\d")
+_CODE_MINUS = re.compile(rf"(?<![A-Za-z0-9])(?:{_CURRENCY_CODES})[{_MINUS}]$")
+_MONEY = re.compile(rf"(?:^|[{_HYPHEN}])(?:{_CURRENCY_CODES})[{_HYPHEN}]?\d")
 _CODE_AFTER = re.compile(rf"[{_SPACES}]?(?:{_CURRENCY_CODES})(?![A-Za-z0-9])")
 _PERCENT_AFTER = re.compile(
     rf"[{_SPACES}-]?(?:[{_PERCENT}]|(?:percent|per cent|pct|percentage points?)(?![A-Za-z]))",
@@ -118,11 +120,16 @@ def check_numbers_backed_by_rows(
     a ratio cell times 100. The sign must match: "fell 5" does not trace to -5.
 
     Not figures: bare years 1900 to 2099, ISO dates, identifiers such as SKU-01 or Q1,
-    and a name copied whole from a text cell ("Shop 24").
+    and a name copied whole from a text cell ("Shop 24"). A currency code before the
+    digits always makes a figure, and a hyphen between them is a minus: RM-999 is -999.
 
     Limits: list markers, the 5 in "top 5" and the day in "31 March" are treated as
-    figures. A figure that matches the wrong cell still passes: this proves that a value
-    was returned, not that the sentence around it is right.
+    figures. So is a code such as RM-01 that no text cell holds, and "10 USD-20 USD"
+    reads as 10 and -20. An all-caps label joined to a number by a hyphen (TOTAL-5000)
+    looks the same as SKU-01, so it is skipped and not checked. Currency codes are read
+    in capitals (and Rp), so "rm999" is skipped as an identifier too. A figure that
+    matches the wrong cell still passes: this proves that a value was returned, not that
+    the sentence around it is right.
     """
     cells = [found for row in rows for cell in row.values() if (found := _number(cell))]
     values = [value for value, _ in cells]
@@ -176,7 +183,8 @@ def _figures(text: str, rows: list[dict[str, object]]) -> Iterator[_Figure]:
             continue
         before, after = text[max(0, start - 12) : start], text[end : end + 24]
         currency_at = _currency_start(before)
-        sign = _sign(before) or _sign(before[:currency_at])
+        minus_after_code = "-" if _CODE_MINUS.search(before) else ""
+        sign = minus_after_code or _sign(before) or _sign(before[:currency_at])
         percent = _PERCENT_AFTER.match(after)
         scale = None if percent else _SCALE_AFTER.match(after)
         marked = sign or percent or scale or currency_at is not None or _currency_follows(after)
@@ -226,8 +234,8 @@ def _identifier_spans(text: str) -> Iterator[tuple[int, int]]:
         name, end = match.group(), match.end()
         if not any(char.isdigit() for char in name):
             continue
-        if _CODE_GLUED.match(name) or _SCIENTIFIC.fullmatch(name):
-            continue  # RM500 is money, 1e6 is a number
+        if _MONEY.search(name) or _SCIENTIFIC.fullmatch(name):
+            continue  # RM500, RM-500 and NET-RM500 are money, 1e6 is a number
         glued = _GLUED_DIGIT.search(name) is not None
         if not glued and name != name.upper():
             continue  # SKU-01 is a code, "Revenue-5000" is a figure
@@ -686,6 +694,8 @@ _OPERATORS: dict[type[exp.Expression], str] = {
     exp.NullSafeEQ: "=",
     exp.Like: "=",
 }
+_DATE_PART_NAMES = {"date_part", "datepart"}
+_YEAR_PARTS = {"year", "years", "isoyear", "y", "yr", "yrs", "yy", "yyyy"}
 _DATE_TEXT = re.compile(
     r"(\d{4})(?:-?(0[1-9]|1[0-2])(?:-?(0[1-9]|[12]\d|3[01])"
     r"(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?)?"
@@ -734,8 +744,9 @@ def check_as_of_date_handling(
     Limits: only literal dates are read, in place, with simple interval arithmetic. A
     cutoff from CURRENT_DATE or a parameter cannot be judged and is not reported. A year
     kept in a CTE of parameters counts as missing. A plain year such as 2026 counts for
-    any compared column in the year check, and only for a year extract in the cutoff
-    check, so ``quantity <= 2050`` is not taken for a date.
+    any compared column in the year check, and only for a year extract (YEAR, EXTRACT,
+    DATE_PART or DATEPART) in the cutoff check, so ``quantity <= 2050`` is not taken for
+    a date. A year made with a text format, such as STRFTIME, is not seen as an extract.
     """
     if as_of_date is None and period_year is None:
         return []
@@ -780,7 +791,7 @@ def _cutoff_day(bound: _Bound) -> date | None:
     span = bound.span
     if bound.operator not in {"<", "<=", "="}:
         return None
-    if span.unit == "year" and not bound.tested.find(exp.Year, exp.Extract):
+    if span.unit == "year" and not _has_year_extract(bound.tested):
         return None
     if bound.operator != "<":
         return span.start.date()
@@ -790,6 +801,18 @@ def _cutoff_day(bound: _Bound) -> date | None:
     if span.unit == "year":
         return before.replace(month=1, day=1)
     return before.replace(day=1) if span.unit == "month" else before
+
+
+def _has_year_extract(tested: exp.Expression) -> bool:
+    if tested.find(exp.Year, exp.Extract):
+        return True
+    # The default dialect leaves DATE_PART('year', d) and DATEPART(year, d) as plain calls.
+    return any(
+        call.name.lower() in _DATE_PART_NAMES
+        and bool(call.expressions)
+        and call.expressions[0].name.lower() in _YEAR_PARTS
+        for call in tested.find_all(exp.Anonymous)
+    )
 
 
 def _bounds(tree: exp.Expression) -> Iterator[_Bound]:

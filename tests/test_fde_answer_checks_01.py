@@ -106,6 +106,71 @@ def test_sign_must_match_and_the_detail_says_so() -> None:
     assert check_numbers_backed_by_rows("The change was -42.", ROWS) != []
 
 
+MINUS_ROWS: list[dict[str, object]] = [{"net": -500}, {"net": Decimal("-9999.50")}]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Net was RM-500.",
+        "Net was USD-500.",
+        "Net was Rp-500.",
+        "Net was RM\N{MINUS SIGN}500.",
+        "Net was RM\N{NON-BREAKING HYPHEN}500.",
+        "Net was RM-500.00.",
+        "Net was RM-9999.50.",
+        "Net was RM-9,999.50.",
+        "Net was RM-0.5K.",
+        "Net was (RM-500).",
+        "NET-RM-500 this year.",
+        "Net was -RM500, or RM -500, or $-500.",
+    ],
+)
+def test_a_backed_negative_currency_figure_passes(text: str) -> None:
+    assert run_answer_checks(text, MINUS_ROWS, None).findings == []
+
+
+@pytest.mark.parametrize(
+    ("text", "figure"),
+    [
+        ("Net was RM-999.", "-999"),
+        ("Net was USD-250000.", "-250000"),
+        ("Net was RM-999.50.", "-999.50"),
+        ("Net was RM-9,998.", "-9,998"),
+        ("Net was USD-250K.", "-250K"),
+        ("Net was USD-1.2M.", "-1.2M"),
+        ("Net was USD-2024.", "-2024"),
+        ("Net was RM\N{NON-BREAKING HYPHEN}999.", "-999"),
+        ("NET-RM-999 this year.", "-999"),
+        ("NET-RM999 this year.", "999"),
+        ("Net was -RM999.", "-999"),
+        ("Net was RM -999.", "-999"),
+        ("Net was $-999.", "-999"),
+    ],
+)
+def test_guard_blocks_an_unbacked_negative_currency_figure(text: str, figure: str) -> None:
+    report = run_answer_checks(text, MINUS_ROWS, None)
+    assert report.passed is False
+    assert codes(report.findings) == [("unbacked_figure", "block")]
+    assert f"the figure {figure} does not" in report.findings[0].detail
+
+
+def test_a_minus_after_a_currency_code_does_not_match_a_positive_value() -> None:
+    findings = check_numbers_backed_by_rows("Net was RM-500.", [{"net": 500}])
+    assert codes(findings) == [("unbacked_figure", "block")]
+    assert "opposite sign" in findings[0].detail
+
+
+def test_a_hyphen_near_a_currency_code_that_is_not_a_minus() -> None:
+    rows: list[dict[str, object]] = [{"low": 10, "high": 20, "rate": 4.47, "item": "RM-01"}]
+    for text in ("From RM10-RM20.", "From RM10-20.", "From 10RM-20RM.", "USD-MYR 4.47.", "RM-01."):
+        assert check_numbers_backed_by_rows(text, rows) == [], text
+
+
+def test_an_all_caps_label_with_a_number_is_a_documented_limit() -> None:
+    assert check_numbers_backed_by_rows("TOTAL-5000 this year.", ROWS) == []
+
+
 def test_only_numeric_cells_back_a_figure() -> None:
     rows: list[dict[str, object]] = [
         {"flag": True, "code": "007", "gone": None, "bad": float("nan"), "big": float("inf")}
@@ -259,6 +324,7 @@ def test_unparseable_sql(sql: str) -> None:
         "day BETWEEN DATE '2026-01-01' AND DATE '2026-12-31'",
         "day > '2025-12-31' AND day < '2027-01-01'",
         "EXTRACT(YEAR FROM day) = 2026",
+        "DATE_PART('year', day) = 2026",
         "YEAR(day) IN (2025, 2026)",
         "2026 = fiscal_year",
         "day LIKE '2026-%'",
@@ -307,6 +373,9 @@ def test_guard_blocks_a_missing_year_bound(sql: str) -> None:
         "snapshot_day = '2026-03-31'",
         "opened <= '2026-03-31' AND (closed IS NULL OR closed > '2026-03-31')",
         "YEAR(day) = 2026",
+        "DATE_PART('year', day) <= 2026",
+        "DATE_PART('year', day) < 2027",
+        "DATE_PART('day', closed - opened) <= 2050",
         "quantity <= 2050",
         "day < '0001-01-01'",
         "1 = 1",
@@ -332,6 +401,12 @@ def test_as_of_cutoffs_on_or_before_the_date_pass(where: str) -> None:
         "NOT day > '2026-06-30'",
         "day_key <= 20260630",
         "YEAR(day) <= 2027",
+        "EXTRACT(YEAR FROM day) <= 2027",
+        "DATE_PART('year', day) <= 2027",
+        "date_part('YEAR', day) = 2027",
+        "CAST(DATE_PART('year', day) AS INT) < 2028",
+        "2027 >= DATE_PART('year', day)",
+        "DATEPART(year, day) <= 2027",
     ],
 )
 def test_guard_blocks_a_cutoff_after_the_as_of_date(where: str) -> None:
