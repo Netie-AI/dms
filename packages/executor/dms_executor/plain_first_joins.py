@@ -76,7 +76,7 @@ def unsupported_join_reason(
     try:
         from sqlglot import exp, parse_one
 
-        tree = parse_one(sql, read="duckdb")
+        tree = parse_one(sql)
     except Exception:
         return "" if any(token in low for token in _SHAPE) else reason
 
