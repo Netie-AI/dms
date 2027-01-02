@@ -69,6 +69,10 @@ _plain_first_execute: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _plain_first_join: contextvars.ContextVar[str] = contextvars.ContextVar(
     "plain_first_join", default=""
 )
+#: Repeated-input reason seen while plain-first ran a statement. The check still runs.
+_plain_first_repeat: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "plain_first_repeat", default=""
+)
 
 SAMPLE_VALUES = 3
 #: Rows looked at for those samples. One small read per table: a DISTINCT over a whole
@@ -1961,6 +1965,8 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
     if rep_why and not _plain_first_execute.get():
         raise InplaceQueryError(rep_why, rep_why)
+    if rep_why:
+        _plain_first_repeat.set(str(rep_why))
 
     # Rule 16 join verification when 2+ non-people-map data tables are read
     data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
@@ -3074,12 +3080,23 @@ def _find_local_duck_relation(select_node: exp.Select, target_alias: str) -> str
     return None
 
 
+#: Statement as the caller wrote it. Plain-first retries it after a rewrite hits
+#: a DuckDB internal error.
+_plain_first_source_sql: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "plain_first_source_sql", default=""
+)
+
+
 def execute_space_sql(
     sql: str,
     catalog: Mapping[str, Any],
 ) -> InplaceExecutionResult:
     """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
-    return _run_validated(validate_space_sql(sql, catalog), catalog)
+    token = _plain_first_source_sql.set(sql or "")
+    try:
+        return _run_validated(validate_space_sql(sql, catalog), catalog)
+    finally:
+        _plain_first_source_sql.reset(token)
 
 
 def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecutionResult:
@@ -3206,7 +3223,19 @@ def _run_validated(
             with _statement_limit(con):
                 from dms_executor.sql_loop import align_star_union_sql
 
-                cur = con.execute(align_star_union_sql(normalized_sql))
+                executed_sql = align_star_union_sql(normalized_sql)
+                try:
+                    cur = con.execute(executed_sql)
+                except Exception as exc:
+                    source_sql = _plain_first_source_sql.get()
+                    if (
+                        not _plain_first_execute.get()
+                        or "INTERNAL" not in str(exc)
+                        or not source_sql
+                        or source_sql.strip() == executed_sql.strip()
+                    ):
+                        raise
+                    cur = con.execute(source_sql)
                 cols = distinct_names([str(d[0]) for d in (cur.description or [])])
                 raw_rows = cur.fetchmany(FETCH_CAP + 1)
                 if len(raw_rows) > FETCH_CAP:

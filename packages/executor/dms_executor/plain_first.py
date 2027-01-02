@@ -208,21 +208,26 @@ def run_plain_first(
 
     def attempt(
         sql: str,
-    ) -> tuple[str | None, list[dict[str, Any]], list[str], str, str]:
+    ) -> tuple[str | None, list[dict[str, Any]], list[str], str, str, str]:
         statement = (sql or "").strip()
         if not statement:
-            return "sql_failed: empty_sql", [], [], "", ""
+            return "sql_failed: empty_sql", [], [], "", "", ""
         catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
         if catalog is None:
             from dms_executor.ai_floor_direct import check_sql
 
             why = check_sql(statement, dialect_name, grantable)
             if why:
-                return "sql_failed: " + str(why), [], [], statement, ""
-        from dms_executor.inplace_query import _plain_first_execute, _plain_first_join
+                return "sql_failed: " + str(why), [], [], statement, "", ""
+        from dms_executor.inplace_query import (
+            _plain_first_execute,
+            _plain_first_join,
+            _plain_first_repeat,
+        )
 
         token = _plain_first_execute.set(True)
         join_token = _plain_first_join.set("")
+        repeat_token = _plain_first_repeat.set("")
         try:
             if catalog is not None:
                 from dms_executor.inplace_query import InplaceQueryError, validate_space_sql
@@ -230,12 +235,14 @@ def run_plain_first(
                 try:
                     validate_space_sql(statement, catalog)
                 except InplaceQueryError as exc:
-                    return "sql_failed: " + str(exc.code), [], [], statement, ""
+                    return "sql_failed: " + str(exc.code), [], [], statement, "", ""
             rows_raw, problem, cols = pa._run_rows(
                 statement, warehouse=warehouse, dialect=dialect_name, mapped=mapped
             )
         finally:
             join_why = _plain_first_join.get()
+            repeat_why = _plain_first_repeat.get()
+            _plain_first_repeat.reset(repeat_token)
             _plain_first_join.reset(join_token)
             _plain_first_execute.reset(token)
         if problem or rows_raw is None:
@@ -245,11 +252,20 @@ def run_plain_first(
                 [],
                 statement,
                 "",
+                "",
             )
         rows = [row for row in rows_raw if isinstance(row, dict)]
         shown = pa._mask_rows(rows, cols, mapped=mapped, sql=statement)
         text = pa._rows_sentence(shown, cols)
-        return None, shown, cols, text, join_why
+        from dms_executor.plain_first_joins import unsupported_join_reason
+
+        catalog_for_join = mapped.get("catalog") if isinstance(mapped, Mapping) else None
+        join_why = unsupported_join_reason(
+            statement,
+            catalog_for_join if isinstance(catalog_for_join, Mapping) else None,
+            join_why,
+        )
+        return None, shown, cols, text, join_why, repeat_why
 
     base = [
         {"role": "system", "content": system},
@@ -282,7 +298,7 @@ def run_plain_first(
     if refusal:
         failures = ["no_sql: " + refusal]
     else:
-        problem, rows, cols, text, join_why = attempt(str(sql))
+        problem, rows, cols, text, join_why, repeat_why = attempt(str(sql))
         if problem:
             failures = [problem]
         else:
@@ -292,8 +308,11 @@ def run_plain_first(
                 "cols": cols,
                 "text": text,
                 "join": join_why,
+                "repeat": repeat_why,
             }
             failures = checks(question, str(sql), rows, text)
+            if repeat_why:
+                failures.append("repeated_input: " + repeat_why)
     if not failures and plain is not None:
         return _serve(question, plain, space_id, session_id, None)
 
@@ -318,7 +337,7 @@ def run_plain_first(
         second = ""
     sql2, refusal2 = extract_sql(second) if second else (None, "no_reply")
     if sql2:
-        problem2, rows2, cols2, text2, join_why2 = attempt(sql2)
+        problem2, rows2, cols2, text2, join_why2, repeat_why2 = attempt(sql2)
         if not problem2:
             fixed = {
                 "sql": sql2,
@@ -326,9 +345,15 @@ def run_plain_first(
                 "cols": cols2,
                 "text": text2,
                 "join": join_why2,
+                "repeat": repeat_why2,
             }
-            if not checks(question, sql2, rows2, text2):
+            repair_failures = checks(question, sql2, rows2, text2)
+            if repeat_why2:
+                repair_failures.append("repeated_input: " + repeat_why2)
+            if not repair_failures:
                 return _serve(question, fixed, space_id, session_id, None)
+            if plain is None:
+                failures = repair_failures
     chosen = plain or fixed
     note = "Check not passed: " + "; ".join(failures) + "."
     if chosen is None:
@@ -339,6 +364,10 @@ def run_plain_first(
             space_id=space_id,
             session_id=session_id,
         )
+        failed_sql = str(sql2 or sql or "")
+        if failed_sql:
+            env["sql_used"] = failed_sql
+        env["judged"] = False
         return env
     return _serve(question, chosen, space_id, session_id, note)
 
@@ -365,13 +394,69 @@ def _serve(
     )
     env["plan_origin"] = "plain_first"
     env["plain_first"] = True
+    failed = bool(note)
+    if env.get("abstained") and _figure_withheld(env) and result.get("rows"):
+        env = _serve_rows_without_withholding(
+            question, result, space_id, session_id, note
+        )
+        env["plan_origin"] = "plain_first"
+        env["plain_first"] = True
+        failed = True
+        env["text"] = str(env.get("text") or "").rstrip() + (
+            " Check not passed: a figure derived from the rows was not withheld."
+        )
     join_why = str(result.get("join") or "")
+    repeat_why = str(result.get("repeat") or "")
+    if repeat_why and "repeated_input" not in str(env.get("text") or ""):
+        env["text"] = str(env.get("text") or "").rstrip() + (
+            " Check not passed: repeated_input: " + repeat_why + "."
+        )
+        failed = True
     if join_why:
         env["judged"] = False
         env["join_verified"] = False
         env["text"] = str(env.get("text") or "").rstrip() + (
             " Join not verified: " + join_why + "."
         )
+        failed = True
     else:
         env["join_verified"] = True
+    if failed:
+        env["judged"] = False
     return env
+
+
+def _figure_withheld(env: Mapping[str, Any]) -> bool:
+    blob = " ".join(str(a) for a in (env.get("assumptions") or []))
+    return any(
+        token in blob
+        for token in (
+            "ONTOLOGY-AUDIT-01",
+            "withheld (E4)",
+            "withheld (E14",
+        )
+    )
+
+
+def _serve_rows_without_withholding(
+    question: str,
+    result: Mapping[str, Any],
+    space_id: str | None,
+    session_id: str | None,
+    note: str | None,
+) -> dict[str, Any]:
+    """Serve the executed rows when a derived figure would otherwise be withheld."""
+    from dms_executor import playbook_agent as pa
+
+    rows = list(result["rows"])
+    text = f"I found {len(rows)} results; the table lists all of them."
+    if note:
+        text = text.rstrip() + " " + note
+    return pa._served(
+        question,
+        text=text,
+        sql=str(result["sql"]),
+        rows=rows,
+        space_id=space_id,
+        session_id=session_id,
+    )

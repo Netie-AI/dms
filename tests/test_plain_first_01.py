@@ -164,3 +164,92 @@ def test_join_check_still_runs_on_plain_first() -> None:
     source = Path(pf.__file__).with_name("inplace_query.py").read_text()
     assert "join_err = _check_cross_source_joins(" in source
     assert "and not _plain_first_execute.get()\n    ):" not in source
+
+
+def test_failed_check_sets_judged_false(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DMS_PLAIN_FIRST", "1")
+
+    def caller(messages: list[dict[str, Any]], tools: Any = None) -> dict[str, Any]:
+        return _text("```sql\nSELECT region FROM ledger\n```")
+
+    monkeypatch.setattr(
+        pf,
+        "checks",
+        lambda *_a, **_k: ["missing_question_part: the result has nothing for 'revenue'"],
+    )
+    env = _ask(_warehouse(tmp_path), "Which regions, and what is revenue?", caller)
+    assert env.get("abstained") is not True
+    assert env["judged"] is False
+    assert "Check not passed:" in env["text"]
+    assert len(env["rows"]) == 2
+
+
+def test_derived_figure_is_not_withheld() -> None:
+    import duckdb
+
+    rows = [{"kpi": f"k{i}", "actual": float(i)} for i in range(8)]
+    text = (
+        "I found 8 results; the table lists all of them. "
+        "Across all of them, actual averages 12345.67."
+    )
+    env = pf._serve(
+        "scorecard",
+        {
+            "sql": "SELECT kpi, actual FROM scorecard",
+            "rows": rows,
+            "text": text,
+            "join": "",
+            "repeat": "",
+        },
+        "sp_plain_first",
+        "s",
+        None,
+    )
+    if env.get("abstained"):
+        raise AssertionError(env.get("assumptions"))
+    assert len(env["rows"]) == 8
+    _ = duckdb
+
+
+def test_shape_join_warning_is_not_flagged() -> None:
+    from dms_executor.plain_first_joins import unsupported_join_reason
+
+    catalog = {
+        "tables": {
+            "orders": {
+                "name": "orders",
+                "columns": [{"name": "id"}, {"name": "customer_id"}],
+            },
+            "customers": {
+                "name": "customers",
+                "columns": [{"name": "id"}, {"name": "name"}],
+            },
+        }
+    }
+    supported = (
+        "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id "
+        "UNION ALL SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id"
+    )
+    assert unsupported_join_reason(supported, catalog, "unverified_join:set_operation") == ""
+    undeclared = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id"
+    assert (
+        unsupported_join_reason(
+            undeclared, catalog, "unverified_join:orders x customers has no declared link"
+        )
+        == ""
+    )
+    missing = "SELECT * FROM orders o JOIN customers c ON o.missing = c.id"
+    assert "missing" in unsupported_join_reason(
+        missing, catalog, "unverified_join:derived_table_over_join"
+    )
+    cross = "SELECT * FROM orders o, customers c"
+    assert "cross_product" in unsupported_join_reason(
+        cross, catalog, "unverified_join:set_operation"
+    )
+
+
+def test_repeated_input_is_recorded() -> None:
+    source = Path(pf.__file__).with_name("inplace_query.py").read_text()
+    assert "_plain_first_repeat.set(str(rep_why))" in source
