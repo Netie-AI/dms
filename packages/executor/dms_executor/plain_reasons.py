@@ -118,9 +118,14 @@ _group(
         "ai_first_no_model_sql": _NO_QUERY,
         "generate": _NO_QUERY,
         "no_sql": _NO_QUERY,
+        "incomplete_or_inconsistent_result": (
+            "I could not verify a complete and consistent set of supporting figures, "
+            "so I did not give a figure."
+        ),
         "query_sql_empty": _NO_QUERY,
         "insights_no_sql_no_ranking": _NO_QUERY,
         "model_asks": f"I need one more detail before I can answer, {_NO_FIGURE}",
+        "playbook_ask_back": f"I need one more detail before I can answer, {_NO_FIGURE}",
         "model_cannot": (
             f"The data this Space can read does not answer this question, {_NO_FIGURE}"
         ),
@@ -434,7 +439,22 @@ _group(
             "I could not check the figures in that answer, so I did not give it."
         ),
         "ask_failed": f"The answer service did not return a result, {_NO_FIGURE}",
+        "plain_first_no_result": (
+            f"No query returned a result, {_NO_FIGURE}"
+        ),
+        "plain_first_refused": (
+            f"The question cannot be answered from the data in this Space, {_NO_FIGURE}"
+        ),
         "model_unreachable": f"I could not reach the AI service just now, {_NO_FIGURE}",
+        "provider_failed": (
+            f"The model provider did not return a reply, {_NO_FIGURE}"
+        ),
+        "turns_exhausted": (
+            f"The answer used the turns allowed, {_NO_FIGURE}"
+        ),
+        "usage_limited": (
+            f"The model provider is usage-limited, {_NO_FIGURE}"
+        ),
         "insights_ai_error": f"The analysis service returned an error, {_NO_FIGURE}",
         "insights_refused": f"The analysis service turned this request down, {_NO_FIGURE}",
         "submit_failed": f"The query could not be sent to the database, {_NO_FIGURE}",
@@ -442,6 +462,7 @@ _group(
         "ontology_store_unavailable": (
             f"The approved definitions for this Space could not be loaded, {_NO_FIGURE}"
         ),
+        "company_rules_unreadable": (f"The company rules cannot be read right now, {_NO_FIGURE}"),
         "cube_serve_rejected": (
             f"The approved measure query could not be run and checked, {_NO_FIGURE}"
         ),

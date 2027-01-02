@@ -986,6 +986,70 @@ def test_model_is_pinned_and_the_reply_names_who_answered(
     assert job.payload["model"] == f"claude-code/{answered}"
 
 
+def test_plain_text_is_kept_when_tools_were_offered() -> None:
+    tools = [{"type": "function", "function": {"name": "run_sql", "parameters": {}}}]
+    message = shim.parse_cli_output("4 lots.", had_tools=True, tools=tools)
+    assert message == {"role": "assistant", "content": "4 lots."}
+    assert shim.parse_cli_output("", had_tools=True, tools=tools) is None
+    assert shim.parse_cli_output("{not json", had_tools=True, tools=tools) is None
+    blank = shim.parse_cli_output('{"content": ""}', had_tools=False, tools=None)
+    assert blank == {"role": "assistant", "content": ""}
+
+
+def test_pinned_model_does_not_fail_over_to_another_backend() -> None:
+    assert shim.backend_chain("claude-sonnet-5-6") == ["claude"]
+    assert shim.backend_chain("claude") == ["claude", "cursor-agent"]
+
+
+def test_pinned_empty_reply_retries_the_same_backend(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    empty = _fake_cli(tmp_path, EMPTY_CLI)
+    good_dir = tmp_path / "ok"
+    good_dir.mkdir()
+    good = _fake_cli(good_dir, CONTENT_CLI)
+    config = _cfg(empty, cursor=good)
+    httpd = _start(config)
+    try:
+        with caplog.at_level(logging.INFO, logger="cli_shim"):
+            reply = httpx.post(
+                _url(httpd) + "/v1/chat/completions",
+                json={
+                    "model": "claude-sonnet-5-6",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+                timeout=3.0,
+            )
+        assert reply.status_code == 502
+        assert "empty_reply" in caplog.text
+        assert "cursor-agent" not in caplog.text
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_reply_names_the_backend_when_the_cli_names_no_model(tmp_path: Path) -> None:
+    fake = _fake_cli(tmp_path, CONTENT_CLI)
+    httpd = _start(_cfg(fake))
+    try:
+        reply = httpx.post(
+            _url(httpd) + "/v1/chat/completions",
+            json={
+                "model": "claude-sonnet-5-6",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            timeout=3.0,
+        )
+        assert reply.status_code == 200
+        body = reply.json()
+        assert body["served_model"] == "claude"
+        assert body["served_model"] != "claude-sonnet-5-6"
+        assert body["served_provider"] == "claude-code"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_a_requested_json_schema_reaches_the_cli() -> None:
     """A CLI has no response_format. Dropped, the AO compile refused 5 of 7 tables."""
     schema = {"type": "object", "properties": {"terms": {"type": "array"}}}

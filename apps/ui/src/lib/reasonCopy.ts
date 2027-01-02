@@ -26,6 +26,8 @@ export const REASON_COPY: Record<string, string> = {
   clarify_ambiguous: "More than one reading fits, so no figure was given until you choose.",
   clarify_neither: "You chose neither reading, so nothing ran. Ask it again in your own words.",
   column_class_unsure: "A column's sensitivity could not be decided, so no figure was given.",
+  company_rules_unreadable:
+    "The company rules cannot be read right now, so no figure was given.",
   compile_without_ai: "There is no checked model query to agree with, so no figure was given.",
   compute_unsure: "The calculation could not be checked, so no figure was given.",
   coverage_invalid: "The figure had no include, exclude, and unsure coverage, so it was not given.",
@@ -114,6 +116,13 @@ export const REASON_COPY: Record<string, string> = {
     "Your choice produced a query that did not pass the checks, so no figure was given.",
   plain_ask_back:
     "This question needs a table this Space has not granted, so no figure was given.",
+  playbook_ask_back: "I need one more detail before a figure can be given.",
+  incomplete_or_inconsistent_result:
+    "I could not verify a complete and consistent set of supporting figures, so no figure was given.",
+  model_timeout: "The AI service did not answer in time, so no figure was given.",
+  provider_failed: "The model provider did not return a reply, so no figure was given.",
+  turns_exhausted: "The answer used the turns allowed, so no figure was given.",
+  usage_limited: "The model provider is usage-limited, so no figure was given.",
   predictive: "History is not a forecast, so no figure was given.",
   projection_mismatch:
     "The result has a column the question did not ask to see, so no figure was given until you confirm it.",

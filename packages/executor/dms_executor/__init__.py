@@ -652,6 +652,36 @@ def _demo_ontology_at(path: str, _mtime_ns: int, _size: int) -> Any:
     return demo_ontology(Path(path))
 
 
+ASK_DEADLINE_HARD_CAP_S = 600.0
+
+
+def effective_serving_deadline_s() -> float:
+    """Honor configured DMS_SERVING_DEADLINE_S up to ASK_DEADLINE_HARD_CAP_S.
+
+    Falls back to serving_deadline_s() when unset or invalid, and logs a warning
+    whenever the configured value is capped so limits are never silent.
+    """
+    import math
+
+    raw = os.environ.get("DMS_SERVING_DEADLINE_S")
+    if raw is None or not raw.strip():
+        return serving_deadline_s()
+    try:
+        value = float(raw)
+    except ValueError:
+        return serving_deadline_s()
+    if not math.isfinite(value) or value <= 0:
+        return serving_deadline_s()
+    if value > ASK_DEADLINE_HARD_CAP_S:
+        logging.getLogger(__name__).warning(
+            "serving_deadline_capped requested_s=%s effective_s=%s",
+            value,
+            ASK_DEADLINE_HARD_CAP_S,
+        )
+        return ASK_DEADLINE_HARD_CAP_S
+    return value
+
+
 class Executor:
     """Serving engine + manifest-aware submit path."""
 
@@ -1254,7 +1284,7 @@ class Executor:
             begin_turn()
         seen: list[dict[str, Any] | None] = []
         # Whole-ask clock. Each Insights leg keeps its own 8s HTTP timeout.
-        ask_budget_s = serving_deadline_s()
+        ask_budget_s = effective_serving_deadline_s()
         deadline = time.monotonic() + ask_budget_s
         note_deadline(deadline)
         deadline_tokens = bind_ask_deadline(deadline)
@@ -1707,6 +1737,27 @@ class Executor:
 
         if allow_gen and granted:
             from dms_core.people_map import current_caller
+
+            from dms_executor.playbook_agent import take_playbook
+
+            playbook_env = take_playbook(
+                question,
+                warehouse=ask_lake(self._warehouse),
+                grantable=set(granted),
+                dialect=self.dialect or SERVING_DIALECT,
+                space_id=space_id,
+                session_id=session_id,
+                asker=current_caller() or getattr(self, "learned_asker", None) or session_id,
+                secret_resolver=self.source_login,
+            )
+            if playbook_env is not None:
+                if playbook_env.get("sql_used") and not playbook_env.get("abstained"):
+                    executed_trace.record(
+                        str(playbook_env["sql_used"]),
+                        len(playbook_env.get("rows") or []),
+                    )
+                self._store_turn(session_id, space_id, playbook_env)
+                return playbook_env
 
             from dms_executor.inplace_ask import take_inplace_ask
 

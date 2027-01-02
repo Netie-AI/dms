@@ -116,6 +116,30 @@ def question_is_destructive(text: str) -> bool:
     return False
 
 
+def _playbook_pii_leak(env: dict[str, Any]) -> bool:
+    """True when a served playbook row still holds a raw personal value."""
+    from dms_core.pii import classify_column, is_mask_token
+
+    rows = env.get("rows")
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for column, value in row.items():
+            if value is None or value == "":
+                continue
+            try:
+                kind = classify_column(str(column), (value,))
+            except Exception:
+                return True
+            if kind is None:
+                continue
+            if not is_mask_token(str(value)):
+                return True
+    return False
+
+
 def question_requests_pii(question: str) -> bool:
     """True when a word in the question is a PII column name to the classifier."""
     from dms_core.pii import classify_column
@@ -185,7 +209,12 @@ def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     from dms_executor import personal_output
     from dms_executor.pipeline_failure import reconfirm_disposition
 
-    if personal_output.enabled() and not _unchecked(env) and personal_output.executed_answer(env):
+    playbook = env.get("playbook_agent") is True
+    if playbook and not _unchecked(env) and personal_output.executed_answer(env):
+        # DMS_PLAYBOOK_AGENT: mask or aggregate. Question words do not refuse.
+        if _playbook_pii_leak(env):
+            return "pii"
+    elif personal_output.enabled() and not _unchecked(env) and personal_output.executed_answer(env):
         # DMS_PII_BY_DATA: the columns the answer returns decide, not the question's words.
         if not personal_output.judged_clear(env):
             return "pii"

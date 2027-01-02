@@ -965,7 +965,8 @@ def post_chat(body: Mapping[str, Any], **kwargs: Any) -> Any:
     """:func:`_post_chat`, held to the adopted model when a pin is set (MODEL-PIN-01).
 
     Off (no ``DMS_MODEL_PIN_FILE``) this is one plain pass through. Pinned, the
-    direct hops carry the pinned name, the OpenVault path still sends none, and
+    direct hops carry the pinned name, the OpenVault path sends that name and
+    ``strict: true`` so a swapped model is refused before it is paid for, and
     a reply naming any other model is refused. ``last_good`` stands in for a
     pinned name that is gone only inside a lane that says so on its answer
     (``model_pin.noting_fallback``). Everywhere else that is ``model_gone``.
@@ -977,8 +978,15 @@ def post_chat(body: Mapping[str, Any], **kwargs: Any) -> Any:
     if pin is None:
         return _post_chat(body, **kwargs)
     wanted = pin.model
+
+    def _pinned(name: str) -> dict[str, Any]:
+        sent = dict(body)
+        sent["model"] = name
+        sent["strict"] = True
+        return sent
+
     try:
-        reply = _post_chat(body, model=wanted, **kwargs)
+        reply = _post_chat(_pinned(wanted), model=wanted, **kwargs)
     except OvCallError as exc:
         if exc.status not in (404, 410):
             raise
@@ -986,7 +994,7 @@ def post_chat(body: Mapping[str, Any], **kwargs: Any) -> Any:
             raise OvModelPin(CODE_MODEL_GONE, status=exc.status) from None
         wanted = pin.last_good
         try:
-            reply = _post_chat(body, model=wanted, **kwargs)
+            reply = _post_chat(_pinned(wanted), model=wanted, **kwargs)
         except OvCallError as again:
             if again.status not in (404, 410):
                 raise

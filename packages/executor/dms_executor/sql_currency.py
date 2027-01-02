@@ -255,6 +255,49 @@ def asked_currencies(question: str) -> frozenset[str]:
     return frozenset(found)
 
 
+_CURRENCY_NAME = re.compile(r"(currency|ccy|curr_code|iso_code)$", re.I)
+
+
+def _currency_column_name(name: str) -> bool:
+    bare = str(name or "")
+    return is_currency_column(bare) or _CURRENCY_NAME.search(bare) is not None
+
+
+def _combines_currency_amounts(sql: str, tree: exp.Expression | None) -> bool:
+    """True when the SQL adds, compares, or converts money across currencies.
+
+    A currency column used only to group or filter is not a conversion.
+    """
+    try:
+        parsed = tree if tree is not None else _one(sql, _DIALECT)
+    except Exception:  # noqa: BLE001
+        return True
+    if parsed is None:
+        return True
+    grouped = False
+    filtered = False
+    aggregated = False
+    converted = False
+    for node in parsed.walk():
+        if isinstance(node, exp.Group):
+            for col in node.find_all(exp.Column):
+                if _currency_column_name(str(col.name or "")):
+                    grouped = True
+        if isinstance(node, (exp.EQ, exp.In, exp.Like)):
+            left = node.this
+            if isinstance(left, exp.Column) and _currency_column_name(str(left.name or "")):
+                filtered = True
+        if isinstance(node, (exp.Sum, exp.Avg)):
+            aggregated = True
+        if isinstance(node, (exp.Mul, exp.Div)):
+            converted = True
+    if converted:
+        return True
+    if aggregated and not grouped and not filtered:
+        return True
+    return False
+
+
 def currency_mismatch_reason(
     question: str,
     sql: str,
@@ -270,6 +313,8 @@ def currency_mismatch_reason(
     if not named:
         return None
     if len(named) > 1:
+        if not _combines_currency_amounts(sql, tree):
+            return None
         codes = " and ".join(sorted(named))
         return (
             f"currency_mismatch: question names {codes}; "

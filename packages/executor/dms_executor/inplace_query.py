@@ -25,6 +25,7 @@ Properties enforced:
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import sqlite3
@@ -59,6 +60,19 @@ from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.source_land import distinct_names, json_cell, source_text
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
 from dms_executor.total_guard import repeated_input_reason
+
+#: Set only while the plain-first path runs a statement the database can execute.
+_plain_first_execute: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "plain_first_execute", default=False
+)
+#: Unverified-join reason seen while plain-first ran a statement. The check still runs.
+_plain_first_join: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "plain_first_join", default=""
+)
+#: Repeated-input reason seen while plain-first ran a statement. The check still runs.
+_plain_first_repeat: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "plain_first_repeat", default=""
+)
 
 SAMPLE_VALUES = 3
 #: Rows looked at for those samples. One small read per table: a DISTINCT over a whole
@@ -1949,8 +1963,10 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         raise InplaceQueryError("sql_not_analyzable", f"{exc}. Write DuckDB SQL.") from None
 
     rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
-    if rep_why:
+    if rep_why and not _plain_first_execute.get():
         raise InplaceQueryError(rep_why, rep_why)
+    if rep_why:
+        _plain_first_repeat.set(str(rep_why))
 
     # Rule 16 join verification when 2+ non-people-map data tables are read
     data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
@@ -1959,8 +1975,10 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         join_err = _check_cross_source_joins(
             inlined.sql(dialect=SERVING_DIALECT), catalog, data_entries
         )
-        if join_err:
+        if join_err and not _plain_first_execute.get():
             raise InplaceQueryError(join_err, join_err)
+        if join_err:
+            _plain_first_join.set(str(join_err))
 
     if read != SERVING_DIALECT or "mysql_dialect" in catalog:
         qualified_tree.meta["mysql_dialect_repairs"] = list(repairs)
@@ -2291,17 +2309,54 @@ def _rewrite_for_single_source(
     dialect: str,
 ) -> tuple[str, list[str]]:
     touched: list[str] = []
+    aliases_kept: set[str] = set()
+    qual_to_shown: dict[str, str] = {}
 
-    def _swap(node: exp.Expression) -> exp.Expression:
-        if not isinstance(node, exp.Table):
-            return node
+    def _info_for(node: exp.Table) -> dict[str, Any] | None:
         key = f"{node.db}.{node.name}".strip(".").casefold() if node.db else node.name.casefold()
         info = source_tables.get(key)
         if info is None and not node.db:
-            for k, cand in source_tables.items():
+            for cand in source_tables.values():
                 if cand["bare_name"].casefold() == key:
-                    info = cand
-                    break
+                    return cand
+        return info
+
+    # Table rewrite drops the catalog qualifier. A column written as
+    # schema.table.column must follow the name the rewritten table answers to.
+    for node in sub_tree.find_all(exp.Table):
+        info = _info_for(node)
+        if info is None:
+            continue
+        if node.alias:
+            aliases_kept.add(str(node.alias).casefold())
+        sch = str(info["remote_schema"])
+        tbl = str(info["remote_table"])
+        alias = node.alias or node.name
+        shown = alias if (sch and sch.lower() != "main") or alias != tbl else tbl
+        if node.db:
+            qual_to_shown[f"{node.db}.{node.name}".casefold()] = str(shown)
+        qual_to_shown[node.name.casefold()] = str(shown)
+        bare = str(info.get("bare_name") or "")
+        if bare:
+            qual_to_shown[bare.casefold()] = str(shown)
+
+    def _swap(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Column) and node.table:
+            table = str(node.table).casefold()
+            if table in aliases_kept:
+                return node
+            key = f"{node.db}.{node.table}".casefold() if node.db else table
+            shown = qual_to_shown.get(key)
+            if shown is None:
+                return node
+            rewritten_col = node.copy()
+            rewritten_col.set("table", exp.to_identifier(shown))
+            rewritten_col.set("db", None)
+            rewritten_col.set("catalog", None)
+            return rewritten_col
+        if not isinstance(node, exp.Table):
+            return node
+        info = _info_for(node)
         if info is None:
             return node
         if info["name"] not in touched:
@@ -3025,12 +3080,23 @@ def _find_local_duck_relation(select_node: exp.Select, target_alias: str) -> str
     return None
 
 
+#: Statement as the caller wrote it. Plain-first retries it after a rewrite hits
+#: a DuckDB internal error.
+_plain_first_source_sql: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "plain_first_source_sql", default=""
+)
+
+
 def execute_space_sql(
     sql: str,
     catalog: Mapping[str, Any],
 ) -> InplaceExecutionResult:
     """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
-    return _run_validated(validate_space_sql(sql, catalog), catalog)
+    token = _plain_first_source_sql.set(sql or "")
+    try:
+        return _run_validated(validate_space_sql(sql, catalog), catalog)
+    finally:
+        _plain_first_source_sql.reset(token)
 
 
 def execute_served_sql(sql: str, catalog: Mapping[str, Any]) -> InplaceExecutionResult:
@@ -3157,7 +3223,19 @@ def _run_validated(
             with _statement_limit(con):
                 from dms_executor.sql_loop import align_star_union_sql
 
-                cur = con.execute(align_star_union_sql(normalized_sql))
+                executed_sql = align_star_union_sql(normalized_sql)
+                try:
+                    cur = con.execute(executed_sql)
+                except Exception as exc:
+                    source_sql = _plain_first_source_sql.get()
+                    if (
+                        not _plain_first_execute.get()
+                        or "INTERNAL" not in str(exc)
+                        or not source_sql
+                        or source_sql.strip() == executed_sql.strip()
+                    ):
+                        raise
+                    cur = con.execute(source_sql)
                 cols = distinct_names([str(d[0]) for d in (cur.description or [])])
                 raw_rows = cur.fetchmany(FETCH_CAP + 1)
                 if len(raw_rows) > FETCH_CAP:
