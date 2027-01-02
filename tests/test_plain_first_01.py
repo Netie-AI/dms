@@ -137,3 +137,30 @@ def test_refusal_is_served_without_a_repair(
     env = _ask(_warehouse(tmp_path), "What is the margin by region?", caller)
     assert calls["n"] == 1
     assert env.get("abstained") is True
+
+
+def test_unverified_join_is_not_marked_verified() -> None:
+    env = pf._serve(
+        "Which regions have revenue?",
+        {
+            "sql": "SELECT region, rev FROM ledger",
+            "rows": [{"region": "North", "rev": 1250.0}],
+            "text": "North 1250",
+            "join": "unverified_join:row_generator",
+        },
+        "sp_plain_first",
+        "s",
+        None,
+    )
+    assert env["join_verified"] is False
+    assert env["judged"] is False
+    assert "Join not verified: unverified_join:row_generator" in env["text"]
+    assert env.get("abstained") is not True
+
+
+def test_join_check_still_runs_on_plain_first() -> None:
+    from pathlib import Path
+
+    source = Path(pf.__file__).with_name("inplace_query.py").read_text()
+    assert "join_err = _check_cross_source_joins(" in source
+    assert "and not _plain_first_execute.get()\n    ):" not in source

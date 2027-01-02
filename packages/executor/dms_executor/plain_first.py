@@ -206,20 +206,23 @@ def run_plain_first(
         pa._note_call(reply)
         return pa._text_of(reply)
 
-    def attempt(sql: str) -> tuple[str | None, list[dict[str, Any]], list[str], str]:
+    def attempt(
+        sql: str,
+    ) -> tuple[str | None, list[dict[str, Any]], list[str], str, str]:
         statement = (sql or "").strip()
         if not statement:
-            return "sql_failed: empty_sql", [], [], ""
+            return "sql_failed: empty_sql", [], [], "", ""
         catalog = mapped.get("catalog") if isinstance(mapped, Mapping) else None
         if catalog is None:
             from dms_executor.ai_floor_direct import check_sql
 
             why = check_sql(statement, dialect_name, grantable)
             if why:
-                return "sql_failed: " + str(why), [], [], statement
-        from dms_executor.inplace_query import _plain_first_execute
+                return "sql_failed: " + str(why), [], [], statement, ""
+        from dms_executor.inplace_query import _plain_first_execute, _plain_first_join
 
         token = _plain_first_execute.set(True)
+        join_token = _plain_first_join.set("")
         try:
             if catalog is not None:
                 from dms_executor.inplace_query import InplaceQueryError, validate_space_sql
@@ -227,18 +230,26 @@ def run_plain_first(
                 try:
                     validate_space_sql(statement, catalog)
                 except InplaceQueryError as exc:
-                    return "sql_failed: " + str(exc.code), [], [], statement
+                    return "sql_failed: " + str(exc.code), [], [], statement, ""
             rows_raw, problem, cols = pa._run_rows(
                 statement, warehouse=warehouse, dialect=dialect_name, mapped=mapped
             )
         finally:
+            join_why = _plain_first_join.get()
+            _plain_first_join.reset(join_token)
             _plain_first_execute.reset(token)
         if problem or rows_raw is None:
-            return "sql_failed: " + str(problem or "execute_failed"), [], [], statement
+            return (
+                "sql_failed: " + str(problem or "execute_failed"),
+                [],
+                [],
+                statement,
+                "",
+            )
         rows = [row for row in rows_raw if isinstance(row, dict)]
         shown = pa._mask_rows(rows, cols, mapped=mapped, sql=statement)
         text = pa._rows_sentence(shown, cols)
-        return None, shown, cols, text
+        return None, shown, cols, text, join_why
 
     base = [
         {"role": "system", "content": system},
@@ -271,11 +282,17 @@ def run_plain_first(
     if refusal:
         failures = ["no_sql: " + refusal]
     else:
-        problem, rows, cols, text = attempt(str(sql))
+        problem, rows, cols, text, join_why = attempt(str(sql))
         if problem:
             failures = [problem]
         else:
-            plain = {"sql": str(sql), "rows": rows, "cols": cols, "text": text}
+            plain = {
+                "sql": str(sql),
+                "rows": rows,
+                "cols": cols,
+                "text": text,
+                "join": join_why,
+            }
             failures = checks(question, str(sql), rows, text)
     if not failures and plain is not None:
         return _serve(question, plain, space_id, session_id, None)
@@ -301,9 +318,15 @@ def run_plain_first(
         second = ""
     sql2, refusal2 = extract_sql(second) if second else (None, "no_reply")
     if sql2:
-        problem2, rows2, cols2, text2 = attempt(sql2)
+        problem2, rows2, cols2, text2, join_why2 = attempt(sql2)
         if not problem2:
-            fixed = {"sql": sql2, "rows": rows2, "cols": cols2, "text": text2}
+            fixed = {
+                "sql": sql2,
+                "rows": rows2,
+                "cols": cols2,
+                "text": text2,
+                "join": join_why2,
+            }
             if not checks(question, sql2, rows2, text2):
                 return _serve(question, fixed, space_id, session_id, None)
     chosen = plain or fixed
@@ -342,4 +365,13 @@ def _serve(
     )
     env["plan_origin"] = "plain_first"
     env["plain_first"] = True
+    join_why = str(result.get("join") or "")
+    if join_why:
+        env["judged"] = False
+        env["join_verified"] = False
+        env["text"] = str(env.get("text") or "").rstrip() + (
+            " Join not verified: " + join_why + "."
+        )
+    else:
+        env["join_verified"] = True
     return env

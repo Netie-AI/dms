@@ -65,6 +65,10 @@ from dms_executor.total_guard import repeated_input_reason
 _plain_first_execute: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "plain_first_execute", default=False
 )
+#: Unverified-join reason seen while plain-first ran a statement. The check still runs.
+_plain_first_join: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "plain_first_join", default=""
+)
 
 SAMPLE_VALUES = 3
 #: Rows looked at for those samples. One small read per table: a DISTINCT over a whole
@@ -1960,17 +1964,15 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
 
     # Rule 16 join verification when 2+ non-people-map data tables are read
     data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
-    if (
-        len(data_entries) >= 2
-        and len(referenced_entries) == len(data_entries)
-        and not _plain_first_execute.get()
-    ):
+    if len(data_entries) >= 2 and len(referenced_entries) == len(data_entries):
         inlined = _inline_nonrecursive_ctes(qualified_tree)
         join_err = _check_cross_source_joins(
             inlined.sql(dialect=SERVING_DIALECT), catalog, data_entries
         )
-        if join_err:
+        if join_err and not _plain_first_execute.get():
             raise InplaceQueryError(join_err, join_err)
+        if join_err:
+            _plain_first_join.set(str(join_err))
 
     if read != SERVING_DIALECT or "mysql_dialect" in catalog:
         qualified_tree.meta["mysql_dialect_repairs"] = list(repairs)
