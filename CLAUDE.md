@@ -33,14 +33,18 @@ the drift stays invisible until a release.
 ### Agents
 
 `prd-agent` (slice + feedback intake) -> `epic-agent` (tickets + completeness check) ->
-`ticket-runner` (execute). They run on **whatever model you selected**; only subagent
-fan-out is pinned - Sonnet in Claude Code, Grok 4.5 high or Composer 2.5 in Cursor.
+`ticket-runner` (execute). They run on **whatever model you selected**, and subagents run
+on the model explicitly selected for them. The selected model is pinned, with no fallback.
+The DMS Claude Duet pin is in Shared agent rules below.
 
-### File law - five files per repo, no sixth
+### File law - six files per repo, no seventh
 
 `CLAUDE.md` (law) - `docs/ACTIVE.md` (map) - `STATUS.md` (state, <=60 lines) -
 `CHANGELOG.md` (history, append-only) - `PARKING_LOT.md` (deferred, every entry carries
-an unlock condition). Decisions go in `docs/decisions/DR-NNNN-*.md`.
+an unlock condition) - `BUGS.md` (bugs, added by Netie `DR-0005`). Decisions go in
+`docs/decisions/DR-NNNN-*.md`. `handoff/` is the only approved directory exception
+([DR-0007](docs/decisions/0007-handoff-directory-exception.md)); it is shared state, not a
+seventh file.
 
 No per-agent files. No per-session files. No dates in filenames outside an archive.
 IDs are never reused. Full law: `D:\Netie\Internal\Rules\DOCUMENT_SYSTEM.md`.

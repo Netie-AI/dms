@@ -14,10 +14,10 @@ from dms_core.fde_kit.flag import FLAG, enabled
 from dms_core.fde_kit.harness import (
     HOP_CLAUDE_API,
     HOP_CURSOR,
-    HOP_ORDER,
     HOP_SHIM,
     FakeHarness,
     HarnessExhausted,
+    HopReply,
     prompt_for,
     set_harness_factory,
 )
@@ -148,7 +148,7 @@ def test_full_run_writes_report_and_stable_hashes(kit_on: None, tmp_path: Path) 
     }
     for item in judgements:
         prov = item["provenance"]
-        assert prov["hop"] in HOP_ORDER
+        assert prov["hop"] == HOP_SHIM
         assert prov["fallback_used"] is False
         assert len(prov["prompt_sha256"]) == 64
         assert len(prov["response_sha256"]) == 64
@@ -204,23 +204,18 @@ def test_failed_rollback_blocks_drill(kit_on: None, tmp_path: Path) -> None:
     assert report["recommendation"]["verdict"] == "no-go"
 
 
-def test_harness_provenance_and_fallback_order() -> None:
-    harness = FakeHarness(REPLIES, fail_hops=(HOP_SHIM,))
-    prompt = prompt_for("pii_candidates", {"entities": []})
-    result = harness.complete(prompt, task="pii_candidates")
-    assert result.provenance.hop == HOP_CLAUDE_API
-    assert result.provenance.fallback_used is True
-    assert result.provenance.provider == "openvault"
+def test_harness_records_selected_model() -> None:
+    harness = FakeHarness(REPLIES)
+    result = harness.complete(prompt_for("pii_candidates", {"entities": []}), task="pii_candidates")
+    assert result.provenance.hop == HOP_SHIM
+    assert result.provenance.model == "fake-model"
+    assert result.provenance.fallback_used is False
     assert isinstance(result.data, dict)
     assert result.data["candidates"][0]["column"] == "email"
-    last = FakeHarness(REPLIES, fail_hops=(HOP_SHIM, HOP_CLAUDE_API))
-    cursor = last.complete(prompt, task="pii_candidates")
-    assert cursor.provenance.hop == HOP_CURSOR
-    assert cursor.provenance.fallback_used is True
 
 
-def test_harness_all_hops_fail_typed_error() -> None:
-    harness = FakeHarness(REPLIES, fail_hops=HOP_ORDER)
+def test_harness_failed_route_typed_error() -> None:
+    harness = FakeHarness(REPLIES, fail_hops=(HOP_SHIM,))
     with pytest.raises(HarnessExhausted) as caught:
         harness.complete(prompt_for("go_no_go", {}), task="go_no_go")
     assert caught.value.code == "harness_exhausted"
@@ -248,40 +243,51 @@ def test_claude_api_hop_uses_openvault(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_post_chat(body: dict, **kwargs: object) -> dict:
         captured["body"] = body
         captured["kwargs"] = kwargs
-        return {"choices": [{"message": {"content": '{"ok":true}'}}]}
+        return {
+            "served_model": "synthetic-model",
+            "choices": [{"message": {"content": '{"ok":true}'}}],
+        }
 
     monkeypatch.setattr("dms_core.ov_chat.post_chat", fake_post_chat)
+    monkeypatch.setattr("dms_core.ov_chat.direct_enabled", lambda: False)
+    monkeypatch.delenv("DMS_MODEL_PIN_FILE", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "planted-must-not-be-sent")
-    hop = next(item for item in live_hops() if item.name == HOP_CLAUDE_API)
-    assert hop.call("prompt") == '{"ok":true}'
+    hops = live_hops({"ai": {"route": "openvault", "model": "synthetic-model"}})
+    assert len(hops) == 1
+    hop = hops[0]
+    assert hop.name == HOP_CLAUDE_API
+    assert hop.call("prompt") == HopReply('{"ok":true}', "synthetic-model")
     kwargs = captured["kwargs"]
     assert kwargs.get("auth", True) is True
     assert not (kwargs.get("url") or "")
     extra = kwargs.get("extra_headers") or {}
     assert extra == {} or extra is None
     body = captured["body"]
-    assert "model" not in body
+    assert body["model"] == "synthetic-model"
     assert body["role"] == "reason"
     assert kwargs["egress"].local is False
     blob = json.dumps({"body": body, "kwargs": {k: str(v) for k, v in kwargs.items()}})
     assert "planted-must-not-be-sent" not in blob
 
 
-def test_shim_hops_are_loopback_and_unkeyed(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("route", [HOP_SHIM, HOP_CURSOR])
+def test_shim_hops_are_loopback_and_unkeyed(monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     from dms_core.fde_kit.harness import live_hops
 
     captured: list[dict] = []
 
     def fake_post_chat(body: dict, **kwargs: object) -> dict:
         captured.append({"body": body, "kwargs": kwargs})
-        return {"choices": [{"message": {"content": "{}"}}]}
+        return {"served_model": "synthetic-model", "choices": [{"message": {"content": "{}"}}]}
 
     monkeypatch.setattr("dms_core.ov_chat.post_chat", fake_post_chat)
+    monkeypatch.setattr("dms_core.ov_chat.direct_enabled", lambda: False)
+    monkeypatch.delenv("DMS_MODEL_PIN_FILE", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "planted-must-not-be-sent")
-    hops = {item.name: item for item in live_hops()}
-    hops[HOP_SHIM].call("p")
-    hops[HOP_CURSOR].call("p")
-    assert len(captured) == 2
+    hops = live_hops({"ai": {"route": route, "model": "synthetic-model"}})
+    assert [hop.name for hop in hops] == [route]
+    hops[0].call("p")
+    assert len(captured) == 1
     for row in captured:
         kwargs = row["kwargs"]
         url = str(kwargs.get("url") or "")
@@ -290,14 +296,15 @@ def test_shim_hops_are_loopback_and_unkeyed(monkeypatch: pytest.MonkeyPatch) -> 
         assert not (kwargs.get("extra_headers") or {})
         assert kwargs["egress"].local is True
         assert kwargs.get("auth") is False
+        assert row["body"]["model"] == "synthetic-model"
         blob = json.dumps({"body": row["body"], "url": url})
         assert "planted-must-not-be-sent" not in blob
 
 
-def test_cli_all_hops_fail_exit_4(
+def test_cli_failed_route_exit_4(
     kit_on: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    set_harness_factory(lambda: FakeHarness(REPLIES, fail_hops=HOP_ORDER))
+    set_harness_factory(lambda: FakeHarness(REPLIES, fail_hops=(HOP_SHIM,)))
     out = tmp_path / "out"
     code = main(["run", "--engagement", str(FIXTURES / "engagement.yaml"), "--out", str(out)])
     assert code == 4

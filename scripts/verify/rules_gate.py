@@ -14,6 +14,7 @@ Checks:
 4. Provides reusable runtime guards assert_model_pin() and assert_live_head_match()
    with --self-check deliberate-failure tests.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -49,8 +50,14 @@ NO_EM_DASH_FILES = (
 )
 
 FORBIDDEN_POINTER_PATTERNS = (
-    (re.compile(r"(?<!no )(?<!not )(?<!never )waits? for a second[- ]model AGREE", re.I), "contradicts DR-0013 (must not wait for second-model AGREE)"),
-    (re.compile(r"Default writers for work Netie Lead starts are Grok only", re.I), "contradicts DMS Claude Duet writer rule"),
+    (
+        re.compile(r"(?<!no )(?<!not )(?<!never )waits? for a second[- ]model AGREE", re.I),
+        "contradicts DR-0013 (must not wait for second-model AGREE)",
+    ),
+    (
+        re.compile(r"Default writers for work Netie Lead starts are Grok only", re.I),
+        "contradicts DMS Claude Duet writer rule",
+    ),
 )
 
 BUG_LINE_RE = re.compile(
@@ -62,7 +69,9 @@ SECRET_PATTERNS = (
     re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)(?:api_key|secret_key|password|oauth_token)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{16,}"),
+    re.compile(
+        r"(?i)(?:api_key|secret_key|password|oauth_token)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{16,}",
+    ),
 )
 
 
@@ -141,6 +150,49 @@ def check_no_secrets(rel_path: str, text: str) -> list[str]:
     return errors
 
 
+GUIDE_CONTRADICTIONS = (
+    ("CLAUDE.md", re.compile(r"five files per repo", re.I), "file law is six files"),
+    ("handoff/RULES.md", re.compile(r"five.files|five files", re.I), "file law is six files"),
+    (
+        ".cursor/rules/netie-system.mdc",
+        re.compile(r"five files per repo", re.I),
+        "file law is six files",
+    ),
+    (
+        "docs/fde/README.md",
+        re.compile(r"You run \*\*Claude Code\*\*", re.I),
+        "the customer's Grok Bot agent installs and operates DMS",
+    ),
+    (
+        "docs/FDE_20_DAY_PLAYBOOK.md",
+        re.compile(r"Hop order:", re.I),
+        "the FDE kit uses one selected model and no fallback",
+    ),
+    (
+        ".cursor/rules/agent-model-routing.mdc",
+        re.compile(r"Grok 4\.5|Composer 2\.5", re.I),
+        "stale model pin",
+    ),
+    (
+        ".cursor/rules/netie-system.mdc",
+        re.compile(r"Grok 4\.5|Composer 2\.5", re.I),
+        "stale model pin",
+    ),
+    ("CLAUDE.md", re.compile(r"Grok 4\.5|Composer 2\.5", re.I), "stale model pin"),
+)
+
+
+def check_guide_text(rel_path: str, text: str) -> list[str]:
+    errors = [
+        f"{rel_path}: {reason}"
+        for name, pattern, reason in GUIDE_CONTRADICTIONS
+        if name == rel_path and pattern.search(text)
+    ]
+    if rel_path.startswith(".cursor/rules/") and re.search(r"\b[A-Za-z]:[\\/]", text):
+        errors.append(f"{rel_path}: contains a machine-specific Windows path")
+    return errors
+
+
 def run_repo_checks(repo_root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     claude_path = repo_root / "CLAUDE.md"
@@ -154,6 +206,18 @@ def run_repo_checks(repo_root: Path = ROOT) -> list[str]:
             errors.append(f"missing pointer file: {rel}")
             continue
         errors.extend(check_pointer_text(rel, p.read_text(encoding="utf-8")))
+
+    guide_files = {name for name, _, _ in GUIDE_CONTRADICTIONS}
+    guide_files.update(
+        str(p.relative_to(repo_root)).replace("\\", "/")
+        for p in (repo_root / ".cursor" / "rules").glob("*.mdc")
+    )
+    for rel in sorted(guide_files):
+        p = repo_root / rel
+        if not p.is_file():
+            errors.append(f"missing guide file: {rel}")
+            continue
+        errors.extend(check_guide_text(rel, p.read_text(encoding="utf-8")))
 
     bugs_path = repo_root / "BUGS.md"
     if not bugs_path.is_file():
@@ -200,15 +264,20 @@ def run_self_check() -> None:
     assert len(bad_ptr) == 2, f"expected 2 pointer errors, got {bad_ptr}"
 
     # 4. BUGS.md 3x open cause + bad format must fail
-    bad_bugs = "\n".join([
-        "- [open] 2027-01-02 a.py:1 | repeat-bug | first",
-        "- [open] 2027-01-02 a.py:2 | repeat-bug | second",
-        "- [open] 2027-01-02 a.py:3 | repeat-bug | third",
-        "- [fixed: ] 2027-01-02 a.py:4 | no-proof | missing test name",
-    ])
+    bad_bugs = "\n".join(
+        [
+            "- [open] 2027-01-02 a.py:1 | repeat-bug | first",
+            "- [open] 2027-01-02 a.py:2 | repeat-bug | second",
+            "- [open] 2027-01-02 a.py:3 | repeat-bug | third",
+            "- [fixed: ] 2027-01-02 a.py:4 | no-proof | missing test name",
+        ]
+    )
     bug_errs = check_bugs_md(bad_bugs)
     assert any("repeat-bug" in e for e in bug_errs), bug_errs
     assert any("invalid bug entry" in e or "must name a test" in e for e in bug_errs), bug_errs
+
+    assert check_guide_text("CLAUDE.md", "File law - five files per repo")
+    assert check_guide_text(".cursor/rules/local-test-bootstrap.mdc", "E:/DMS/test")
 
     # 5. Secret leak must fail
     sec_errs = check_no_secrets("BUGS.md", "leaked token sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaa")
@@ -218,7 +287,9 @@ def run_self_check() -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Shared DMS rules gate")
     parser.add_argument("--check", action="store_true", help="Check repository rule files")
-    parser.add_argument("--self-check", action="store_true", help="Run deliberate-failure self-checks")
+    parser.add_argument(
+        "--self-check", action="store_true", help="Run deliberate-failure self-checks"
+    )
     args = parser.parse_args(argv)
     if not args.check and not args.self_check:
         args.check = True

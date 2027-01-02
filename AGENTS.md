@@ -7,7 +7,7 @@ Grok Bot, Claude Code, and Cursor all start here. This file is an index only. Th
 | [CLAUDE.md](CLAUDE.md) | Hard rules and the product frame: DMS is a governed harness, the model writes the SQL and the answer |
 | [DR-0012](docs/decisions/0012-dms-is-a-governed-harness.md) | Build harness, not solutions. Appendix A lists the hand-built mechanisms to retire |
 | [docs/PROMPT_GUIDE.md](docs/PROMPT_GUIDE.md) | How every prompt, tool and judge is written and reviewed (Anthropic's official guidance) |
-| [docs/fde/README.md](docs/fde/README.md) | FDE guide: land a customer with Claude Code and the `/fde-deploy` and `/fde-ontologise` skills |
+| [docs/fde/README.md](docs/fde/README.md) | FDE guide: the customer's Grok Bot agent installs and operates DMS; the Claude Duet builds DMS |
 | [STATUS.md](STATUS.md) | What is true right now |
 | [tests/](tests/) | Tests |
 | [scripts/verify/](scripts/verify/) | The 52 pack: `capture_layout.py --layout copy-only` captures it, `grade52.py` grades it (the number of record) |

@@ -23,7 +23,7 @@ set -uo pipefail
 # `pwd -W` yields the Windows form under MSYS and is absent elsewhere.
 _repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "${_repo_dir}" && { pwd -W 2>/dev/null || printf '%s' "${_repo_dir}"; })"
-CORTEX_CONTRACT="${CORTEX_CONTRACT_SRC:-D:/Cortex/packages/cortex_contract}"
+CORTEX_CONTRACT="${CORTEX_CONTRACT_SRC:-$_repo_dir/../Cortex/packages/cortex_contract}"
 PY_IMAGE="${CI_LOCAL_IMAGE:-python:3.11-slim}"
 GATE="${1:-all}"
 shift || true

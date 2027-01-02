@@ -16,9 +16,20 @@ So your job on site is **not** to make questions pass. It is to build what the m
 
 Never add a keyword or phrase rule, a per-question SQL template or a special case for this customer. If an answer is wrong, fix the context (a description, a definition, an example, a link decision) and measure again. See [../PROMPT_GUIDE.md](../PROMPT_GUIDE.md) section 1.
 
-## The agent you open
+## The agents and who does what
 
-You run **Claude Code** in a clean checkout of this repository, on your laptop connected to the customer network (or on the install box, if the customer allows it). Two project skills drive the work:
+Follow the shared rules in [CLAUDE.md](../../CLAUDE.md). Each customer has its own separate install.
+
+| Who | Does |
+|---|---|
+| Netie Lead (Grok Bot) | Teaches each customer's agent from this guide, coordinates tickets and runs evals. |
+| The customer's dedicated Grok Bot agent | Installs and operates that customer's DMS on site. Starts read-only, profiles data, drafts definitions and reports, and runs approved upgrades and rollbacks. |
+| Claude Duet | Builds DMS on the NAS. One Claude Code session builds and a separate Claude Code session reviews. Both use `claude-opus-5-6`, pinned, with no fallback. |
+| Founder | Approves merges and live updates. A merge needs the founder's go, green CI on the exact live head and no conflicts. Under DR-0013, no second-model AGREE is required. |
+
+The customer agent never patches DMS on site. Netie Lead routes general DMS defects, with synthetic reproductions and no customer data, to the Claude Duet. The customer agent installs only an approved release.
+
+The **customer's dedicated Grok Bot agent** works in a clean checkout of this repository, connected to that customer's network (or on the install box, if the customer allows it). Its access is limited to that customer. Two project skills drive the work:
 
 | Skill | Does | Stops for |
 |---|---|---|
@@ -32,24 +43,28 @@ The skills call the existing kit and routes (`scripts/fde/kit.py`, `scripts/fde/
 - [ ] The customer has agreed in writing that the FDE uses an AI agent, and that the agent sees schema names, profile statistics and masked sample values (not raw rows, never PII).
 - [ ] An engagement folder exists: `DMS_FDE_KIT=1 python scripts/fde/kit.py init --engagement <customer>/`. Fill `engagement.yaml` (no password key in it; passwords stay in the env var it names).
 - [ ] You have the DBA's read-only login, delivered through OpenVault or typed by you into `FDE_SOURCE_PASSWORD`, never pasted into the agent's chat.
+- [ ] The customer agent has rehearsed install, health check, rollback, refusing a write, and stopping when the selected model is unavailable, using synthetic data.
+- [ ] The written consent names every model provider that will process the customer's data.
 - [ ] The steward's time is booked for the review (day 1 afternoon in the runbook).
 
 ### Open it
 
-```powershell
-cd <your dms checkout>
-git fetch origin; git checkout origin/main
-claude
+In the customer agent's clean checkout, prepare the approved release:
+
+```sh
+cd "<your dms checkout>"
+git fetch origin
+git checkout origin/main
 ```
 
-Then type `/fde-deploy <customer>/` or `/fde-ontologise <customer>/`. Keep Claude Code's default permission mode, so it asks before each command. Do not run it with permission prompts bypassed on a customer network.
+For an upgrade, use the approved release SHA instead. Netie Lead gives that customer's Grok Bot agent the path to [.claude/skills/fde-deploy/SKILL.md](../../.claude/skills/fde-deploy/SKILL.md) or [.claude/skills/fde-ontologise/SKILL.md](../../.claude/skills/fde-ontologise/SKILL.md) and the engagement folder. These are plain instructions that the Grok Bot agent reads and follows directly. The agent asks before each install command and never bypasses approvals on a customer network.
 
 ## Who does what
 
 | Action | Agent alone | Needs a person |
 |---|---|---|
 | Run read-only kits (survey, connect test, scan, budget, upgrade precheck) and read their reports | yes | |
-| Health checks: live process SHA, `/health`, one test call (RULES.md item 24) | yes | |
+| Health checks: live process SHA, `/health`, one test call ([RULES.md](../../handoff/RULES.md)) | yes | |
 | Install steps from DEPLOY.md | yes, one command at a time with your approval | you choose the topology and hosts |
 | Unseal OpenVault, add or rotate a key, mint a token, change a limit | never | the operator; key and auth changes also take the founder's 1-hour objection window |
 | Provision the tenant (`provision_tenant.py`) | after you say go | you |
@@ -58,6 +73,7 @@ Then type `/fde-deploy <customer>/` or `/fde-ontologise <customer>/`. Keep Claud
 | Draft definitions, link decisions and verified examples for the steward | yes | |
 | Turn a flag on for the tenant | proposes, with the measurement | you record it in the tenant sheet |
 | Write or freeze the tenant pack, split tuning and held-out | drafts | the steward signs the gold; you freeze the split |
+| Change DMS code | never on site | the Claude Duet builds and reviews it through a pull request |
 | Read raw customer rows, print a secret, write to the customer database, tune on held-out questions, add a word rule | never | |
 
 ## The engagement, in order

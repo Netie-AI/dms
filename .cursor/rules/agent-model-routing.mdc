@@ -1,40 +1,17 @@
 ---
-description: Netie agent model routing — Grok 4.5 high for PRD/epic/ticket/verify; Composer 2.5 for research
+description: Netie agent model routing - the selected model is pinned, with no fallback
 alwaysApply: true
 ---
 
-# Agent model routing (founder lock)
+# Agent model routing
 
-Parent agent MUST pass `model` on every Task/subagent call. Do not inherit casually.
+Follow [CLAUDE.md](../../CLAUDE.md), especially Shared agent rules.
 
-## Always Grok 4.5 high — `cursor-grok-4.5-high`
-
-Use **constantly** for prompt sanity, task cut, and slice quality:
-
-| Role | Why |
-|---|---|
-| `prd-agent` | Feedback intake, epic slice, ledger |
-| `epic-agent` | Tickets, acceptance, completeness |
-| `ticket-runner` | Build against acceptance |
-| Verifier / judge / independent re-check / close decision | Final truth |
-
-Also use Grok when: confidence is low, Composer output conflicts with CLAUDE.md / STATUS / issue acceptance, or you are about to close a GitHub issue.
-
-## Composer 2.5 — `composer-2.5` (research / gather only)
-
-Heavy web search, source gathering, explore/file maps, "where is X", parallel scan, other non-decision gather work.
-
-**Never** Composer for: `prd-agent`, `epic-agent`, `ticket-runner`, or final verify/close.
-
-## Unsure → Grok rechecks Composer
-
-If a Composer (or any research) answer is thin, hedged, or "less confidence":
-
-1. Do **not** ship or close on it.
-2. Re-ask as verifier/judge with **Grok 4.5 high** (question the claim; recheck against repo + issue body).
-3. Prefer Grok's verdict when they disagree.
-
-```
-explore/web (Composer 2.5)  →  PRD/epic/ticket (Grok 4.5 high)
-Composer draft              →  Grok verify if unsure / before close
-```
+- The parent agent must pass an explicit `model` on every Task or subagent call. Do not rely on inherited defaults.
+- The selected model is pinned for that run, with no fallback. This applies to PRD, epic, ticket, research, build and review work in Grok Bot, Claude and Cursor.
+- Check the served model against the selected model. If they differ, the served model is missing, or the selected model is unavailable, stop and report it.
+- Only the person running the work chooses a different model, before a new run.
+- The DMS Claude Duet is fixed by the founder: one Claude Code session builds and a separate one reviews, both on `claude-opus-5-6`.
+- Grok Bot forward-deploys and operates DMS. Netie Lead teaches each customer's dedicated Grok Bot agent.
+- Cursor may take a separate ticket on its own branch, with one writer per branch.
+- DMS merges do not wait for a second-model AGREE (DR-0013). They still need the founder's go, green CI on the exact live head, and no conflicts.

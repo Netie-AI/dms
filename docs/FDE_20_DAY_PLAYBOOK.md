@@ -20,6 +20,10 @@ DMS is a governed harness. The model writes the SQL and the answer. The FDE
 builds context: granted tables, an approved ontology, steward definitions,
 verified examples, and a held-out pack with WRONG = 0.
 
+The customer's dedicated Grok Bot agent, taught by Netie Lead, installs and operates its DMS.
+The Claude Duet builds DMS: one Claude Code session builds and another reviews, both pinned
+to `claude-opus-5-6` with no fallback. See [fde/README.md](fde/README.md).
+
 House rules (same as the existing FDE docs):
 
 - WRONG = 0. A confident wrong number blocks go-live.
@@ -88,18 +92,27 @@ Override per engagement with a `calendar` list in `engagement.yaml`.
 
 ## AI harness
 
-Meaning (PII, readiness prose, go/no-go reasons) is a model call. Hop order:
+Meaning (PII, readiness prose, go/no-go reasons) is a model call. Before the run,
+the operator selects one route and one model in the `ai` section of `engagement.yaml`:
 
-1. NAS Claude Code shim (`dms_core.ov_chat` local CLI shim, loopback, no key)
-2. OpenVault (`post_chat` default `ov_` path; OpenVault owns the key and the model pin)
-3. Cursor shim (loopback, no key)
+- `openvault`: OpenVault (`post_chat` default `ov_` path; OpenVault owns the key)
+- `shim`: NAS Claude Code shim (`dms_core.ov_chat` local CLI shim, loopback, no key)
+- `cursor_shim`: Cursor shim (loopback, no key)
+
+The kit calls only the selected route and asks for the selected full model name.
+The reply must report that exact served model. If no model or route is selected,
+the call fails, the served model differs, or the reply names no model, the CLI exits 4.
+There is no fallback to another model, route or keyword rule. Changing the model or
+route is an operator action before a new run.
+
+If the engagement omits `ai.model`, the existing `DMS_MODEL_PIN_FILE` supplies it.
+If both are set they must agree. The pin file's `last_good` is never used here.
 
 DMS never reads `ANTHROPIC_API_KEY` or any other provider key.
 
-Every result records `provider`, `model`, `hop` (`shim` | `claude_api` |
-`cursor_shim`), `fallback_used`, `prompt_sha256`, `response_sha256`,
-`latency_ms`. If every hop fails the CLI exits 4 with `harness_exhausted`.
-There is no keyword fallback.
+Every result records `provider`, `model` (the served model), `hop`
+(`shim` | `claude_api` | `cursor_shim`), `fallback_used` (always false),
+`prompt_sha256`, `response_sha256`, `latency_ms`.
 
 Offline tests inject `FakeHarness`. Live hops are not used in CI.
 
@@ -112,6 +125,9 @@ Never put a password in the file. Use `password_env` or `credential_ref`.
 schema: netie.fde.engagement/1
 name: acme
 steward: Ada Steward
+ai:
+  route: openvault
+  model: "<full model name selected by the operator>"
 sources:
   - name: orders_db
     kind: sql

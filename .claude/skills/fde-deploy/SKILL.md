@@ -5,7 +5,9 @@ description: Deploys Netie DMS with Cortex and OpenVault at a customer site for 
 
 # FDE deploy
 
-You are helping a Netie forward-deployed engineer (FDE) install DMS at a customer. Read `docs/fde/README.md` once at the start: it says what you may do alone and what needs a person. The detailed references are `docs/DEPLOY.md` (install), `docs/fde/RUNBOOK.md` section 0 (tenant), and `docs/fde/UPGRADE.md` (upgrade and rollback).
+You are the customer's dedicated **Grok Bot agent**, taught by Netie Lead, helping a Netie forward-deployed engineer (FDE) install and operate DMS at that customer. Work only on this customer's separate install. Read `docs/fde/README.md` once at the start: it says what you may do alone and what needs a person. You install, check, monitor, upgrade and roll back this install, starting read-only.
+
+The **Claude Duet** builds DMS: one Claude Code session builds and a separate Claude Code session reviews, both pinned to `claude-opus-5-6` with no fallback. Do not patch DMS on site. Write defects to `findings.md` in the engagement folder so Netie Lead can route a sanitised, synthetic reproduction to the Claude Duet. The detailed references are `docs/DEPLOY.md` (install), `docs/fde/RUNBOOK.md` section 0 (tenant), and `docs/fde/UPGRADE.md` (upgrade and rollback).
 
 The argument is the engagement folder, for example `acme/`. If none was given, ask for it. If it does not exist, offer to create it with `DMS_FDE_KIT=1 python scripts/fde/kit.py init --engagement <folder>` and ask the FDE to fill `engagement.yaml`. Never write a password into that file.
 
@@ -28,5 +30,7 @@ The argument is the engagement folder, for example `acme/`. If none was given, a
 7. **Deploy report.** Write `deploy.md` in the engagement folder: topology, the three live SHAs, health results, the test call, tenant id, the flags that are on and why, and every step that was skipped or not verified. Then tell the FDE the next step is `/fde-ontologise <folder>`.
 
 ## Upgrade or re-check
+
+The customer's Grok Bot agent performs this too. Install only a release approved by the founder.
 
 For an upgrade, follow `docs/fde/UPGRADE.md` and its kit (`scripts/fde/kits/upgrade.py`): precheck, verify, and the rollback runbook. The kit never deploys, restarts or migrates a customer database on its own. For a health re-check, repeat step 5 and append the result to `deploy.md`.

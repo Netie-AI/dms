@@ -38,5 +38,5 @@ Frame (founder 2026-11-30, DR-0012): DMS is a governed harness. The provider mod
 21. `handoff/` never contains a secret value, a token, a password, a key id prefix, an admin file path with contents, or a private IP or hostname beyond what is already in `STATE.md`.
 22. `LOG.md` and `LESSONS.md` are append-only. Never edit or delete an earlier line or entry. Fix a mistake with a new line or entry.
 23. Read `LESSONS.md` before starting work. After any failure or correction, append one lesson: date (SGT), what went wrong, root cause, and the fix folded in (prompt, test, CI gate, or rule).
-24. `handoff/` is a founder-approved exception to the file law (DR-0007).
+24. File law is six files per repo: the original five plus `BUGS.md` (Netie `DR-0005`). `handoff/` is the approved separate shared directory ([DR-0007](../docs/decisions/0007-handoff-directory-exception.md)), not a seventh file.
 25. Before reporting a service as deployed, read the live process SHA, a health endpoint, and one test call. A merge commit is not a deploy.
