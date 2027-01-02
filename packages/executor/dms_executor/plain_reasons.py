@@ -439,6 +439,12 @@ _group(
             "I could not check the figures in that answer, so I did not give it."
         ),
         "ask_failed": f"The answer service did not return a result, {_NO_FIGURE}",
+        "plain_first_no_result": (
+            f"No query returned a result, {_NO_FIGURE}"
+        ),
+        "plain_first_refused": (
+            f"The question cannot be answered from the data in this Space, {_NO_FIGURE}"
+        ),
         "model_unreachable": f"I could not reach the AI service just now, {_NO_FIGURE}",
         "provider_failed": (
             f"The model provider did not return a reply, {_NO_FIGURE}"
