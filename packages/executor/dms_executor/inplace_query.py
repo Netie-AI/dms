@@ -1960,7 +1960,11 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
 
     # Rule 16 join verification when 2+ non-people-map data tables are read
     data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
-    if len(data_entries) >= 2 and len(referenced_entries) == len(data_entries):
+    if (
+        len(data_entries) >= 2
+        and len(referenced_entries) == len(data_entries)
+        and not _plain_first_execute.get()
+    ):
         inlined = _inline_nonrecursive_ctes(qualified_tree)
         join_err = _check_cross_source_joins(
             inlined.sql(dialect=SERVING_DIALECT), catalog, data_entries
