@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("rules_gate", REPO_ROOT / "scripts/verify/rules_gate.py")
+SPEC = importlib.util.spec_from_file_location(
+    "rules_gate", REPO_ROOT / "scripts/verify/rules_gate.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 rules_gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rules_gate)
@@ -38,7 +40,8 @@ def test_live_head_sha_rejects_stale_report() -> None:
 def test_pointer_contradiction_and_em_dash_rejected() -> None:
     errs = rules_gate.check_pointer_text(
         "handoff/RULES.md",
-        "Pointer without canonical link. Default writers for work Netie Lead starts are Grok only \u2014 fixed.",
+        "Pointer without canonical link. Default writers for work Netie Lead starts "
+        "are Grok only \u2014 fixed.",
     )
     assert any("CLAUDE.md" in e for e in errs)
     assert any("Duet" in e for e in errs)
